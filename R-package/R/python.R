@@ -1,9 +1,8 @@
 # Bridge to the metabeta Python package.
 #
-# R does all brms-specific work. Python only receives a design that is already on the
-# network's standardized scale, as a "model dataset" of the public `Api.sample()`, and
-# returns draws on that scale, so a fitted model holds plain R arrays and can be saved
-# with saveRDS().
+# R translates the brms model and hands `Api.sample()` the data frame, Python's formula and
+# the priors in the data's units; Python owns the rest. A fitted model holds plain R arrays of
+# Python's draws, so it can be saved with saveRDS().
 
 .metabeta <- new.env(parent = emptyenv())
 
@@ -119,88 +118,88 @@ def import_installed(name):
 # chains and returns their draws chain-major.
 IMH_CHAINS <- 4L
 
-# The design as a model dataset of metabeta's Api, padded to the dimensions of the
-# submodel it is routed to. Rows are ordered by group, as the collator expects.
-model_dataset <- function(api, design, hyper, likelihood) {
-  np <- reticulate::import("numpy", convert = FALSE)
-  utils <- reticulate::import("metabeta.utils.api", convert = FALSE)
-  rows <- order(design$groups)
-  d <- ncol(design$X)
-  q <- ncol(design$Z)
-  m <- max(design$groups) + 1L
-  # reticulate turns vectors of length one into scalars; these must stay 1D arrays
-  for (key in c("nu_ffx", "tau_ffx", "tau_rfx")) hyper[[key]] <- as.array(unname(hyper[[key]]))
-  priors <- utils$coercePriors(hyper, d = d, q = q, likelihood_family = LIKELIHOOD_CODES[[likelihood]])
-  dataset <- reticulate::dict(
-    X = np$asarray(design$X[rows, , drop = FALSE], dtype = "float64"),
-    Z = np$asarray(design$Z[rows, , drop = FALSE], dtype = "float64"),
-    y = np$asarray(as.array(design$y[rows]), dtype = "float64"),
-    groups = np$asarray(as.array(as.integer(design$groups[rows])), dtype = "int64"),
-    d = np$array(d), q = np$array(q), n = np$array(length(rows)), m = np$array(m),
-    ns = np$asarray(as.array(tabulate(design$groups + 1L, m)), dtype = "int64"),
-    sd_y = np$array(1),
-    # placeholders for the generating parameters, which a real dataset does not have
-    ffx = np$zeros(d), sigma_rfx = np$ones(q), corr_rfx = np$eye(q), rfx = np$zeros(c(m, q))
-  )
-  if (likelihood == "gaussian") dataset["sigma_eps"] <- np$array(1)
-  dataset$update(priors)
-  model <- api$model(api$route(dataset)[[1]])
-  utils$padModelDataset(dataset, max_d = model$d_ffx, max_q = model$d_rfx)
-}
-
 LIKELIHOOD_CODES <- c(gaussian = 0L, bernoulli = 1L, poisson = 2L)
 
-# Sample the posterior of a design on the network's scale.
+# Fit a model with Api.sample on the data frame, with the priors in the data's units.
 #
-# `design` holds X (n x d, intercept first), Z (n x q), y and 0-based group codes;
-# `hyper` holds the prior hyperparameters (see model_hyper()). Returns a list with
-# ffx (S x d), sigma_rfx (S x q), corr_rfx (S x q x q), rfx (m x S x q), sigma_eps (S,
-# gaussian only), method ("imh" or "flow"), burnin, safeguards and, with
-# `evidence = TRUE`, evidence (log marginal likelihood of the standardized outcomes).
-sample_network <- function(design, hyper, likelihood, n_samples, refine, seed,
-                           evidence = FALSE, random_walk = FALSE) {
-  # Tests can replace the network with an R function of the same arguments.
-  sampler <- getOption("metabeta.sampler")
-  if (is.function(sampler)) {
-    return(sampler(design, hyper, likelihood, n_samples, refine, seed, evidence, random_walk))
+# Returns Python's output: draws (posteriorDraws, one column per global parameter under
+# Python's name), groups (groupDraws as values, S x (m q), with the group and term of each
+# column), method ("imh" or "flow"), burnin, safeguards, evidence (with `evidence = TRUE`) and
+# report (the dry-run audit of the preprocessing). The option `metabeta.sampler` can hold R
+# functions that stand in for Python (`sample`, with these arguments), for tests.
+python_sample <- function(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
+  mock <- getOption("metabeta.sampler")
+  if (!is.null(mock)) {
+    return(mock$sample(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed))
   }
-  api <- network(likelihood)
-  result <- without_python_warnings(api$sample(
-    model_dataset(api, design, hyper, likelihood),
-    n_samples = as.integer(n_samples),
-    refine = refine,
-    random_walk = random_walk && refine,
-    evidence = evidence,
-    seed = as.integer(seed)
-  ))
-  d <- ncol(design$X)
-  q <- ncol(design$Z)
-  m <- max(design$groups) + 1L
-  draws <- function(tensor) tensor$detach()$double()$cpu()$numpy()
-  p <- result$proposal
+  api <- network(family)
+  code <- LIKELIHOOD_CODES[[family]]
+  without_python_warnings({
+    report <- api$prepareData(data, formula = formula, likelihood_family = code, dry_run = TRUE)
+    result <- api$sample(
+      data, formula = formula, priors = priors, prior_scale = "original",
+      likelihood_family = code, n_samples = as.integer(n_samples), refine = refine,
+      random_walk = random_walk && refine, evidence = evidence, seed = as.integer(seed)
+    )
+  })
+  groups <- reticulate::py_call(reticulate::py_get_attr(api, "groupDraws"), result)
+  columns <- groups$columns
   sg <- result$safeguards
-  out <- list(
-    ffx = matrix(draws(p$ffx)[1, , seq_len(d)], nrow = n_samples),
-    sigma_rfx = matrix(draws(p$sigma_rfx)[1, , seq_len(q)], nrow = n_samples),
-    rfx = array(draws(p$rfx)[1, seq_len(m), , seq_len(q)], dim = c(m, n_samples, q)),
+  list(
+    draws = api$posteriorDraws(result),
+    groups = list(
+      values = reticulate::py_to_r(groups$to_numpy()),
+      group = unlist(reticulate::py_to_r(columns$get_level_values("group")$tolist())),
+      term = unlist(reticulate::py_to_r(columns$get_level_values("term")$tolist()))
+    ),
     method = if (!is.null(sg$accept_rate)) "imh" else "flow",
     burnin = reticulate::import("metabeta.posthoc.metropolis")$IMH_BURNIN,
-    safeguards = first_values(sg[setdiff(names(sg), "ess")])
+    safeguards = first_values(sg[setdiff(names(sg), "ess")]),
+    evidence = if (evidence) first_values(result$evidence),
+    report = report
   )
-  # eta_rfx = 0 encodes uncorrelated effects, whose correlation dimensions carry no posterior
-  out$corr_rfx <- if (q > 1 && hyper$eta_rfx > 0) {
-    array(draws(p$corr_rfx)[1, , seq_len(q), seq_len(q)], dim = c(n_samples, q, q))
-  } else {
-    array(rep(diag(q), each = n_samples), dim = c(n_samples, q, q))
-  }
-  if (likelihood == "gaussian") out$sigma_eps <- as.vector(draws(p$sigma_eps)[1, ])
-  if (evidence) out$evidence <- first_values(result$evidence)
-  out
+}
+
+# Python's prior table (Api.priorTable) of the model, with the priors in the data's units;
+# `mock$prior_table` stands in for it in tests.
+python_prior_table <- function(data, formula, priors, family) {
+  mock <- getOption("metabeta.sampler")
+  if (!is.null(mock)) return(mock$prior_table(data, formula, priors, family))
+  api <- network(family)
+  without_python_warnings(api$priorTable(
+    data, formula = formula, priors = priors, prior_scale = "original",
+    likelihood_family = LIKELIHOOD_CODES[[family]]
+  ))
 }
 
 # The single dataset's value of each per-dataset entry (scalars stay as they are).
 first_values <- function(x) {
   lapply(Filter(Negate(is.null), x), function(v) if (is.character(v)) v else as.vector(v)[1])
+}
+
+# One warning listing how Python's preprocessing changed the data (its dry-run audit, which
+# names the columns in lower case), since brms fits the data as given.
+report_data_changes <- function(report, columns) {
+  name <- function(x) {
+    x <- unlist(x)
+    collapse_comma(vapply(x, function(v) c(columns[tolower(columns) == tolower(v)], v)[1], ""))
+  }
+  rows <- function(n, why) if (isTRUE(n > 0)) sprintf("dropped %d rows %s", as.integer(n), why)
+  changes <- c(
+    if (length(report$dropped_heavy_missing)) paste("dropped the mostly missing columns", name(report$dropped_heavy_missing)),
+    if (length(report$dropped_near_constant)) paste("dropped the near-constant columns", name(report$dropped_near_constant)),
+    if (length(report$dropped_correlated)) paste("dropped the collinear columns", name(report$dropped_correlated)),
+    if (length(report$imputed_columns)) paste("imputed missing values in", name(names(report$imputed_columns))),
+    if (length(report$winsorized_columns)) paste("winsorized", name(names(report$winsorized_columns)), "at the mean \u00b1 4 SD"),
+    if (length(report$count_transformed_columns)) paste("entered the skewed counts", name(report$count_transformed_columns), "as log1p"),
+    if (length(report$lumped_categories)) paste("pooled rare levels of", name(names(report$lumped_categories))),
+    rows(report$dropped_rare_category_rows, "with rare levels"),
+    rows(report$dropped_nonfinite_y_rows, "without a finite response"),
+    rows(report$dropped_missing_group_rows, "without a group")
+  )
+  if (length(changes)) {
+    warning2("metabeta's preprocessing changed the data, which brms fits as given: ", paste(changes, collapse = "; "), ".")
+  }
 }
 
 # Turn the safeguards Python computed (and whose warnings were silenced) into R warnings.
@@ -269,11 +268,16 @@ prior_terms <- function(outside) {
   outside
 }
 
-# Translate the router's "outside the checkpoint's limits" error into a readable message.
+# Python's errors on the data or the formula, ending with the brms alternative; the router's
+# "outside the checkpoint's limits" error explained.
 explain_python_error <- function(e) {
   msg <- conditionMessage(e)
   marker <- "outside the checkpoint's limits: "
-  if (!grepl(marker, msg, fixed = TRUE)) stop2("metabeta failed to sample: ", msg)
+  if (!grepl(marker, msg, fixed = TRUE)) {
+    # the first line, without Python's exception type and reticulate's hint
+    msg <- sub("^[A-Za-z_.]*(Error|Exception): ", "", sub("[\r\n].*$", "", msg))
+    stop2(sub("([^.])$", "\\1.", msg), " Use brms::brm() for this model.")
+  }
   misfit <- sub("[\r\n].*$", "", sub(paste0(".*", marker), "", msg))
   stop2(
     "The data lie outside the range metabeta's networks were trained on: ", misfit,
