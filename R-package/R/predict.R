@@ -2,56 +2,14 @@
 # predict(), fitted() and residuals(). They are computed in R from the stored draws, so a
 # saved fit needs no Python to predict.
 
-# Draws of the linear predictor (S x N), plus sigma (S) for gaussian models.
-#
-# 're_formula' selects the group-level effects: NULL (all), NA or ~0 (none) or a formula
-# such as ~ (1 | g). Rows of 'newdata' with levels of the grouping factor that were not in
-# the data get effects for new levels, drawn as specified by 'sample_new_levels'.
-linear_predictor <- function(object, newdata = NULL, re_formula = NULL, ndraws = NULL, draw_ids = NULL,
-                             allow_new_levels = FALSE, sample_new_levels = "uncertainty", ...) {
-  design <- object$metabeta$design
-  draws <- select_draws(ndraws(object), ndraws, draw_ids)
-  coefs <- group_coefs(object, re_formula)
-  if (is.null(newdata)) {
-    X <- design$X
-    Z <- design$Z
-    level <- design$observed[design$groups + 1]
-  } else {
-    new <- design_newdata(design, newdata, need_groups = length(coefs) > 0, allow_new_levels)
-    X <- new$X
-    Z <- new$Z
-    level <- new$index
-  }
-  b <- as.matrix(object, variable = paste0("b_", design$b_names), draw = draws)
-  eta <- tcrossprod(b, X)
-  if (length(coefs)) {
-    r <- ranef_draws(object)[draws, , , drop = FALSE]
-    r <- add_new_levels(object, r, length(attr(level, "new_levels")), sample_new_levels, draws)
-    for (k in coefs) {
-      effect <- matrix(r[, , k], nrow = length(draws))[, level, drop = FALSE]
-      eta <- eta + sweep(effect, 2, Z[, match(k, design$re_names)], "*")
-    }
-  }
-  sigma <- if (design$likelihood == "gaussian") as.matrix(object, variable = "sigma", draw = draws)[, 1]
-  list(eta = eta, sigma = sigma, likelihood = design$likelihood)
-}
+# Draws of the linear predictor. Python builds the design, so R's predictions return with
+# Api.predict and Api.logLik (#85).
+linear_predictor <- function(object, ...) needs_api_predict()
 
-# Group-level coefficients included by 're_formula'.
-group_coefs <- function(object, re_formula) {
-  design <- object$metabeta$design
-  if (is.null(re_formula)) return(design$re_names)
-  if (!inherits(re_formula, "formula") && is.na(re_formula)) return(character(0))
-  rhs <- re_formula[[length(re_formula)]]
-  labels <- attr(stats::terms(stats::as.formula(call("~", rhs))), "term.labels")
-  coefs <- character(0)
-  for (label in labels[grepl("|", labels, fixed = TRUE)]) {
-    bar <- parse_bar(str2lang(label))
-    if (bar$group != design$group) stop2("Group '", bar$group, "' in 're_formula' is not part of the model.")
-    coefs <- c(coefs, design_block(stats::as.formula(call("~", bar$lhs)), design$frame)$names)
-  }
-  unknown <- setdiff(coefs, design$re_names)
-  if (length(unknown)) stop2("Group-level effects ", collapse_comma(unknown), " in 're_formula' are not part of the model.")
-  intersect(design$re_names, coefs)
+group_coefs <- function(object, re_formula) needs_api_predict()
+
+needs_api_predict <- function() {
+  stop2("Predictions, the log-likelihood and the criteria built on them return with Api.predict (#85).")
 }
 
 # Append effects for new levels of the grouping factor to r [draws, levels, coefficients]:

@@ -346,7 +346,7 @@ validate_newdata <- function(newdata, object, re_formula = NULL, allow_new_level
                              newdata2 = NULL, resp = NULL, check_response = TRUE,
                              incl_autocor = TRUE, group_vars = NULL, req_vars = NULL, ...) {
   newdata <- as.data.frame(newdata)
-  design_newdata(object$metabeta$design, newdata, length(group_coefs(object, re_formula)) > 0, allow_new_levels)
+  needs_api_predict()
   missing_vars <- setdiff(all.vars(response(object$formula$formula)), names(newdata))
   if (check_response && length(missing_vars)) {
     stop2("The following variables can neither be found in 'data' nor in 'data2':\n", collapse_comma(missing_vars))
