@@ -9,6 +9,7 @@ This R package exposes metabeta through the interface of
 shape, with the same variable names (`b_Days`, `sd_Subject__Intercept`,
 `r_Subject[308,Days]`, ...). Every function exported by brms 2.23 exists with
 identical arguments.
+`mb()` is `brm()` under metabeta's own name.
 
 The difference is speed. Instead of compiling and running Stan, `brm()` calls the
 pretrained amortized posterior network, then refines its proposal with independence
@@ -43,10 +44,10 @@ summary(fit)
 #> ...
 ```
 
-The [demo notebook](https://github.com/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
+The [demo notebook](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb)
 carries this example on to priors, predictions and model comparison.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb)
 
 ## Installation
 
@@ -153,7 +154,8 @@ Options: `metabeta.device` (`"cpu"` or e.g. `"cuda"`), `metabeta.verbose`, and
   regression coefficients. To compare with a brms fit, set the priors explicitly in
   both; `prior_summary(fit)` lists the ones used.
 * **Load metabeta instead of brms**, not both: they export the same functions.
-  Like brms, metabeta masks `stats::ar()`.
+  To compare the two, call brms with its prefix (`brms::brm()`). Like brms,
+  metabeta masks `stats::ar()`.
 * **Reproducibility.** Fits are reproducible with `seed` (or `set.seed()` before
   `brm()`), for the same versions of the R and Python packages and the networks.
 * **Disk space and platforms.** The Python environment takes about 1 GB. On Linux,
