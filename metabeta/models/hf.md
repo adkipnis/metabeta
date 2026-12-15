@@ -20,7 +20,7 @@ plus format metadata:
 }
 ```
 
-This matches the payload format already expected by `Api.__init__`, so no separate
+This matches the payload format already expected by `MetaBeta.__init__`, so no separate
 unpacking step is needed.
 
 ## Versioning
@@ -60,9 +60,9 @@ re-download.
 
 ## Integration
 
-`Api.from_pretrained(family)` is the user-facing entry point. It calls
+`MetaBeta.from_pretrained(family)` is the user-facing entry point. It calls
 `download_checkpoint(family)` from `metabeta/utils/hub.py`, then forwards the
-local path to `Api.__init__`.
+local path to `MetaBeta.__init__`.
 
 `huggingface_hub` is an optional dependency - it is only imported inside
 `download_checkpoint`, with a clear `ImportError` if missing.

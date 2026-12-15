@@ -119,7 +119,7 @@ its target estimate and (GLMMs) its Laplace factors and IS² rfx draw, so the ch
 exact. `n_chains` chains start at random kept states (re-evaluated with the moves' own
 estimator), burn in for a number of steps that grows with the number of active global
 dimensions, then record every `thin`-th state. Only datasets whose IMH min bulk ESS falls below
-`gate_ess` are moved (Api.sample(random_walk=True) gates at IMH_ESS_WARN). Supported for
+`gate_ess` are moved (MetaBeta.sample(random_walk=True) gates at IMH_ESS_WARN). Supported for
 mode='marginal' and mode='laplace'.
 
 Beyond the flow's support: the start refresh (Normal data)

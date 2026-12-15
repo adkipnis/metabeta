@@ -54,7 +54,7 @@ Output
 WarmNuts.__call__ returns a Proposal with b=1 and n_chains * draws samples.
 runWarmNuts refines the flow proposal with IMH first (mode='marginal' for
 Normal, 'laplace' for GLMMs), then stacks per-dataset proposals along the
-batch dimension.  nutsRows (behind Api.nuts) runs every row of a collated batch
+batch dimension.  nutsRows (behind MetaBeta.nuts) runs every row of a collated batch
 once, without the cold rerun, and returns the draws at the batch's padding.
 """
 
@@ -624,7 +624,7 @@ def _stackProposals(
 
 
 # ---------------------------------------------------------------------------
-# Every row of a collated batch (Api.nuts)
+# Every row of a collated batch (MetaBeta.nuts)
 # ---------------------------------------------------------------------------
 
 

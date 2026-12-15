@@ -119,7 +119,7 @@ RANDOM_WALK_DEFAULT = {
     'cuda': LocalMoves(n_chains=500, n_inner=4, gate_ess=IMH_ESS_WARN),
 }
 # warnings point at the user's call, the first frame outside metabeta and torch (torch's no_grad
-# wrapper sits between Api.sample and its caller)
+# wrapper sits between MetaBeta.sample and its caller)
 INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabeta, torch))
 
 # rows (dataset × prior) per chunk of ``sample`` when ``batch_size`` is None, fewer where the
@@ -200,10 +200,10 @@ class RouterResult:
     ns: np.ndarray | None = None
     safeguards: dict[str, Any] | None = None
     evidence: dict[str, Any] | None = None
-    # the fitted preprocessor of a DataFrame call, through which predict and logLik take new rows
+    # the fitted preprocessor of a DataFrame call, through which predict and log_lik take new rows
     preprocessor: DataPreprocessor | None = None
     # the draws before _rescaleProposal and _restoreFixedOrder, i.e. on the model's standardized
-    # scale and in its layout, from which plotPPD and posteriorPredictive build the posterior
+    # scale and in its layout, from which plot_ppd and posterior_predictive build the posterior
     # predictive on demand
     _model_draws: Proposal | None = field(default=None, repr=False)
     # the permutation from the model's fixed-effect layout to the formula's order, which
@@ -245,7 +245,7 @@ class _Prepared:
         return int(self.batch['X'].shape[0])
 
 
-class Api:
+class MetaBeta:
     """Route dataloader-formatted datasets through a joint checkpoint.
 
     Models are instantiated lazily when their first compatible batch is run, or all at
@@ -270,7 +270,7 @@ class Api:
         batch_size: int | None = None,
         warmup: bool = True,
         verbose: bool = True,
-    ) -> 'Api':
+    ) -> 'MetaBeta':
         """Load a pretrained checkpoint for ``family`` from Hugging Face Hub.
 
         Downloads and caches the checkpoint automatically on first call.
@@ -369,7 +369,7 @@ class Api:
         self._models[submodel_id] = model
         return model
 
-    def prepareData(
+    def prepare_data(
         self,
         data: Any,
         *,
@@ -429,10 +429,10 @@ class Api:
         stage: str = 'batch',
         dry_run: bool = False,
     ) -> tuple[Any, _Metadata, list[Note]]:
-        """``prepareData``'s stage, with the dataset's metadata (empty unless built from a
+        """``prepare_data``'s stage, with the dataset's metadata (empty unless built from a
         formula) and its notes, the warnings about its data, which the caller emits."""
         if stage not in {'preprocessed', 'dataset', 'batch'}:
-            raise ValueError(f'unknown prepareData stage: {stage}')
+            raise ValueError(f'unknown prepare_data stage: {stage}')
         if prior_scale not in ('standardized', 'original'):
             raise ValueError(
                 f"prior_scale must be 'standardized' or 'original', got {prior_scale!r}"
@@ -526,11 +526,11 @@ class Api:
         self._warnSafeguards(_routingFlags(validation), None, _priorLabels(validation), notes)
         return routes
 
-    def priorTable(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
+    def prior_table(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
         """Every parameter's prior in the data's units, one row per prior and parameter, as
         ``sample`` with the same arguments would use them; no network runs.
 
-        Parameters are named as ``posteriorDraws`` names its columns.  Each row gives the
+        Parameters are named as ``posterior_draws`` names its columns.  Each row gives the
         family, its location and scale in the data's units, the degrees of freedom ``df`` of a
         Student-t, η of the LKJ prior on the correlations and ``at``, where the prior
         applies.  A prior sits on the model's parameter, which the networks center at the
@@ -543,7 +543,7 @@ class Api:
         """
         if not _hasUnits(data):
             raise ValueError(
-                'priorTable needs a DataFrame, a parquet path or preprocessed data that carry '
+                'prior_table needs a DataFrame, a parquet path or preprocessed data that carry '
                 'the means and SDs of the data'
             )
         datasets, metadata, notes = self._prepare(data, stage='dataset', **prepare_kwargs)
@@ -625,7 +625,7 @@ class Api:
         parameters, which the networks center at the predictors' means: the intercept is the
         response at the means with dummies at 0, a main effect of ``a:b`` the slope at the mean
         of ``b``, and beside random slopes the random intercept's SD and the correlations hold
-        at the means.  ``priorTable`` lists every prior in the data's units before a fit.
+        at the means.  ``prior_table`` lists every prior in the data's units before a fit.
 
         By default (``refine=True``, i.e. ``refine='imh'``) the flow posterior is refined
         by Independence Metropolis-Hastings: the flow serves as the proposal of a Markov
@@ -676,7 +676,7 @@ class Api:
         ``RouterResult.safeguards``.
 
         Every call also stores a fit metric (R², AUC or deviance) in
-        ``RouterResult.diagnostics``; ``plotPPD`` and ``posteriorPredictive`` build the posterior
+        ``RouterResult.diagnostics``; ``plot_ppd`` and ``posterior_predictive`` build the posterior
         predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its Pareto k̂, which cost
         about as much as the rest of the diagnostics together.
 
@@ -938,8 +938,8 @@ class Api:
         def named(rows: np.ndarray) -> str:
             return _listed([labels[i] for i in rows])
 
-        nuts = 'NUTS: Api.nuts(result)'
-        check = 'Remedy: check against NUTS, Api.nuts(result)'
+        nuts = 'NUTS: MetaBeta.nuts(result)'
+        check = 'Remedy: check against NUTS, MetaBeta.nuts(result)'
 
         def warn(rows: np.ndarray, header: str, values: str, remedy: str) -> None:
             if rows.size:
@@ -1285,7 +1285,7 @@ class Api:
         try:
             import pymc  # noqa: F401
         except ImportError as exc:
-            raise ImportError('Api.nuts needs PyMC: pip install "metabeta[nuts]"') from exc
+            raise ImportError('MetaBeta.nuts needs PyMC: pip install "metabeta[nuts]"') from exc
         if not isinstance(result, RouterResult):
             raise TypeError(f'nuts takes a RouterResult, got {type(result).__name__}')
         if result._model_draws is None or result.batch is None:
@@ -1694,7 +1694,7 @@ class Api:
                 (
                     UserWarning,
                     "the outcome is binary (0/1) but fitted with the 'normal' family; for a binary "
-                    "outcome load Api.from_pretrained('bernoulli')",
+                    "outcome load MetaBeta.from_pretrained('bernoulli')",
                 )
             )
 
@@ -2020,7 +2020,7 @@ class Api:
             name = LIKELIHOOD_FAMILIES[family]
             supported = ', '.join(repr(LIKELIHOOD_FAMILIES[f]) for f in sorted(fitted))
             misfits.append(
-                f"family '{name}' (supported: {supported}); load Api.from_pretrained('{name}')"
+                f"family '{name}' (supported: {supported}); load MetaBeta.from_pretrained('{name}')"
             )
         # beyond a soft maximum (groups, rows per group, rows) a dataset is fitted and flagged
         for label, low_key, high_key, min_key, max_key, hard_max in ROUTING_LIMITS:
@@ -2209,7 +2209,7 @@ class Api:
                 f'{model.cfg.d_ffx=}, {model.cfg.d_rfx=}'
             )
 
-    def plotPPD(
+    def plot_ppd(
         self,
         result: RouterResult,
         prior_ids: Sequence[int | str] | None = None,
@@ -2230,7 +2230,7 @@ class Api:
         with _seeded(seed):
             _plotPPD(pp, batch, indices=list(rows), plot_dir=plot_dir)
 
-    def plotParameters(
+    def plot_parameters(
         self,
         result: RouterResult,
         prior_id: int | str = 0,
@@ -2240,7 +2240,7 @@ class Api:
         """Pair-grid of posterior parameter samples in original-scale units.
 
         Builds the original-scale posterior proposal from result and delegates
-        to plotParameters.  If with_prior=True and prior_params are available,
+        to plot_parameters.  If with_prior=True and prior_params are available,
         overlays prior marginal KDEs.
         """
         from metabeta.plotting.parameters import plotParameters as _plotParameters
@@ -2297,7 +2297,7 @@ class Api:
             **kwargs,
         )
 
-    def posteriorSummary(
+    def posterior_summary(
         self,
         result: RouterResult,
         *,
@@ -2310,7 +2310,7 @@ class Api:
         ``prior_id`` picks the row: the name a prior had in ``sample(priors={name: ...})``,
         or its index.  The last line lists the safeguards, then the fit metric
         (R²/AUC/Deviance), then LOO-NLL and its LOO k̂ when ``sample()`` was called with
-        ``loo=True``.  For per-group random effects use ``rfxSummary()``.
+        ``loo=True``.  For per-group random effects use ``rfx_summary()``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2375,7 +2375,7 @@ class Api:
             m=dims.get('m'),
         )
 
-    def posteriorDraws(
+    def posterior_draws(
         self,
         result: RouterResult,
         *,
@@ -2386,7 +2386,7 @@ class Api:
 
         The columns carry the summary's names, order and scale: the fixed effects, ``σ_<term>``
         per random effect, ``σ_Residual`` for the Gaussian family and ``Corr(<a>, <b>)`` per
-        pair of random effects.  Their means match ``posteriorSummary`` with the same arguments.
+        pair of random effects.  Their means match ``posterior_summary`` with the same arguments.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2409,7 +2409,7 @@ class Api:
             }
         return pd.DataFrame({name: draws.cpu().numpy() for name, draws in columns.items()})
 
-    def groupDraws(
+    def group_draws(
         self,
         result: RouterResult,
         *,
@@ -2419,7 +2419,7 @@ class Api:
         """Return each group's coefficient draws for the terms with random effects: the fixed
         effect plus the group's deviation, like ``coef`` in lme4.
 
-        One row per draw and one column per (group, term), on the scale of ``rfxSummary``.
+        One row per draw and one column per (group, term), on the scale of ``rfx_summary``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2430,14 +2430,14 @@ class Api:
         if x_scale == 'original':
             rfx = result.scale_info.rfxToOriginal(rfx)
         names = result.param_names or {}
-        terms = names['sigma_rfx']  # each has a fixed effect: prepareData refuses others
+        terms = names['sigma_rfx']  # each has a fixed effect: prepare_data refuses others
         groups = result.group_names or [str(i) for i in range(rfx.shape[0])]
         fixed = ffx[:, [names['ffx'].index(term) for term in terms]]  # (S, q)
         coef = fixed + rfx[: len(groups), :, : len(terms)]  # (m, S, q)
         columns = pd.MultiIndex.from_product([groups, terms], names=['group', 'term'])
         return pd.DataFrame(coef.permute(1, 0, 2).flatten(1).cpu().numpy(), columns=columns)
 
-    def posteriorPredictive(
+    def posterior_predictive(
         self,
         result: RouterResult,
         *,
@@ -2491,7 +2491,7 @@ class Api:
                 values = family.mean if kind == 'mean' else family.sample()
         return _byRow(_toDataUnits(result, values), rows.labels)
 
-    def logLik(
+    def log_lik(
         self,
         result: RouterResult,
         data: pd.DataFrame | None = None,
@@ -2518,7 +2518,7 @@ class Api:
             log_lik = log_lik - math.log(result.scale_info.y_std)
         return _byRow(log_lik, rows.labels)
 
-    def bayesFactor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
+    def bayes_factor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
         """Return the Bayes factor (BF) of ``result``'s model over ``reference``'s, per prior.
 
         Both results come from ``sample(evidence=True)`` on the same data; a result with one
@@ -2527,7 +2527,7 @@ class Api:
         diagnostics.
         """
         if result.evidence is None or reference.evidence is None:
-            raise ValueError('bayesFactor needs results of sample(evidence=True)')
+            raise ValueError('bayes_factor needs results of sample(evidence=True)')
         y, y_ref = _observedY(result, 0), _observedY(reference, 0)
         if y.shape != y_ref.shape or not torch.allclose(y.sort().values, y_ref.sort().values):
             raise ValueError(
@@ -2546,7 +2546,7 @@ class Api:
             index=pd.Index(_priorLabels(rows.validation), name='prior'),
         )
 
-    def rfxSummary(
+    def rfx_summary(
         self,
         result: RouterResult,
         *,
@@ -2558,7 +2558,7 @@ class Api:
 
         Produces one table per random-effect component (intercept, slope, ...), each under
         its own header, rather than a single wide table with repeated column groups.
-        ``x_scale`` has the meaning it has in ``posteriorSummary``: on the original scale a
+        ``x_scale`` has the meaning it has in ``posterior_summary``: on the original scale a
         slope is per unit of its predictor and the intercept is the group's deviation at x = 0.
         """
         if result.proposal is None:
@@ -2642,7 +2642,7 @@ class Api:
 
 
 def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> list[tuple]:
-    """priorTable's rows of one model dataset: its priors in the formula's order, mapped to
+    """prior_table's rows of one model dataset: its priors in the formula's order, mapped to
     the data's units (ScaleInfo.priorToOriginal), and the means each holds at (_heldAt)."""
     si = metadata.scale_info
     ffx_names, rfx_names = metadata.param_names['ffx'], metadata.param_names['sigma_rfx']
@@ -2811,7 +2811,7 @@ def _newRows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Ro
     target = parseFormula(result.formula).target or 'y'
     if response and (target not in df.columns or df[target].isna().any()):
         name = result.formula.split('~')[0].strip() if result.formula else 'y'
-        raise ValueError(f'logLik needs the response {name} in every row')
+        raise ValueError(f'log_lik needs the response {name} in every row')
     df = df.rename(columns={target: 'y'})
     out = result.preprocessor.transform(df)
     n = len(out['rows'])
@@ -3105,8 +3105,8 @@ def _buildPriorLines(
     lines: list[str] = []
     n_ffx, n_rfx = len(ffx_names), len(srfx_names)
 
-    # the summary prints the draws in y units on both scales (Api._rescaleProposal), so the priors
-    # follow; the original scale also maps them to X units and moves the intercept to X = 0
+    # the summary prints the draws in y units on both scales (MetaBeta._rescaleProposal), so the
+    # priors follow; the original scale also maps them to X units and moves the intercept to X = 0
     rescale = x_scale == 'original' and scale_info is not None
     y_std = scale_info.y_std if scale_info is not None else 1.0
 
@@ -3213,10 +3213,10 @@ def posteriorTable(
 
     Sections: Fixed Effects (mean, SD, CI, P(>0), contraction), Standard
     Deviations (sigma_rfx + residual), and Correlations (posterior mean, when
-    q > 1).  For per-group random effects use ``Api.rfxSummary()``.
+    q > 1).  For per-group random effects use ``MetaBeta.rfx_summary()``.
     Contraction requires ``prior_params`` (populated automatically by
-    ``Api.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
-    the min bulk and tail ESS and the divergences of an ``Api.nuts`` result.
+    ``MetaBeta.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
+    the min bulk and tail ESS and the divergences of a ``MetaBeta.nuts`` result.
     """
     fmt = 'github'
     alpha = (1 - ci) / 2
@@ -3403,6 +3403,3 @@ def posteriorTable(
     parts += ['', '   '.join(footer_parts)]
 
     return '\n'.join(parts)
-
-
-CheckpointRouter = Api

@@ -95,7 +95,7 @@ Accepted inputs:
 The router does not silently fit preprocessing for raw tabular data. It raises
 unless the caller passes a fitted preprocessor or `fit_preprocessor=True`.
 
-Implemented `prepareData(..., stage=...)` stages:
+Implemented `prepare_data(..., stage=...)` stages:
 
 - `stage='preprocessed'`: stop after tabular preprocessing.
 - `stage='dataset'`: stop after model dataset construction.
@@ -136,7 +136,7 @@ Formula effects:
   model's `X` leads with the random slopes, in the random term's order, whatever
   the formula's order. Every output (`param_names`, the summaries, the plot,
   `scale_info`, `prior_params` and priors assigned by term name) follows the
-  formula's order; `result.batch` and `prepareData` keep the model's layout.
+  formula's order; `result.batch` and `prepare_data` keep the model's layout.
 - A formula no reordering can fit raises a `ValueError` naming the term: a random
   slope missing from the fixed terms (`y ~ a + (1 + b | g)`), a random intercept
   without a fixed one (`y ~ 0 + a + (1 | g)`), or the reverse (`y ~ a + (0 + a | g)`).
@@ -250,7 +250,7 @@ Implemented validation checks (beyond the existing basic checks):
 - `[done]` Continuous target `y` is approximately standardized (warning when not).
 - `[done]` Near-constant predictor columns warn when `std < 0.01` (design-time).
 - `[done]` High-correlation predictor pairs warn when `|r| > 0.95` (design-time).
-- `[done]` These three warnings are notes, returned as data by preparation: `prepareData` emits
+- `[done]` These three warnings are notes, returned as data by preparation: `prepare_data` emits
   them at once, `sample` emits them once per message after sampling, with the datasets that
   raised them on the last line. A library's warnings (e.g. pandas) pass through untouched.
 - `[done]` Stats values are finite before sampling; malformed stats raise.

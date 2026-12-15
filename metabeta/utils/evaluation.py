@@ -338,7 +338,7 @@ def makePriorPDFs(
 
     Returns (x_grid, density) pairs ordered as: ffx[0..d-1], sigma_rfx[0..q-1], sigma_eps.
     The transform to original scale is applied analytically so the curves are exact
-    (no sampling noise), matching the distributions described in posteriorSummary.
+    (no sampling noise), matching the distributions described in posterior_summary.
 
     batch_index selects which prior variant to use when prior_params has multiple rows
     (e.g. from a batched-priors sample() call).
