@@ -14,7 +14,7 @@ isLaplace    : Laplace analog of isMarginal (Bernoulli/Poisson only) - nAGQ=1-st
                approximate marginal weights + Laplace-Gaussian conditional rfx redraw
 isIS2        : isLaplace with the Laplace marginal replaced by its unbiased IS² estimate
                (IS2_N_INNER draws per group), so the weights target the exact posterior, as
-               imhPM's chain does; Api.sample(refine='is') for GLMMs. Runs on --device.
+               imhPM's chain does; MetaBeta.sample(refine='is') for GLMMs. Runs on --device.
                Added 2026-11-07.
 rbAttach     : rfx attachment only (Bernoulli/Poisson only) - uniform weights, flow rfx
                replaced by Laplace conditional draws (zero weight bias)

@@ -19,8 +19,9 @@ Bayesian inference for GLMMs (generalized linear mixed-effects models) in under 
   Bayes factors.
 - **Asymptotically exact**: Metropolis-Hastings refines the networks' posterior samples against the exact unnormalized posterior.
 - **Diagnostics included**: every fit reports diagnostics and suggests a remedy.
-- **A familiar workflow**: lme4-style tables, per-group effects, pair plots and
+- **A familiar workflow**: [lme4](https://github.com/lme4/lme4/)-style tables, per-group effects, pair plots and
   posterior predictive checks.
+- **Also in R**: a [drop-in replacement](#use-from-r-as-a-drop-in-replacement-for-brms) for brms.
 
 ## Installation
 
@@ -41,12 +42,12 @@ Fit lme4's `sleepstudy`: reaction times of 18 subjects over 10 days of sleep res
 
 ```python
 import pandas as pd
-from metabeta import Api
+from metabeta import MetaBeta
 
 df = pd.read_csv('https://vincentarelbundock.github.io/Rdatasets/csv/lme4/sleepstudy.csv')
-mb = Api.from_pretrained('gaussian')
+mb = MetaBeta.from_pretrained('gaussian')
 result = mb.sample(df, formula='Reaction ~ Days + (Days | Subject)')
-print(mb.posteriorSummary(result))
+print(mb.posterior_summary(result))
 ```
 
 ```text
@@ -71,9 +72,9 @@ draws = 1000   acceptance = 0.78   min ESS = 456   PSIS k̂ = 0.240   MAP z = 0.
 
 - **Units**: ms, and ms per day for `Days` (lme4: 251.4 and 10.47).
 - **Last line**: the diagnostics are explained in the [FAQ](#faq).
-- **More**: `mb.rfxSummary(result)` prints each subject's random effects, and
-  `mb.plotParameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
-  `posteriorDraws`, `groupDraws`, `posteriorPredictive` and `bayesFactor`.
+- **More**: `mb.rfx_summary(result)` prints each subject's random effects, and
+  `mb.plot_parameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
+  `posterior_draws`, `group_draws`, `posterior_predictive` and `bayes_factor`.
 
 ## Tutorials
 
@@ -82,6 +83,7 @@ draws = 1000   acceptance = 0.78   min ESS = 456   PSIS k̂ = 0.240   MAP z = 0.
 | [01-quickstart](https://github.com/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) | First fit: summaries, plots and diagnostics | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) |
 | [02-families](https://github.com/adkipnis/metabeta/blob/main/demos/02-families.ipynb) | Bernoulli and Poisson outcomes | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/02-families.ipynb) |
 | [03-priors](https://github.com/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) | Custom priors and Bayes factors | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) |
+| [04-r-interface](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) | The R package with the interface of [brms](https://github.com/paul-buerkner/brms) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) |
 
 ## How it was built
 
@@ -136,7 +138,7 @@ A GLMM fit is then a forward pass through the trained networks. Metropolis-Hasti
 
 No. A fit takes 0.2 to 1 second on a laptop CPU, and about 0.2 seconds on an H100 GPU. Colab's
 free runtimes are slower: one to a few seconds on CPU or T4. To use a GPU, pass `device='cuda'` to
-`Api.from_pretrained`.
+`MetaBeta.from_pretrained`.
 
 </details>
 
@@ -173,7 +175,7 @@ When `sample` still warns after more draws (`n_samples`), or warns about the pri
 ```python
 # pip install "metabeta[nuts]"
 refit = mb.nuts(result)
-print(mb.posteriorSummary(refit))
+print(mb.posterior_summary(refit))
 ```
 
 `02-families` compares a Poisson fit with NUTS.
@@ -187,8 +189,29 @@ The fish in our logo is a [betta](https://en.wikipedia.org/wiki/Siamese_fighting
 
 </details>
 
+## Use from R as a drop-in replacement for brms
 
+The [R package](https://github.com/adkipnis/metabeta/tree/main/R-package) exposes metabeta
+through the interface of [brms](https://paul-buerkner.github.io/brms/). Replace
+`library(brms)` with `library(metabeta)` and calls such as `brm()`, `summary()`, `fixef()`,
+`ranef()`, `posterior_predict()`, `loo()` or `hypothesis()` keep working, now in one to a few
+seconds per fit:
 
+```r
+install.packages("pak")
+pak::pak("adkipnis/metabeta/R-package")
+library(metabeta)
+fit <- brm(Reaction ~ Days + (Days | Subject), data = lme4::sleepstudy)
+summary(fit)
+```
+
+- **First fit:** installs Python, the `metabeta` Python package and the network by itself, once.
+- **Guide:** the [R package's README](https://github.com/adkipnis/metabeta/blob/main/R-package/README.md)
+  lists the supported models, how they map onto brms and what to watch.
+- **Validation:** [a notebook](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/reproduce-paper)
+  reruns the paper's metabeta results from R, and
+  [eleven published brms analyses](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/brms-projects)
+  rerun with metabeta in place of brms.
 
 ## Contributing
 

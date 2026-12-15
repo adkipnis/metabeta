@@ -500,6 +500,9 @@ class DataPreprocessor:
     """
 
     _version = '1'
+    # the group label of each code the imputation statistics are keyed by; a class attribute, so
+    # a preprocessor saved without it loads (and imputes by the new data's codes, as before)
+    _impute_levels: np.ndarray | None = None
 
     def __init__(
         self,
@@ -558,6 +561,7 @@ class DataPreprocessor:
         df.columns = df.columns.str.lower()
         df = df.reset_index(drop=True)
         df = _sentinelReplace(df, self.sentinels)
+        rows = np.arange(len(df))  # each output row's position in the input
 
         # --- extract y if present ---
         y: np.ndarray | None = None
@@ -578,6 +582,7 @@ class DataPreprocessor:
             sort_idx = df.index.values
             if y is not None and len(y) == len(df):
                 y = y[sort_idx]
+            rows = rows[sort_idx]
             df = df.reset_index(drop=True)
             groups_raw = df.pop(group_name)
             groups, group_levels = pd.factorize(groups_raw)
@@ -589,11 +594,28 @@ class DataPreprocessor:
                 if y is not None:
                     y = y[keep]
                 groups = groups[keep]
+                rows = rows[keep]
 
         df = df.reset_index(drop=True)
+        missing = [c for c in (*self._numeric_cols, *self._categorical_cols) if c not in df.columns]
+        if missing:
+            raise KeyError(f'the data lack column(s) the preprocessor was fitted on: {missing}')
 
         # --- imputation (consistent with training path) ---
-        df = _applyImputation(df, groups, self._num_impute_stats, self._cat_impute_stats)
+        # by the fit's group codes; a group the fit did not see takes the overall statistic
+        impute_groups = groups
+        if groups is not None and self._impute_levels is not None:
+            codes = {label: k for k, label in enumerate(self._impute_levels)}
+            impute_groups = np.array([codes.get(label, -1) for label in group_levels[groups]])
+        df = _applyImputation(df, impute_groups, self._num_impute_stats, self._cat_impute_stats)
+
+        # --- refuse a level the fit did not see, which the encoder would code as the reference ---
+        if self._encoder is not None:
+            for col, known in zip(self._categorical_cols, self._encoder.categories_):
+                pooled = self._lump_maps[col] if self._lump_has_other.get(col, False) else set()
+                unseen = sorted(set(df[col].dropna()) - set(known) - pooled, key=str)
+                if unseen:
+                    raise ValueError(f'column {col!r} holds level(s) the fit did not see: {unseen}')
 
         # --- apply lump maps ---
         for col, lump_levels in self._lump_maps.items():
@@ -649,6 +671,7 @@ class DataPreprocessor:
             'y': y,
             'groups': groups,
             'group_levels': None if group_levels is None else np.asarray(group_levels),
+            'rows': rows,
             'columns': np.array(self._output_columns, dtype=str),
             'd': d_minus_1 + 1,
             'n': n,
@@ -878,6 +901,7 @@ class DataPreprocessor:
         df.columns = df.columns.str.lower()
         df = df.reset_index(drop=True)
         df = _sentinelReplace(df, self.sentinels)
+        rows = np.arange(len(df))  # each output row's position in the input
 
         # --- pop y so it doesn't influence column-level decisions ---
         if 'y' not in df.columns:
@@ -916,6 +940,7 @@ class DataPreprocessor:
                 keep = np.where(y_valid)[0]
                 df = df.iloc[keep].reset_index(drop=True)
                 y = y[keep]
+                rows = rows[keep]
 
         # --- group detection and extraction ---
         # Group detection runs before imputation so that group membership can
@@ -954,6 +979,7 @@ class DataPreprocessor:
             sort_idx = df.index.values
             if y is not None:
                 y = y[sort_idx]
+            rows = rows[sort_idx]
             df = df.reset_index(drop=True)
             groups_raw = df.pop(group_name)
             groups, group_levels = pd.factorize(groups_raw)
@@ -970,6 +996,7 @@ class DataPreprocessor:
                 if y is not None:
                     y = y[keep]
                 groups = groups[keep]
+                rows = rows[keep]
 
         # --- consistent group-aware imputation ---
         # Fit on training data; apply in transform() too - no listwise deletion.
@@ -977,6 +1004,7 @@ class DataPreprocessor:
         # to the global statistic for groups where the column is entirely missing.
         num_cols_for_imp = numerical(df).tolist()
         cat_cols_for_imp = categorical(df).tolist()
+        self._impute_levels = group_levels
         self._num_impute_stats, self._cat_impute_stats = _computeImputeStats(
             df, groups, num_cols_for_imp, cat_cols_for_imp
         )
@@ -1031,6 +1059,7 @@ class DataPreprocessor:
                 df = df.iloc[keep].reset_index(drop=True)
                 if y is not None:
                     y = y[keep]
+                rows = rows[keep]
                 if groups is not None:
                     groups = groups[keep]
                     # rows are sorted by group, so the surviving codes keep their order
@@ -1109,6 +1138,7 @@ class DataPreprocessor:
             'y': y_out,
             'groups': groups,
             'group_levels': None if group_levels is None else np.asarray(group_levels),
+            'rows': rows,
             'columns': np.array(self._output_columns, dtype=str),
             'd': d_minus_1 + 1,
             'n': n,

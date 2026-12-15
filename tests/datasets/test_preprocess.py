@@ -481,7 +481,7 @@ def test_preprocessor_transform_same_column_order():
     assert list(out_test['columns']) == list(out_train['columns'])
 
 
-def test_preprocessor_transform_handle_unknown_category():
+def test_preprocessor_transform_refuses_an_unknown_category():
     rng = np.random.default_rng(0)
     n = 100
     df_train = pd.DataFrame({'cat': ['a', 'b'] * 50, 'y': rng.normal(size=n)})
@@ -489,9 +489,11 @@ def test_preprocessor_transform_handle_unknown_category():
 
     prep = DataPreprocessor()
     prep.fit(df_train)
-    # 'z' is unseen - handle_unknown='ignore' should zero it out, not raise
-    out = prep.transform(df_test)
-    assert out['X'].shape[0] == 2
+    # the encoder would code the unseen 'z' as the reference level 'a'
+    with pytest.raises(
+        ValueError, match=r"column 'cat' holds level\(s\) the fit did not see: \['z'\]"
+    ):
+        prep.transform(df_test)
 
 
 # ---------------------------------------------------------------------------

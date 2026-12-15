@@ -11,14 +11,14 @@ likelihood_misspec.py and prior_misspec.py:
 
   1. MB<->NUTS agreement per level (r, σ-ratio, rank-MAD, ΔLOO-NLL; median ± MAD over the
      NUTS-converged subset) with % NUTS-converged.
-  2. IMH acceptance and the share of datasets the Api's IMH warnings flag (all datasets).
+  2. IMH acceptance and the share of datasets MetaBeta's IMH warnings flag (all datasets).
   3. The stressed parameters per dataset, since the pooled metrics of 1 are dominated by the
      group effects: the coefficient of the stressed predictor on the leverage axis, every
      active global parameter on the scale axis. A dataset is off NUTS when a stressed mean
      lies more than SHIFT_MAX NUTS posterior SDs away or a stressed SD is off by more than a
      factor SD_RATIO_MAX; the off datasets are counted with and without a flag.
 
-The flags are the Api's warnings (metabeta.posthoc.metropolis.imhFlagged), stored by each
+The flags are MetaBeta's warnings (metabeta.posthoc.metropolis.imhFlagged), stored by each
 method's own IMH run: acceptance below IMH_ACCEPT_WARN or min ESS below IMH_ESS_WARN. The
 random-walk moves run exactly where that ESS falls below IMH_ESS_WARN, so with the moves a
 dataset is flagged where they ran or where its IMH acceptance is low. The per-dataset arrays go
@@ -130,7 +130,7 @@ def stressedShift(stress_col: np.ndarray | None) -> Callable:
 
 
 def apiFlags(agree: dict[str, np.ndarray], imh: str | None) -> dict[str, np.ndarray]:
-    """The datasets the Api warns about, for the IMH run ``imh`` and ``{imh}+moves``, as each
+    """The datasets MetaBeta warns about, for the IMH run ``imh`` and ``{imh}+moves``, as each
     run stored them."""
     if imh is None:
         return {}
@@ -245,9 +245,9 @@ def main() -> None:
             '',
             '## Stressed parameters (converged datasets)\n',
             f'Stressed: {stressed}. Off NUTS: |Δmean| > {SHIFT_MAX:g} NUTS posterior SD or '
-            f'SD ratio beyond {SD_RATIO_MAX:g}x either way. Unflagged: no Api warning for that '
-            f'method (acceptance < {IMH_ACCEPT_WARN:g} or min ESS < {IMH_ESS_WARN:g} on its own '
-            'IMH run, so with the random-walk moves wherever they ran); none for the raw flow.\n',
+            f'SD ratio beyond {SD_RATIO_MAX:g}x either way. Unflagged: no MetaBeta warning for '
+            f'that method (acceptance < {IMH_ACCEPT_WARN:g} or min ESS < {IMH_ESS_WARN:g} on its '
+            'own IMH run, so with the random-walk moves wherever they ran); none for the raw flow.\n',
             shift_md,
             '',
         ]

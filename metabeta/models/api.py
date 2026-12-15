@@ -35,7 +35,14 @@ from metabeta.posthoc.metropolis import (
 )
 from metabeta.posthoc.warmnuts import nutsRows
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.constants import LIKELIHOOD_FAMILIES, hasSigmaEps
+from metabeta.utils.families import familyDist
+from metabeta.utils.constants import (
+    FFX_FAMILIES,
+    LIKELIHOOD_FAMILIES,
+    SIGMA_FAMILIES,
+    STUDENT_DF,
+    hasSigmaEps,
+)
 from metabeta.utils.dataloader import (
     Dataloader,
     chunkRows,
@@ -64,6 +71,7 @@ from metabeta.utils.api import (
     preprocessedSdY,
     resolveFixedIndices,
     resolveLikelihoodFamily,
+    resolveOriginalPriors,
     resolvePriors,
     restoreColumnCase,
     routeValue,
@@ -111,7 +119,7 @@ RANDOM_WALK_DEFAULT = {
     'cuda': LocalMoves(n_chains=500, n_inner=4, gate_ess=IMH_ESS_WARN),
 }
 # warnings point at the user's call, the first frame outside metabeta and torch (torch's no_grad
-# wrapper sits between Api.sample and its caller)
+# wrapper sits between MetaBeta.sample and its caller)
 INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabeta, torch))
 
 # rows (dataset × prior) per chunk of ``sample`` when ``batch_size`` is None, fewer where the
@@ -130,6 +138,9 @@ ROUTING_LIMITS = (
     ('random effects', 'q', 'q', 'min_q', 'max_q', True),
     ('rows', 'n', 'n', None, 'max_n_total', False),
 )
+
+# what predict returns per row: the linear predictor, the expected response or a replicate
+PREDICTION_KINDS = ('linear', 'mean', 'response')
 
 K = TypeVar('K', bound=Hashable)
 # a warning about the data found while preparing it, as data: (category, message)
@@ -189,13 +200,17 @@ class RouterResult:
     ns: np.ndarray | None = None
     safeguards: dict[str, Any] | None = None
     evidence: dict[str, Any] | None = None
+    # the fitted preprocessor of a DataFrame call, through which predict and log_lik take new rows
+    preprocessor: DataPreprocessor | None = None
     # the draws before _rescaleProposal and _restoreFixedOrder, i.e. on the model's standardized
-    # scale and in its layout, from which plotPPD and posteriorPredictive build the posterior
+    # scale and in its layout, from which plot_ppd and posterior_predictive build the posterior
     # predictive on demand
     _model_draws: Proposal | None = field(default=None, repr=False)
     # the permutation from the model's fixed-effect layout to the formula's order, which
     # nuts applies to its draws as sample does
     _ffx_order: list[int] | None = field(default=None, repr=False)
+    # each batch row's position (index) and label (value) in the DataFrame of a DataFrame call
+    _rows: pd.Series | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -208,6 +223,8 @@ class _Metadata:
     scale_info: ScaleInfo | None = None
     group_names: list[str] | None = None
     ffx_order: list[int] | None = None
+    preprocessor: DataPreprocessor | None = None
+    rows: pd.Series | None = None
 
 
 @dataclass
@@ -228,7 +245,7 @@ class _Prepared:
         return int(self.batch['X'].shape[0])
 
 
-class Api:
+class MetaBeta:
     """Route dataloader-formatted datasets through a joint checkpoint.
 
     Models are instantiated lazily when their first compatible batch is run, or all at
@@ -253,7 +270,7 @@ class Api:
         batch_size: int | None = None,
         warmup: bool = True,
         verbose: bool = True,
-    ) -> 'Api':
+    ) -> 'MetaBeta':
         """Load a pretrained checkpoint for ``family`` from Hugging Face Hub.
 
         Downloads and caches the checkpoint automatically on first call.
@@ -352,12 +369,13 @@ class Api:
         self._models[submodel_id] = model
         return model
 
-    def prepareData(
+    def prepare_data(
         self,
         data: Any,
         *,
         formula: str | None = None,
         priors: Any = None,
+        prior_scale: str = 'standardized',
         preprocessor: DataPreprocessor | str | Path | None = None,
         fit_preprocessor: bool = True,
         group_name: str | None = None,
@@ -384,6 +402,7 @@ class Api:
             data,
             formula=formula,
             priors=priors,
+            prior_scale=prior_scale,
             preprocessor=preprocessor,
             fit_preprocessor=fit_preprocessor,
             group_name=group_name,
@@ -401,6 +420,7 @@ class Api:
         *,
         formula: str | None = None,
         priors: Any = None,
+        prior_scale: str = 'standardized',
         preprocessor: DataPreprocessor | str | Path | None = None,
         fit_preprocessor: bool = True,
         group_name: str | None = None,
@@ -409,14 +429,24 @@ class Api:
         stage: str = 'batch',
         dry_run: bool = False,
     ) -> tuple[Any, _Metadata, list[Note]]:
-        """``prepareData``'s stage, with the dataset's metadata (empty unless built from a
+        """``prepare_data``'s stage, with the dataset's metadata (empty unless built from a
         formula) and its notes, the warnings about its data, which the caller emits."""
         if stage not in {'preprocessed', 'dataset', 'batch'}:
-            raise ValueError(f'unknown prepareData stage: {stage}')
+            raise ValueError(f'unknown prepare_data stage: {stage}')
+        if prior_scale not in ('standardized', 'original'):
+            raise ValueError(
+                f"prior_scale must be 'standardized' or 'original', got {prior_scale!r}"
+            )
+        if prior_scale == 'original' and not _hasUnits(data):
+            raise ValueError(
+                "prior_scale='original' needs a DataFrame, a parquet path or preprocessed data "
+                'that carry the means and SDs of the data, not a model dataset or a batch'
+            )
 
         if isinstance(data, Dataloader):
             batch = data.fullBatch()
             return returnPreparedStage(batch, stage), _Metadata(), []
+        fitted: tuple[DataPreprocessor, pd.Series] | None = None
 
         if isinstance(data, (str, Path)):
             path = Path(data)
@@ -444,8 +474,13 @@ class Api:
                 count_y=poisson,
                 dry_run=dry_run,
             )
-            if dry_run or stage == 'preprocessed':
+            if dry_run:
                 return preprocessed, _Metadata(), []
+            preprocessed, prep = preprocessed
+            if stage == 'preprocessed':
+                return preprocessed, _Metadata(), []
+            positions = preprocessed['rows']
+            fitted = (prep, pd.Series(data.index[positions], index=positions))
             data = preprocessed
 
         if isinstance(data, Mapping) and isCollatedBatch(data):
@@ -465,9 +500,12 @@ class Api:
                 data,
                 formula=formula,
                 priors=priors,
+                prior_scale=prior_scale,
                 likelihood_family=likelihood_family,
                 q=q,
             )
+            if fitted is not None:
+                metadata.preprocessor, metadata.rows = fitted
             if stage == 'dataset':
                 return (datasets[0] if len(datasets) == 1 else datasets), metadata, notes
             batch = self._collateForSelectedSubmodel(datasets)
@@ -487,6 +525,37 @@ class Api:
         routes, validation = self._routeBatch(batch)
         self._warnSafeguards(_routingFlags(validation), None, _priorLabels(validation), notes)
         return routes
+
+    def prior_table(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
+        """Every parameter's prior in the data's units, one row per prior and parameter, as
+        ``sample`` with the same arguments would use them; no network runs.
+
+        Parameters are named as ``posterior_draws`` names its columns.  Each row gives the
+        family, its location and scale in the data's units, the degrees of freedom ``df`` of a
+        Student-t, η of the LKJ prior on the correlations and ``at``, where the prior
+        applies.  A prior sits on the model's parameter, which the networks center at the
+        predictors' means: the intercept is the response at the means with dummies at 0, a main
+        effect of ``a:b`` the slope at the mean of ``b``, and beside random slopes the random
+        intercept's SD and the correlations hold at their means.  Passing these values back
+        with ``prior_scale='original'`` gives the same priors.  The summary's prior lines push
+        a normal prior on the intercept and on a product's main effects to the predictors at 0
+        instead, to describe the parameters it prints there.
+        """
+        if not _hasUnits(data):
+            raise ValueError(
+                'prior_table needs a DataFrame, a parquet path or preprocessed data that carry '
+                'the means and SDs of the data'
+            )
+        datasets, metadata, notes = self._prepare(data, stage='dataset', **prepare_kwargs)
+        _warnNotes(notes)
+        datasets = [datasets] if isinstance(datasets, dict) else datasets
+        rows = [
+            row for k, dataset in enumerate(datasets) for row in _priorRows(dataset, k, metadata)
+        ]
+        return pd.DataFrame(
+            rows,
+            columns=['prior', 'parameter', 'family', 'location', 'scale', 'df', 'eta', 'at'],
+        )
 
     @overload
     def sample(
@@ -547,6 +616,17 @@ class Api:
         ``(x || g)`` makes the random effects uncorrelated at the mean of ``x``, not at
         ``x = 0`` as in lme4, so the default summary shows their correlation at ``x = 0``.
 
+        ``priors`` are on the standardized scale by default: per SD of each predictor, and of
+        the response for the normal family.  ``prior_scale='original'`` takes them in the data's
+        units, as brms does, and divides each location and scale by the factor that takes the
+        model's coefficient there; it needs a DataFrame, a parquet path or preprocessed data.
+        A prior on a slope, a product, a random slope's SD or ``σ_Residual`` then means what it
+        means in lme4's parameterization, and η has no units.  The rest stay on the model's
+        parameters, which the networks center at the predictors' means: the intercept is the
+        response at the means with dummies at 0, a main effect of ``a:b`` the slope at the mean
+        of ``b``, and beside random slopes the random intercept's SD and the correlations hold
+        at the means.  ``prior_table`` lists every prior in the data's units before a fit.
+
         By default (``refine=True``, i.e. ``refine='imh'``) the flow posterior is refined
         by Independence Metropolis-Hastings: the flow serves as the proposal of a Markov
         chain targeting the exact rfx-marginalized posterior, in closed form (Normal) or
@@ -596,7 +676,7 @@ class Api:
         ``RouterResult.safeguards``.
 
         Every call also stores a fit metric (R², AUC or deviance) in
-        ``RouterResult.diagnostics``; ``plotPPD`` and ``posteriorPredictive`` build the posterior
+        ``RouterResult.diagnostics``; ``plot_ppd`` and ``posterior_predictive`` build the posterior
         predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its Pareto k̂, which cost
         about as much as the rest of the diagnostics together.
 
@@ -793,8 +873,10 @@ class Api:
             ns=batch['ns'].cpu().numpy() if 'ns' in batch else None,
             safeguards=safeguards,
             evidence=out['evidence'],
+            preprocessor=meta.preprocessor,
             _model_draws=model_draws,
             _ffx_order=meta.ffx_order,
+            _rows=meta.rows,
         )
 
     def _sampleChunk(
@@ -856,8 +938,8 @@ class Api:
         def named(rows: np.ndarray) -> str:
             return _listed([labels[i] for i in rows])
 
-        nuts = 'NUTS: Api.nuts(result)'
-        check = 'Remedy: check against NUTS, Api.nuts(result)'
+        nuts = 'NUTS: MetaBeta.nuts(result)'
+        check = 'Remedy: check against NUTS, MetaBeta.nuts(result)'
 
         def warn(rows: np.ndarray, header: str, values: str, remedy: str) -> None:
             if rows.size:
@@ -1203,7 +1285,7 @@ class Api:
         try:
             import pymc  # noqa: F401
         except ImportError as exc:
-            raise ImportError('Api.nuts needs PyMC: pip install "metabeta[nuts]"') from exc
+            raise ImportError('MetaBeta.nuts needs PyMC: pip install "metabeta[nuts]"') from exc
         if not isinstance(result, RouterResult):
             raise TypeError(f'nuts takes a RouterResult, got {type(result).__name__}')
         if result._model_draws is None or result.batch is None:
@@ -1529,7 +1611,9 @@ class Api:
         group_name: str | None,
         count_y: bool,
         dry_run: bool,
-    ) -> dict[str, np.ndarray] | PreprocessReport:
+    ) -> tuple[dict[str, np.ndarray], DataPreprocessor] | PreprocessReport:
+        """The preprocessed data and the preprocessor that made them, or its audit on a dry
+        run."""
         spec = parseFormula(formula)
         raw_columns = list(df.columns)
         df = df.copy()
@@ -1578,7 +1662,7 @@ class Api:
         # every output name (parameters, summaries, plots) derives from these columns
         columns = restoreColumnCase(preprocessed['columns'].tolist(), raw_columns)
         preprocessed['columns'] = np.array(columns, dtype=str)
-        return attachPreprocessorMetadata(preprocessed, prep)
+        return attachPreprocessorMetadata(preprocessed, prep), prep
 
     def _buildModelDatasets(
         self,
@@ -1586,6 +1670,7 @@ class Api:
         *,
         formula: str | None,
         priors: Any,
+        prior_scale: str,
         likelihood_family: int | str | None,
         q: int | None,
     ) -> tuple[list[dict[str, np.ndarray]], _Metadata, list[Note]]:
@@ -1609,7 +1694,7 @@ class Api:
                 (
                     UserWarning,
                     "the outcome is binary (0/1) but fitted with the 'normal' family; for a binary "
-                    "outcome load Api.from_pretrained('bernoulli')",
+                    "outcome load MetaBeta.from_pretrained('bernoulli')",
                 )
             )
 
@@ -1683,18 +1768,19 @@ class Api:
 
         si_means = [0.0 if idx < 0 else float(x_means_meta[idx]) for idx in user_columns]
         si_stds = [1.0 if idx < 0 else float(x_stds_meta[idx]) for idx in user_columns]
+        scale_info = ScaleInfo(
+            y_mean=y_mean_meta,
+            y_std=y_std_meta,
+            x_means=np.array(si_means),
+            x_stds=np.array(si_stds),
+            param_names=list(fixed_names),
+            random_names=list(random_names),
+            has_intercept=spec.intercept,
+            products=products,
+        )
         metadata = _Metadata(
             param_names={'ffx': list(fixed_names), 'sigma_rfx': list(random_names)},
-            scale_info=ScaleInfo(
-                y_mean=y_mean_meta,
-                y_std=y_std_meta,
-                x_means=np.array(si_means),
-                x_stds=np.array(si_stds),
-                param_names=list(fixed_names),
-                random_names=list(random_names),
-                has_intercept=spec.intercept,
-                products=products,
-            ),
+            scale_info=scale_info,
             group_names=None if levels is None else [str(v) for v in levels],
             ffx_order=ffx_order,
         )
@@ -1711,16 +1797,21 @@ class Api:
         sd_y = preprocessedSdY(preprocessed)
         # priors are given in the user's order, by name or by position; the model takes its own
         to_model = [user_columns.index(idx) for idx in model_columns]
+        prior_kwargs = dict(
+            fixed_names=fixed_names,
+            random_names=random_names,
+            likelihood_family=likelihood,
+            y=y if spec.intercept else None,
+            correlated=spec.correlated,
+        )
+        resolved = (
+            resolveOriginalPriors(priors, scale_info, **prior_kwargs)
+            if prior_scale == 'original'
+            else resolvePriors(priors, **prior_kwargs)
+        )
         prior_variants = [
             (name, values | {key: values[key][to_model] for key in ('nu_ffx', 'tau_ffx')})
-            for name, values in resolvePriors(
-                priors,
-                fixed_names=fixed_names,
-                random_names=random_names,
-                likelihood_family=likelihood,
-                y=y if spec.intercept else None,
-                correlated=spec.correlated,
-            )
+            for name, values in resolved
         ]
 
         groups = groups.astype(np.int64, copy=False)
@@ -1929,7 +2020,7 @@ class Api:
             name = LIKELIHOOD_FAMILIES[family]
             supported = ', '.join(repr(LIKELIHOOD_FAMILIES[f]) for f in sorted(fitted))
             misfits.append(
-                f"family '{name}' (supported: {supported}); load Api.from_pretrained('{name}')"
+                f"family '{name}' (supported: {supported}); load MetaBeta.from_pretrained('{name}')"
             )
         # beyond a soft maximum (groups, rows per group, rows) a dataset is fitted and flagged
         for label, low_key, high_key, min_key, max_key, hard_max in ROUTING_LIMITS:
@@ -2118,7 +2209,7 @@ class Api:
                 f'{model.cfg.d_ffx=}, {model.cfg.d_rfx=}'
             )
 
-    def plotPPD(
+    def plot_ppd(
         self,
         result: RouterResult,
         prior_ids: Sequence[int | str] | None = None,
@@ -2139,7 +2230,7 @@ class Api:
         with _seeded(seed):
             _plotPPD(pp, batch, indices=list(rows), plot_dir=plot_dir)
 
-    def plotParameters(
+    def plot_parameters(
         self,
         result: RouterResult,
         prior_id: int | str = 0,
@@ -2149,7 +2240,7 @@ class Api:
         """Pair-grid of posterior parameter samples in original-scale units.
 
         Builds the original-scale posterior proposal from result and delegates
-        to plotParameters.  If with_prior=True and prior_params are available,
+        to plot_parameters.  If with_prior=True and prior_params are available,
         overlays prior marginal KDEs.
         """
         from metabeta.plotting.parameters import plotParameters as _plotParameters
@@ -2206,7 +2297,7 @@ class Api:
             **kwargs,
         )
 
-    def posteriorSummary(
+    def posterior_summary(
         self,
         result: RouterResult,
         *,
@@ -2219,7 +2310,7 @@ class Api:
         ``prior_id`` picks the row: the name a prior had in ``sample(priors={name: ...})``,
         or its index.  The last line lists the safeguards, then the fit metric
         (R²/AUC/Deviance), then LOO-NLL and its LOO k̂ when ``sample()`` was called with
-        ``loo=True``.  For per-group random effects use ``rfxSummary()``.
+        ``loo=True``.  For per-group random effects use ``rfx_summary()``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2284,7 +2375,7 @@ class Api:
             m=dims.get('m'),
         )
 
-    def posteriorDraws(
+    def posterior_draws(
         self,
         result: RouterResult,
         *,
@@ -2295,7 +2386,7 @@ class Api:
 
         The columns carry the summary's names, order and scale: the fixed effects, ``σ_<term>``
         per random effect, ``σ_Residual`` for the Gaussian family and ``Corr(<a>, <b>)`` per
-        pair of random effects.  Their means match ``posteriorSummary`` with the same arguments.
+        pair of random effects.  Their means match ``posterior_summary`` with the same arguments.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2318,7 +2409,7 @@ class Api:
             }
         return pd.DataFrame({name: draws.cpu().numpy() for name, draws in columns.items()})
 
-    def groupDraws(
+    def group_draws(
         self,
         result: RouterResult,
         *,
@@ -2328,7 +2419,7 @@ class Api:
         """Return each group's coefficient draws for the terms with random effects: the fixed
         effect plus the group's deviation, like ``coef`` in lme4.
 
-        One row per draw and one column per (group, term), on the scale of ``rfxSummary``.
+        One row per draw and one column per (group, term), on the scale of ``rfx_summary``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2339,14 +2430,14 @@ class Api:
         if x_scale == 'original':
             rfx = result.scale_info.rfxToOriginal(rfx)
         names = result.param_names or {}
-        terms = names['sigma_rfx']  # each has a fixed effect: prepareData refuses others
+        terms = names['sigma_rfx']  # each has a fixed effect: prepare_data refuses others
         groups = result.group_names or [str(i) for i in range(rfx.shape[0])]
         fixed = ffx[:, [names['ffx'].index(term) for term in terms]]  # (S, q)
         coef = fixed + rfx[: len(groups), :, : len(terms)]  # (m, S, q)
         columns = pd.MultiIndex.from_product([groups, terms], names=['group', 'term'])
         return pd.DataFrame(coef.permute(1, 0, 2).flatten(1).cpu().numpy(), columns=columns)
 
-    def posteriorPredictive(
+    def posterior_predictive(
         self,
         result: RouterResult,
         *,
@@ -2364,7 +2455,70 @@ class Api:
             y_rep = pp.sample()[bi][batch['mask_n'][bi].bool()]  # (n, S)
         return _observedY(result, bi).cpu().numpy(), _toDataUnits(result, y_rep).cpu().numpy()
 
-    def bayesFactor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
+    def predict(
+        self,
+        result: RouterResult,
+        data: pd.DataFrame | None = None,
+        *,
+        kind: str = 'response',
+        random: bool = True,
+        prior_id: int | str = 0,
+        seed: int | None = None,
+    ) -> pd.DataFrame:
+        """Return (S, n) posterior draws for the rows of ``data``, the fitted data by default.
+
+        ``kind`` picks what a draw holds: ``'linear'`` the linear predictor, ``'mean'`` the
+        expected response (the inverse link of the linear predictor) and ``'response'`` a
+        replicate from the family, all in the data's units.  One column per row, in the order
+        of ``data`` and named by its index; rows the preprocessor drops (e.g. a missing group
+        label) are left out.
+
+        New rows go through the fit's preprocessor and product centering, so imputation,
+        winsorizing, log1p and standardization take the fitted statistics, and a categorical
+        level the fit did not see raises.  ``random=False`` leaves every group's effects out;
+        otherwise a group the fit did not see draws its effects from N(0, Σ), once per posterior
+        draw.  New data need a result of a DataFrame call, and ``data=None`` works for every
+        result of ``sample``.  ``seed`` works as in ``sample``.
+        """
+        if kind not in PREDICTION_KINDS:
+            raise ValueError(f'kind must be one of {PREDICTION_KINDS}, got {kind!r}')
+        bi = _priorRow(result, prior_id)
+        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=False)
+        with _seeded(seed):
+            values = _linearPredictor(result, rows, bi, random=random)
+            if kind != 'linear':
+                family = _familyDist(result, values, bi)
+                values = family.mean if kind == 'mean' else family.sample()
+        return _byRow(_toDataUnits(result, values), rows.labels)
+
+    def log_lik(
+        self,
+        result: RouterResult,
+        data: pd.DataFrame | None = None,
+        *,
+        random: bool = True,
+        prior_id: int | str = 0,
+        seed: int | None = None,
+    ) -> pd.DataFrame:
+        """Return the (S, n) pointwise log-likelihood of the rows of ``data``, the fitted data by
+        default, given each draw's group effects.
+
+        A value is the family's log density at the response in the data's units, as the
+        evidence of ``sample(evidence=True)`` is, so the Gaussian's includes -log s_y for the
+        response's SD s_y.  Every row needs the response.  Rows, new data, ``random`` and
+        ``seed`` work as in ``predict``: a group the fit did not see draws its effects from
+        N(0, Σ), once per posterior draw, so its log-likelihood varies with ``seed``.
+        """
+        bi = _priorRow(result, prior_id)
+        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=True)
+        with _seeded(seed):
+            eta = _linearPredictor(result, rows, bi, random=random)
+        log_lik = _familyDist(result, eta, bi).log_prob(rows.y.to(eta.device))  # (S, n)
+        if result.scale_info is not None:  # the Gaussian's density per unit of the response
+            log_lik = log_lik - math.log(result.scale_info.y_std)
+        return _byRow(log_lik, rows.labels)
+
+    def bayes_factor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
         """Return the Bayes factor (BF) of ``result``'s model over ``reference``'s, per prior.
 
         Both results come from ``sample(evidence=True)`` on the same data; a result with one
@@ -2373,7 +2527,7 @@ class Api:
         diagnostics.
         """
         if result.evidence is None or reference.evidence is None:
-            raise ValueError('bayesFactor needs results of sample(evidence=True)')
+            raise ValueError('bayes_factor needs results of sample(evidence=True)')
         y, y_ref = _observedY(result, 0), _observedY(reference, 0)
         if y.shape != y_ref.shape or not torch.allclose(y.sort().values, y_ref.sort().values):
             raise ValueError(
@@ -2392,7 +2546,7 @@ class Api:
             index=pd.Index(_priorLabels(rows.validation), name='prior'),
         )
 
-    def rfxSummary(
+    def rfx_summary(
         self,
         result: RouterResult,
         *,
@@ -2404,7 +2558,7 @@ class Api:
 
         Produces one table per random-effect component (intercept, slope, ...), each under
         its own header, rather than a single wide table with repeated column groups.
-        ``x_scale`` has the meaning it has in ``posteriorSummary``: on the original scale a
+        ``x_scale`` has the meaning it has in ``posterior_summary``: on the original scale a
         slope is per unit of its predictor and the intercept is the group's deviation at x = 0.
         """
         if result.proposal is None:
@@ -2487,6 +2641,59 @@ class Api:
         return '\n'.join(parts)
 
 
+def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> list[tuple]:
+    """prior_table's rows of one model dataset: its priors in the formula's order, mapped to
+    the data's units (ScaleInfo.priorToOriginal), and the means each holds at (_heldAt)."""
+    si = metadata.scale_info
+    ffx_names, rfx_names = metadata.param_names['ffx'], metadata.param_names['sigma_rfx']
+    keys = ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps')
+    values = {key: np.asarray(dataset[key], dtype=float) for key in keys if key in dataset}
+    for key in ('nu_ffx', 'tau_ffx'):  # the model's order -> the formula's
+        values[key] = values[key][metadata.ffx_order]
+    values = si.priorToOriginal(values)
+    label = dataset['_router_prior_name'].item() if '_router_prior_name' in dataset else index
+
+    def row(name, family, loc, scale, held=(), eta=np.nan) -> tuple:
+        df = STUDENT_DF if family in ('student', 'halfstudent') else np.nan
+        at = f'mean {", ".join(held)}' if held else ''
+        return (label, name, family, loc, scale, df, eta, at)
+
+    M, A = si.ffxMap(), si.rfxMap()
+    family = FFX_FAMILIES[int(dataset['family_ffx'])]
+    rows = [
+        row(name, family, values['nu_ffx'][i], values['tau_ffx'][i], _heldAt(M[i], i, ffx_names))
+        for i, name in enumerate(ffx_names)
+    ]
+    family = SIGMA_FAMILIES[int(dataset['family_sigma_rfx'])]
+    held_rfx = [_heldAt(A[j], j, rfx_names) for j in range(len(rfx_names))]
+    rows += [
+        row(f'σ_{name}', family, 0.0, values['tau_rfx'][j], held_rfx[j])
+        for j, name in enumerate(rfx_names)
+    ]
+    if 'tau_eps' in values:
+        family = SIGMA_FAMILIES[int(dataset['family_sigma_eps'])]
+        rows.append(row('σ_Residual', family, 0.0, float(values['tau_eps'])))
+    eta = float(dataset['eta_rfx'])
+    if eta > 0 and len(rfx_names) > 1:
+        corr_held = {name for names in held_rfx for name in names}
+        held = [name for name in rfx_names if name in corr_held]
+        rows += [
+            row(f'Corr({a}, {b})', 'lkj', np.nan, np.nan, held, eta)
+            for j, a in enumerate(rfx_names)
+            for b in rfx_names[j + 1 :]
+        ]
+    return rows
+
+
+def _hasUnits(data: Any) -> bool:
+    """Whether ``data`` carries the scale information that priors in its units need."""
+    if isinstance(data, pd.DataFrame):
+        return True
+    if isinstance(data, (str, Path)):
+        return Path(data).suffix == '.parquet'
+    return isinstance(data, Mapping) and isPreprocessedDict(data) and 'x_means' in data
+
+
 def _resolveXScale(x_scale: str, scale_info: 'ScaleInfo | None') -> str:
     """The scale a summary can print: 'original' needs the preprocessing's scale info."""
     if x_scale == 'original' and scale_info is None:
@@ -2563,6 +2770,120 @@ def _posteriorPredictive(
     batch = toDevice(dict(result.batch), draws.samples_g.device)
     lf = int(batch['likelihood_family'].flatten()[0].item())
     return _predictive.getPosteriorPredictive(draws, batch, likelihood_family=lf), batch
+
+
+@dataclass
+class _Rows:
+    """Rows to predict, on the model's standardized scale and in its layout: the fixed (n, d)
+    and random (n, q) designs, each row's group (an index into the fit's groups), the responses
+    (n,), and each row's position (index) and label (value) in the data."""
+
+    X: torch.Tensor
+    Z: torch.Tensor
+    groups: torch.Tensor
+    y: torch.Tensor | None
+    labels: pd.Series
+
+
+def _fittedRows(result: RouterResult, row: int) -> _Rows:
+    """The rows a batch row was fitted on, in the batch's order (grouped)."""
+    if result._model_draws is None or result.batch is None:
+        raise ValueError('result has no draws to predict from; call sample() first')
+    mask = _rowMask(result, row)  # (m, n_i)
+    n = int(mask.sum())
+    labels = result._rows if result._rows is not None else pd.Series(range(n), index=range(n))
+    return _Rows(
+        X=result.batch['X'][row][mask],
+        Z=result.batch['Z'][row][mask],
+        groups=mask.nonzero()[:, 0],
+        y=result.batch['y'][row][mask],
+        labels=labels,
+    )
+
+
+def _newRows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Rows:
+    """New rows through the fit's preprocessor and product centering, in the model's layout;
+    a group the fit did not see gets an index past the fit's groups."""
+    if result.preprocessor is None:
+        raise ValueError('new data need a result of a DataFrame call')
+    df = data.copy()
+    df.columns = df.columns.str.lower()
+    target = parseFormula(result.formula).target or 'y'
+    if response and (target not in df.columns or df[target].isna().any()):
+        name = result.formula.split('~')[0].strip() if result.formula else 'y'
+        raise ValueError(f'log_lik needs the response {name} in every row')
+    df = df.rename(columns={target: 'y'})
+    out = result.preprocessor.transform(df)
+    n = len(out['rows'])
+    # the design by column name, products centered and scaled as in the fit (buildProducts)
+    columns = {name.lower(): out['X'][:, j] for j, name in enumerate(out['columns'])}
+    columns['intercept'] = np.ones(n)
+    for a, b, m, s in result.scale_info.products:
+        columns[f'{a}:{b}'.lower()] = (columns[a.lower()] * columns[b.lower()] - m) / s
+    names, draws = result.param_names, result._model_draws
+    X = np.zeros((n, draws.ffx.shape[-1]))  # (n, d) in the model's layout, padded
+    X[:, result._ffx_order or slice(len(names['ffx']))] = np.column_stack(
+        [columns[name.lower()] for name in names['ffx']]
+    )
+    Z = np.zeros((n, draws.rfx.shape[-1]))  # (n, q), padded
+    Z[:, : len(names['sigma_rfx'])] = np.column_stack(
+        [columns[name.lower()] for name in names['sigma_rfx']]
+    )
+    fitted = {label: g for g, label in enumerate(result.group_names)}
+    labels = [str(label) for label in out['group_levels'][out['groups']]]
+    unseen = list(dict.fromkeys(label for label in labels if label not in fitted))
+    index = fitted | {label: len(fitted) + k for k, label in enumerate(unseen)}
+    return _Rows(
+        X=torch.as_tensor(X, dtype=torch.float32),
+        Z=torch.as_tensor(Z, dtype=torch.float32),
+        groups=torch.as_tensor([index[label] for label in labels]),
+        y=torch.as_tensor(out['y'], dtype=torch.float32) if response else None,
+        labels=pd.Series(data.index[out['rows']], index=out['rows']),
+    )
+
+
+def _linearPredictor(result: RouterResult, rows: _Rows, row: int, *, random: bool) -> torch.Tensor:
+    """(S, n) linear predictors on the model's standardized scale: X β plus, unless ``random`` is
+    False, Z b of each row's group."""
+    draws = result._model_draws
+    device = draws.samples_g.device
+    eta = draws.ffx[row] @ rows.X.to(device).T  # (S, n)
+    if random:
+        effects = draws.rfx[row]  # (m, S, q)
+        unseen = int(rows.groups.max()) + 1 - effects.shape[0]
+        if unseen > 0:
+            q = len(result.param_names['sigma_rfx'])
+            effects = torch.cat([effects, _populationDraws(draws, row, unseen, q)])
+        eta = eta + torch.einsum('nq,nsq->sn', rows.Z.to(device), effects[rows.groups.to(device)])
+    return eta
+
+
+def _populationDraws(draws: Proposal, row: int, k: int, q: int) -> torch.Tensor:
+    """(k, S, q_padded) effects of k groups the fit did not see: per posterior draw, one draw
+    from N(0, Σ) of that draw."""
+    sigma = draws.sigma_rfx[row][:, :q]  # (S, q)
+    eps = torch.randn(k, *sigma.shape, device=sigma.device)  # (k, S, q)
+    if draws.corr_rfx is not None:  # 0 off the diagonal under (... || g)
+        L = torch.linalg.cholesky(draws.corr_rfx[row][:, :q, :q].float())  # (S, q, q)
+        eps = torch.einsum('sij,ksj->ksi', L, eps)
+    return torch.nn.functional.pad(sigma * eps, (0, draws.rfx.shape[-1] - q))
+
+
+def _familyDist(
+    result: RouterResult, eta: torch.Tensor, row: int
+) -> torch.distributions.Distribution:
+    """The family of a result's batch row at the linear predictors eta (S, n), on the model's
+    standardized scale."""
+    draws = result._model_draws
+    sigma = draws.sigma_eps[row].unsqueeze(-1) if draws.has_sigma_eps else None  # (S, 1)
+    return familyDist(eta, sigma, int(result.batch['likelihood_family'].flatten()[0].item()))
+
+
+def _byRow(values: torch.Tensor, labels: pd.Series) -> pd.DataFrame:
+    """(S, n) values in the rows' prepared order ↦ a DataFrame in the data's order, one column
+    per row, named by its label."""
+    order = np.argsort(labels.index.to_numpy(), kind='stable')
+    return pd.DataFrame(values.cpu().numpy()[:, order], columns=labels.iloc[order].to_numpy())
 
 
 def _sliceRows(out: Any, start: int, end: int) -> Any:
@@ -2784,8 +3105,8 @@ def _buildPriorLines(
     lines: list[str] = []
     n_ffx, n_rfx = len(ffx_names), len(srfx_names)
 
-    # the summary prints the draws in y units on both scales (Api._rescaleProposal), so the priors
-    # follow; the original scale also maps them to X units and moves the intercept to X = 0
+    # the summary prints the draws in y units on both scales (MetaBeta._rescaleProposal), so the
+    # priors follow; the original scale also maps them to X units and moves the intercept to X = 0
     rescale = x_scale == 'original' and scale_info is not None
     y_std = scale_info.y_std if scale_info is not None else 1.0
 
@@ -2892,10 +3213,10 @@ def posteriorTable(
 
     Sections: Fixed Effects (mean, SD, CI, P(>0), contraction), Standard
     Deviations (sigma_rfx + residual), and Correlations (posterior mean, when
-    q > 1).  For per-group random effects use ``Api.rfxSummary()``.
+    q > 1).  For per-group random effects use ``MetaBeta.rfx_summary()``.
     Contraction requires ``prior_params`` (populated automatically by
-    ``Api.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
-    the min bulk and tail ESS and the divergences of an ``Api.nuts`` result.
+    ``MetaBeta.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
+    the min bulk and tail ESS and the divergences of a ``MetaBeta.nuts`` result.
     """
     fmt = 'github'
     alpha = (1 - ci) / 2
@@ -3082,6 +3403,3 @@ def posteriorTable(
     parts += ['', '   '.join(footer_parts)]
 
     return '\n'.join(parts)
-
-
-CheckpointRouter = Api

@@ -16,7 +16,7 @@ Designs:
 Every analysis prior lies inside the checkpoint's training prior (``checkTrainingRange``).
 
 Stages:
-  mb        simulate every trial and fit those of each cell in one batched ``Api.sample`` call
+  mb        simulate every trial and fit those of each cell in one batched ``MetaBeta.sample`` call
             (``--refine is``: SNIS with IS² weights, the default; ``imh``: IMH with random-walk
             moves); per trial and prior, record the interval of `program`, the detection and the
             safeguards (mb.csv) and the calls' wall time (timing.json); export the first
@@ -49,7 +49,7 @@ import yaml
 from matplotlib.lines import Line2D
 from scipy import stats
 
-from metabeta import Api
+from metabeta import MetaBeta
 from metabeta.evaluation.summary import getSummary
 from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
 from metabeta.utils.evaluation import nutsConverged, subsetProposal
@@ -70,9 +70,9 @@ from real_posterior import _medianMad, computeCorr, computeRankMAD, computeSigma
 N_STUDENTS = 20
 SEED = 2026_11_07
 TIMING_TAG = 'nuts'  # NUTS time: the escalating composite, as in real_posterior.py
-# Api's CUDA chunk of 256 rows (#42) holds 1,000 draws per row: a quarter of it at 4,000 draws
+# MetaBeta's CUDA chunk of 256 rows (#42) holds 1,000 draws per row: a quarter of it at 4,000 draws
 CHUNK_ROWS = 64
-# per-row safeguards of Api.sample, recorded where the refinement returns them: IMH (the
+# per-row safeguards of MetaBeta.sample, recorded where the refinement returns them: IMH (the
 # random-walk moves where its ESS is low) or SNIS (PSIS k and the fallback to the raw flow)
 SAFEGUARDS = (
     'accept_rate',
@@ -210,7 +210,7 @@ class PowerAnalysis:
         cfg, priors, formula = self.cfg, self.design['priors'], self.design['formula']
         device = torch.device(cfg.device)
         t0 = time.perf_counter()
-        mb = Api.from_pretrained(
+        mb = MetaBeta.from_pretrained(
             self.design['family'], device=device, batch_size=CHUNK_ROWS, verbose=False
         )
         load_s = time.perf_counter() - t0
@@ -219,7 +219,7 @@ class PowerAnalysis:
         for name, prior in priors.items():
             first = next(iter(trials.values()))
             checkTrainingRange(
-                mb.prepareData(first, formula=formula, priors={name: prior}, stage='dataset')
+                mb.prepare_data(first, formula=formula, priors={name: prior}, stage='dataset')
             )
 
         # one call per cell, each timed end to end (preparation, chunked network passes,
@@ -275,7 +275,7 @@ class PowerAnalysis:
         if units:
             self.exportNuts(units, sum(call_s) / rows)
 
-    def _record(self, mb: Api, key: tuple, result, df: pd.DataFrame) -> list[dict]:
+    def _record(self, mb: MetaBeta, key: tuple, result, df: pd.DataFrame) -> list[dict]:
         m, effect, rep = key
         base = {'m': m, 'effect': effect, 'rep': rep}
         if self.lf == 0:  # the exact analysis: two-sample t-test on school means
@@ -289,7 +289,7 @@ class PowerAnalysis:
         sg = result.safeguards
         out = []
         for row, entry in enumerate(result.validation):
-            draws = mb.posteriorDraws(result, prior_id=row)['program']
+            draws = mb.posterior_draws(result, prior_id=row)['program']
             lo, hi = draws.quantile([0.025, 0.975])
             out.append(
                 base
@@ -306,7 +306,7 @@ class PowerAnalysis:
             )
         return out
 
-    def _nutsUnits(self, mb: Api, trials: dict, results: dict) -> list[tuple]:
+    def _nutsUnits(self, mb: MetaBeta, trials: dict, results: dict) -> list[tuple]:
         """Per prior, the first n_nuts replicates of every cell: the unit, its fit.py dataset and
         MB's draws of it, global (S, d + q [+ 1]) and local (m, S, q)."""
         priors, formula = self.design['priors'], self.design['formula']
@@ -316,7 +316,7 @@ class PowerAnalysis:
                 continue
             for row, entry in enumerate(result.validation):
                 name = entry['prior_name']
-                ds = mb.prepareData(
+                ds = mb.prepare_data(
                     trials[(m, effect, rep)],
                     formula=formula,
                     priors={name: priors[name]},
@@ -396,8 +396,8 @@ class PowerAnalysis:
         units['nuts_duration'] = batch[f'{TIMING_TAG}_duration'].numpy()
         units['nuts_level'] = batch[f'{TIMING_TAG}_level'].numpy()
         batch, p_mb = subsetBatch(batch, conv), subsetProposal(p_mb, conv)
-        # real_posterior.py's default --rescale to the response scale; Api.sample has already
-        # rescaled MB's draws (Api._rescaleProposal), the fit.py references are standardized
+        # real_posterior.py's default --rescale to the response scale; MetaBeta.sample has already
+        # rescaled MB's draws (MetaBeta._rescaleProposal), the fit.py references are standardized
         p_nuts = fit2proposal(batch, REFERENCE_TAG)
         p_nuts.rescale(batch['sd_y'])
         batch = rescaleData(batch)

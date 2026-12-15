@@ -196,6 +196,37 @@ class ScaleInfo:
         scale_out = self.y_std * np.sqrt(M**2 @ np.asarray(scale, dtype=float) ** 2)  # (d,)
         return loc_out, scale_out
 
+    def priorToOriginal(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """Canonical prior arrays (the formula's order) on the standardized scale ↦ the data's
+        units: each location and scale times the factor that takes its parameter to the data's
+        units, y_std times the diagonal of ffxMap or rfxMap, and y_mean on the intercept's
+        location.  The prior stays on the model's parameter, so where a row of the map mixes in
+        others (the intercept, a product's main effect, a random intercept beside random
+        slopes) it applies at the means those stand for.  η and the families have no units."""
+        f_ffx, f_rfx = self._priorFactors()
+        out = dict(values)
+        out['nu_ffx'] = np.asarray(values['nu_ffx']) * f_ffx + self._offset(len(f_ffx))
+        out['tau_ffx'] = np.asarray(values['tau_ffx']) * f_ffx
+        out['tau_rfx'] = np.asarray(values['tau_rfx']) * f_rfx
+        if 'tau_eps' in values:
+            out['tau_eps'] = np.asarray(values['tau_eps']) * self.y_std
+        return out
+
+    def priorToStandardized(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """The inverse of priorToOriginal."""
+        f_ffx, f_rfx = self._priorFactors()
+        out = dict(values)
+        out['nu_ffx'] = (np.asarray(values['nu_ffx']) - self._offset(len(f_ffx))) / f_ffx
+        out['tau_ffx'] = np.asarray(values['tau_ffx']) / f_ffx
+        out['tau_rfx'] = np.asarray(values['tau_rfx']) / f_rfx
+        if 'tau_eps' in values:
+            out['tau_eps'] = np.asarray(values['tau_eps']) / self.y_std
+        return out
+
+    def _priorFactors(self) -> tuple[np.ndarray, np.ndarray]:
+        """(d,) and (q,): y_std times the diagonals of ffxMap and rfxMap."""
+        return self.y_std * np.diag(self.ffxMap()), self.y_std * np.abs(np.diag(self.rfxMap()))
+
     def rfxMap(self) -> np.ndarray:
         """A (q, q), mapping the centered, standardized random-effect basis to the original: M
         restricted to the random columns."""
@@ -603,6 +634,26 @@ def resolvePriors(
             values['eta_rfx'] = np.asarray(0.0)
         out.append((name, values))
     return out
+
+
+def resolveOriginalPriors(
+    priors: Any, scale_info: ScaleInfo, **kwargs: Any
+) -> list[tuple[str | None, dict[str, np.ndarray]]]:
+    """resolvePriors for priors in the data's units (``prior_scale='original'``): each prior
+    is resolved over the defaults in those units, and the whole set then maps to the
+    standardized scale, so an unset entry keeps its default."""
+    defaults = scale_info.priorToOriginal(resolvePriors(None, **kwargs)[0][1])
+    base = {
+        key: defaults[key] for key in ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps') if key in defaults
+    }
+    layered = [
+        {**base, **(prior or {})} | ({} if name is None else {'name': name})
+        for name, prior in _priorVariants(priors)
+    ]
+    return [
+        (name, scale_info.priorToStandardized(values))
+        for name, values in resolvePriors(layered, **kwargs)
+    ]
 
 
 def _priorVariants(priors: Any) -> list[tuple[str | None, Mapping[str, Any] | None]]:

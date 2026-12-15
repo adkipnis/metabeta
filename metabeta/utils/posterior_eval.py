@@ -69,7 +69,7 @@ SNIS_METHODS = ('is', 'isFull', 'isMarginal')          # ImportanceSampler
 LAPLACE_METHODS = ('isLaplace', 'isIS2', 'rbAttach')
 # '<imh method>+moves': that IMH followed by local random-walk moves on the datasets whose IMH
 # min bulk ESS is below 150 (posthoc/metropolis.py, LocalMoves). Every setting is spelled out,
-# not taken from the Api's random_walk default or LocalMoves', so cached '+moves' refinements
+# not taken from MetaBeta's random_walk default or LocalMoves', so cached '+moves' refinements
 # keep their meaning when those change.
 MOVES_RW = LocalMoves(n_chains=500, burnin_per_dim=2.0, thin=5, n_inner=4, gate_ess=150.0)
 IMH_MOVES = {

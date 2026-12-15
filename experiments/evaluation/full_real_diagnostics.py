@@ -4,7 +4,7 @@ This script calls the network directly, as ``real_posterior.py`` does, on a set 
 ``experiments/simulation/full_real_sets.py``: the raw flow, then the family's default
 refinement (presets.yaml ``posthoc``, ``posterior_eval.refineProposal``), whose IMH stores its
 diagnostics. Acceptance, minimum ESS and the k-hat of the pool weights are flagged with the
-Api's thresholds. Writes the diagnostics and the global draws of both posteriors to ``--out``.
+MetaBeta's thresholds. Writes the diagnostics and the global draws of both posteriors to ``--out``.
 
 ``--source`` runs the same diagnostics on every subsample of that source dataset in a
 real-world test set, within the limits, to tell a hard dataset from too many groups or rows;
@@ -57,7 +57,7 @@ def setup() -> argparse.Namespace:
 
 
 def safeguards(refined: Proposal, method: str) -> list[dict]:
-    """Per dataset, the IMH diagnostics ``method``'s refinement stored and the Api's flags."""
+    """Per dataset, the IMH diagnostics ``method``'s refinement stored and MetaBeta's flags."""
     d = imhDiagnostics(refined, method, ('accept_rate', 'ess_min', 'moved', 'pool_k'))
     return [
         {

@@ -8,7 +8,7 @@ CLI defaults except 4000 draws and no latency cache: oracle_posterior.evaluateRe
 every method against the generating parameters, real_posterior.evaluateReal scores MB, its
 refinement, ADVI and PF against the nuts2 reference, pooled and per parameter block. Their
 tables are written as the two scripts write them, and both draw MB from one cache. Then the
-safeguards the Api reports (IMH acceptance, min ESS, pool k-hat against its thresholds) are read
+safeguards MetaBeta reports (IMH acceptance, min ESS, pool k-hat against its thresholds) are read
 per dataset from the default refinement of every dataset, which stores them (the cache
 evaluateRegime filled, keyed by its capacity mask).
 

@@ -31,7 +31,7 @@ TRAINED_RANGE: dict[int, dict[str, tuple[float, float]]] = {
     },
 }
 
-# The Api's default scales where Bambi's 2.5 lies outside TRAINED_RANGE: the largest round
+# MetaBeta's default scales where Bambi's 2.5 lies outside TRAINED_RANGE: the largest round
 # value with at least 1% of the trained scales above it (issue #53).
 API_DEFAULT_SCALES: dict[int, dict[str, float]] = {
     1: {'tau_rfx': 1.5},

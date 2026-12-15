@@ -1,7 +1,7 @@
 """Group budget on simulated data: nested cells through the checkpoints' limit point.
 
 The checkpoints were trained on at most 200 groups and 3000 rows (the ``standard`` shape
-profile of presets.yaml), and the Api refuses data beyond either. This script writes test sets
+profile of presets.yaml), and MetaBeta refuses data beyond either. This script writes test sets
 whose groups and rows vary on independent axes through that point, groups {100, 200, 250, 400}
 at 3000 rows and rows {1500, 3000, 3500, 6000} at 200 groups, plus the corner (400, 6000),
 for d=4 and q=1 (the ``small`` regime). Rows per group stay within the trained 5-150, so only

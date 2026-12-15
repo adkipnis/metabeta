@@ -1,11 +1,11 @@
-"""Failure rate of Api.nuts at its defaults (#72).
+"""Failure rate of MetaBeta.nuts at its defaults (#72).
 
-Per cell (family, size), Api.sample with its defaults on each test dataset, then Api.nuts with its
-defaults, through a joint checkpoint that holds only the cell's network. Both calls take the
-dataset's index as their seed. Each fit appends one row to
+Per cell (family, size), MetaBeta.sample with its defaults on each test dataset, then MetaBeta.nuts
+with its defaults, through a joint checkpoint that holds only the cell's network. Both calls take
+the dataset's index as their seed. Each fit appends one row to
 experiments/results/nuts-failures/{family}_{size}.csv: the dataset, the flags of sample whose
-warnings name Api.nuts, the NUTS diagnostics and the seconds of the nuts call. A rerun skips the
-datasets already written, so a task that hits its time limit resumes.
+warnings name MetaBeta.nuts, the NUTS diagnostics and the seconds of the nuts call. A rerun skips
+the datasets already written, so a task that hits its time limit resumes.
 
 A fit fails at max R-hat > 1.05 or min bulk ESS < 100, the experiments' cold-rerun rule
 (posthoc/warmnuts.py, needsEscalation); --table prints the rates per cell.
@@ -27,7 +27,7 @@ from pathlib import Path
 import pandas as pd
 
 import metabeta
-from metabeta.models.api import Api
+from metabeta.models.api import MetaBeta
 from metabeta.posthoc.warmnuts import needsEscalation
 from metabeta.utils.api import joinCheckpoints
 from metabeta.utils.dataloader import Collection, collateGrouped
@@ -41,7 +41,7 @@ from build_ckpt import BEST_SEEDS, FAMILY_INITIAL, _ckpt_dir  # noqa: E402
 OUT_DIR = experimentResultsPath('nuts-failures')
 COLUMNS = ('dataset', 'flags', 'rhat_max', 'ess_bulk_min', 'ess_tail_min', 'divergences', 'seconds')
 
-# the safeguards whose warnings name Api.nuts (models/api.py, _warnSafeguards)
+# the safeguards whose warnings name MetaBeta.nuts (models/api.py, _warnSafeguards)
 NUTS_FLAGS = ('accept', 'ess', 'prior', 'size', 'map_z')
 
 # (family, size, cold reruns out of 512): the cells whose warmNuts logs count the cold reruns at
@@ -61,7 +61,7 @@ CELLS = (
 
 # ==============================================================================
 class NutsFailures:
-    """Api.sample, then Api.nuts, on each test dataset of one cell, one CSV row per fit."""
+    """MetaBeta.sample, then MetaBeta.nuts, on each test dataset of a cell, one CSV row per fit."""
 
     def __init__(self, cell: int, prefix: str, n_datasets: int | None) -> None:
         self.family, self.size, _ = CELLS[cell]
@@ -81,7 +81,7 @@ class NutsFailures:
                 Path(tmp) / 'joint.pt',
                 prefixes=self.prefix,
             )
-            self.api = Api(joint, device='cpu')
+            self.api = MetaBeta(joint, device='cpu')
 
     def fit(self, i: int) -> dict:
         result = self.api.sample(collateGrouped([self.collection[i]]), seed=i)

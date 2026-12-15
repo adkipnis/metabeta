@@ -239,12 +239,12 @@ def test_installed_wheel_import_smoke(tmp_path: Path) -> None:
             sys.executable,
             '-c',
             (
-                'from metabeta import Api; '
-                'from metabeta.models.api import Api as Api2; '
+                'from metabeta import MetaBeta; '
+                'from metabeta.models.api import MetaBeta as MetaBeta2; '
                 'import metabeta.evaluation.predictive; '
                 'import metabeta.posthoc.warmnuts; '
                 'import metabeta.utils.pymc; '
-                'assert Api is Api2'
+                'assert MetaBeta is MetaBeta2'
             ),
         ],
         check=True,
