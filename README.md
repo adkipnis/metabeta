@@ -7,7 +7,6 @@
 
 [![CI](https://github.com/adkipnis/metabeta/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adkipnis/metabeta/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/metabeta)](https://pypi.org/project/metabeta/)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23458113.svg)](https://doi.org/10.5281/zenodo.23458113)
 [![HF](https://img.shields.io/badge/%F0%9F%A4%97%20HF-weights-yellow)](https://huggingface.co/adkipnis/metabeta)
 [![Colab demo](https://img.shields.io/badge/Colab-demo-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.24422-b31b1b)](https://arxiv.org/abs/2609.24422)
