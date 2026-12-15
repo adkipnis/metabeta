@@ -540,6 +540,22 @@ def test_prior_overlays_without_closed_form_match_the_pushforward(api: MetaBeta)
         np.testing.assert_allclose(cdf, levels, atol=0.015, err_msg=key)
 
 
+def test_prior_overlay_of_a_mixed_sd_has_one_peak(api: MetaBeta):
+    result = api.sample(
+        _sleepstudy(),
+        formula='Reaction ~ Days + (1 + Days | Subject)',
+        n_samples=64,
+        fit_preprocessor=True,
+    )
+
+    grid = api.plot_parameters(result)
+    _, density = _prior_curve(grid, 2)  # σ_Intercept at Days = 0
+    plt.close(grid.figure)
+
+    rising = np.diff(density) > 0
+    assert np.count_nonzero(rising[:-1] & ~rising[1:]) == 1
+
+
 def _warnings_of(call) -> tuple[object, list[warnings.WarningMessage]]:
     """The result of `call()` and every warning it emits."""
     with warnings.catch_warnings(record=True) as caught:
