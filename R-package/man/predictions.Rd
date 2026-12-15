@@ -145,7 +145,8 @@
 \item{newdata}{Data to predict for; by default the data of the fit.}
 
 \item{re_formula}{Group-level terms to include: \code{NULL} (all), \code{NA} or \code{~0}
-(none), or a formula such as \code{~ (1 | g)}.}
+(none), or a formula with all of them, such as \code{~ (1 + x | g)}. A formula
+with only some of them raises an error.}
 
 \item{re.form}{Alias of \code{re_formula}.}
 
@@ -155,9 +156,10 @@
 
 \item{ndraws, draw_ids}{Number of random draws, or specific draws, to use.}
 
-\item{...}{\code{allow_new_levels} (logical) and \code{sample_new_levels}
-(\code{"uncertainty"}, \code{"gaussian"} or \code{"old_levels"}) control predictions for
-levels of the grouping factor that were not in the data.}
+\item{...}{\code{allow_new_levels = TRUE} allows levels of the grouping factor
+that were not in the data. Their effects are drawn from the population
+distribution, as \code{sample_new_levels = "gaussian"} does in \pkg{brms}; other
+values of \code{sample_new_levels} raise an error.}
 
 \item{dpar}{For \code{posterior_epred()}: \code{"mu"} or \code{"sigma"}.}
 
@@ -183,5 +185,6 @@ As in \pkg{brms}: \code{posterior_predict()} draws new responses,
 \code{posterior_epred()} the expected response, \code{posterior_linpred()} the linear
 predictor and \code{log_lik()} the pointwise log-likelihood, each as a draws x
 observations matrix. \code{predict()}, \code{fitted()} and \code{residuals()} summarize them
-per observation.
+per observation. metabeta's Python package computes them from the fit, so a
+fit read back by \code{\link[=readRDS]{readRDS()}} refits with its seed on its first prediction.
 }

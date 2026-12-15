@@ -1,64 +1,78 @@
 # Predictions: posterior_predict(), posterior_epred(), posterior_linpred(), log_lik(),
-# predict(), fitted() and residuals(). They are computed in R from the stored draws, so a
-# saved fit needs no Python to predict.
+# predict(), fitted() and residuals(). Python computes them from the fit's result (Api.predict and
+# Api.logLik), and R keeps the fit's draws among them.
 
-# Draws of the linear predictor. Python builds the design, so R's predictions return with
-# Api.predict and Api.logLik (#85).
-linear_predictor <- function(object, ...) needs_api_predict()
-
-group_coefs <- function(object, re_formula) needs_api_predict()
-
-needs_api_predict <- function() {
-  stop2("Predictions, the log-likelihood and the criteria built on them return with Api.predict (#85).")
+# The fit's draws among Python's: chain-major chains of iter - warmup draws, thinned.
+kept_draws <- function(x) {
+  args <- x$stan_args
+  n_iter <- args$iter - args$warmup
+  c(outer(seq(1, n_iter, by = args$thin), n_iter * (seq_len(args$chains) - 1), "+"))
 }
 
-# Append effects for new levels of the grouping factor to r [draws, levels, coefficients]:
-#   "uncertainty": each draw takes the effects of a randomly chosen existing level,
-#   "old_levels":  all draws take the effects of one randomly chosen existing level,
-#   "gaussian":    each draw is drawn from N(0, Sigma).
-add_new_levels <- function(object, r, n_new, how, draws) {
-  how <- match.arg(how, c("uncertainty", "gaussian", "old_levels"))
-  S <- dim(r)[1]
-  L <- dim(r)[2]
-  out <- array(0, dim(r) + c(0, n_new, 0), dimnames = list(NULL, NULL, dimnames(r)[[3]]))
-  out[, seq_len(L), ] <- r
-  for (j in L + seq_len(n_new)) {
-    if (how == "uncertainty") {
-      chosen <- sample.int(L, S, replace = TRUE)
-      for (k in seq_len(dim(r)[3])) out[, j, k] <- r[cbind(seq_len(S), chosen, k)]
-    } else if (how == "old_levels") {
-      out[, j, ] <- r[, sample.int(L, 1), ]
-    } else {
-      vc <- VarCorr(object, summary = FALSE)[[1]]
-      q <- ncol(vc$sd)
-      cor <- vc$cor %||% (array(diag(q), c(q, q, nrow(vc$sd))) |> aperm(c(3, 1, 2)))
-      out[, j, ] <- draw_mvn(vc$sd[draws, , drop = FALSE], cor[draws, , , drop = FALSE])
-    }
+# Draws x rows matrix of Python's predictions of `kind` ("linear", "mean", "response") or of its
+# log-likelihood ("loglik"), for the fitted data or `newdata`, on the draws `ndraws` or `draw_ids`
+# select.
+python_draws <- function(object, newdata, re_formula, kind, ndraws = NULL, draw_ids = NULL,
+                         allow_new_levels = FALSE, sample_new_levels = "gaussian", ...) {
+  model <- object$metabeta$model
+  random <- keeps_group_effects(model, re_formula)
+  if (!identical(sample_new_levels, "gaussian")) {
+    stop2("metabeta draws the effects of new levels from the population distribution only (sample_new_levels = 'gaussian').")
   }
-  out
+  data <- if (!is.null(newdata)) prediction_data(model, newdata, kind == "loglik", random, allow_new_levels)
+  values <- python_predict(object, data, kind, random)[kept_draws(object), , drop = FALSE]
+  values[select_draws(nrow(values), ndraws, draw_ids), , drop = FALSE]
+}
+
+# Python's columns of new data (model_data), with an error for levels of the grouping factor the
+# fit did not see unless 'allow_new_levels'.
+prediction_data <- function(model, newdata, response, random, allow_new_levels) {
+  data <- model_data(model, newdata, response = response, group = random)
+  new <- setdiff(as.character(data[[model$group_column]]), model$levels)
+  if (length(new) && !allow_new_levels) {
+    stop2(
+      "Levels ", collapse_comma(unique(new)), " of grouping factor '", model$group, "' cannot be ",
+      "found in the fitted model. Consider setting argument 'allow_new_levels' to TRUE."
+    )
+  }
+  data
+}
+
+# Whether predictions keep the group effects: all of them under re_formula = NULL or a formula
+# with all of the model's group-level terms, none under NA or a formula without any; a formula
+# with only some of them raises.
+keeps_group_effects <- function(model, re_formula) {
+  if (is.null(re_formula)) return(TRUE)
+  if (!inherits(re_formula, "formula")) {
+    if (isTRUE(is.na(re_formula))) return(FALSE)
+    stop2("Argument 're_formula' must be NULL, NA or a formula.")
+  }
+  rhs <- re_formula[[length(re_formula)]]
+  labels <- attr(stats::terms(stats::as.formula(call("~", rhs))), "term.labels")
+  if (!any(grepl("|", labels, fixed = TRUE))) return(FALSE)
+  terms <- function(formula) {
+    spec <- parse_model_formula(brmsformula(formula))
+    list(c(if (spec$random_intercept) "1", vapply(spec$random_terms, paste, "", collapse = ":")), spec$group)
+  }
+  given <- terms(stats::as.formula(call("~", quote(y), rhs), env = environment(re_formula)))
+  fitted <- terms(model$formula$formula)
+  if (!setequal(given[[1]], fitted[[1]]) || given[[2]] != fitted[[2]]) {
+    stop2("metabeta predicts with all group-level terms or none: use re_formula = NULL or NA.")
+  }
+  TRUE
 }
 
 # The observed response for the fitted data or 'newdata'.
 observed_response <- function(object, newdata = NULL) {
   if (is.null(newdata)) return(get_y(object))
-  spec <- parse_model_formula(object$formula)
-  model_response(spec, as.data.frame(newdata), object$family$family, environment(object$formula$formula))
+  model <- object$metabeta$model
+  model_data(model, newdata, response = TRUE)[[model$response]]
 }
 
-inverse_link <- function(eta, likelihood) {
-  switch(likelihood, gaussian = eta, bernoulli = plogis(eta), poisson = exp(eta))
-}
-
-# Draws of new responses given the linear predictor.
-draw_response <- function(lp) {
-  mu <- inverse_link(lp$eta, lp$likelihood)
-  n <- length(mu)
-  y <- switch(lp$likelihood,
-    gaussian = rnorm(n, mu, lp$sigma),  # sigma recycles along the draws (rows)
-    bernoulli = rbinom(n, 1, mu),
-    poisson = rpois(n, mu)
-  )
-  matrix(y, nrow(mu))
+# Draws of sigma; an error for families without it.
+sigma_draws <- function(object) {
+  if (!"sigma" %in% variables(object)) stop2("This model has no parameter 'sigma'.")
+  as.matrix(object, variable = "sigma")[, 1]
 }
 
 summarise_predictions <- function(draws, summary, probs, robust) {
@@ -74,12 +88,14 @@ summarise_predictions <- function(draws, summary, probs, robust) {
 #' `posterior_epred()` the expected response, `posterior_linpred()` the linear
 #' predictor and `log_lik()` the pointwise log-likelihood, each as a draws x
 #' observations matrix. `predict()`, `fitted()` and `residuals()` summarize them
-#' per observation.
+#' per observation. metabeta's Python package computes them from the fit, so a
+#' fit read back by [readRDS()] refits with its seed on its first prediction.
 #'
 #' @param object A fitted model.
 #' @param newdata Data to predict for; by default the data of the fit.
 #' @param re_formula Group-level terms to include: `NULL` (all), `NA` or `~0`
-#'   (none), or a formula such as `~ (1 | g)`.
+#'   (none), or a formula with all of them, such as `~ (1 + x | g)`. A formula
+#'   with only some of them raises an error.
 #' @param re.form Alias of `re_formula`.
 #' @param transform A function applied to the draws.
 #' @param ndraws,draw_ids Number of random draws, or specific draws, to use.
@@ -93,9 +109,10 @@ summarise_predictions <- function(draws, summary, probs, robust) {
 #' @param prob Probability mass of the interval.
 #' @param resp,negative_rt,sort,ntrys,cores,nlpar,incl_thres,pointwise,combine,add_point_estimate
 #'   Accepted for compatibility.
-#' @param ... `allow_new_levels` (logical) and `sample_new_levels`
-#'   (`"uncertainty"`, `"gaussian"` or `"old_levels"`) control predictions for
-#'   levels of the grouping factor that were not in the data.
+#' @param ... `allow_new_levels = TRUE` allows levels of the grouping factor
+#'   that were not in the data. Their effects are drawn from the population
+#'   distribution, as `sample_new_levels = "gaussian"` does in \pkg{brms}; other
+#'   values of `sample_new_levels` raise an error.
 #' @return A draws x observations matrix, or a summary with one row per observation.
 #' @name predictions
 NULL
@@ -106,8 +123,7 @@ posterior_predict.metabetafit <- function(object, newdata = NULL, re_formula = N
                                           transform = NULL, resp = NULL, negative_rt = FALSE,
                                           ndraws = NULL, draw_ids = NULL, sort = FALSE, ntrys = 5,
                                           cores = NULL, ...) {
-  lp <- linear_predictor(object, newdata, re_formula %||% re.form, ndraws, draw_ids, ...)
-  y <- draw_response(lp)
+  y <- python_draws(object, newdata, re_formula %||% re.form, "response", ndraws, draw_ids, ...)
   if (is.null(transform)) y else transform(y)
 }
 
@@ -116,12 +132,11 @@ posterior_predict.metabetafit <- function(object, newdata = NULL, re_formula = N
 posterior_epred.metabetafit <- function(object, newdata = NULL, re_formula = NULL, re.form = NULL,
                                         resp = NULL, dpar = NULL, nlpar = NULL, ndraws = NULL,
                                         draw_ids = NULL, sort = FALSE, ...) {
-  lp <- linear_predictor(object, newdata, re_formula %||% re.form, ndraws, draw_ids, ...)
   if (identical(dpar, "sigma")) {
-    if (is.null(lp$sigma)) stop2("This model has no parameter 'sigma'.")
-    return(matrix(lp$sigma, nrow(lp$eta), ncol(lp$eta)))
+    draws <- select_draws(ndraws(object), ndraws, draw_ids)
+    return(matrix(sigma_draws(object)[draws], length(draws), nrow(newdata %||% object$data)))
   }
-  inverse_link(lp$eta, lp$likelihood)
+  python_draws(object, newdata, re_formula %||% re.form, "mean", ndraws, draw_ids, ...)
 }
 
 #' @rdname predictions
@@ -130,8 +145,7 @@ posterior_linpred.metabetafit <- function(object, transform = FALSE, newdata = N
                                           re.form = NULL, resp = NULL, dpar = NULL, nlpar = NULL,
                                           incl_thres = NULL, ndraws = NULL, draw_ids = NULL,
                                           sort = FALSE, ...) {
-  lp <- linear_predictor(object, newdata, re_formula %||% re.form, ndraws, draw_ids, ...)
-  if (transform) inverse_link(lp$eta, lp$likelihood) else lp$eta
+  python_draws(object, newdata, re_formula %||% re.form, if (transform) "mean" else "linear", ndraws, draw_ids, ...)
 }
 
 #' @rdname predictions
@@ -139,14 +153,7 @@ posterior_linpred.metabetafit <- function(object, transform = FALSE, newdata = N
 log_lik.metabetafit <- function(object, newdata = NULL, re_formula = NULL, resp = NULL,
                                 ndraws = NULL, draw_ids = NULL, pointwise = FALSE, combine = TRUE,
                                 add_point_estimate = FALSE, cores = NULL, ...) {
-  lp <- linear_predictor(object, newdata, re_formula, ndraws, draw_ids, ...)
-  mu <- inverse_link(lp$eta, lp$likelihood)
-  y <- matrix(observed_response(object, newdata), nrow(mu), ncol(mu), byrow = TRUE)
-  switch(lp$likelihood,
-    gaussian = dnorm(y, mu, lp$sigma, log = TRUE),
-    bernoulli = dbinom(y, 1, mu, log = TRUE),
-    poisson = dpois(y, mu, log = TRUE)
-  )
+  python_draws(object, newdata, re_formula, "loglik", ndraws, draw_ids, ...)
 }
 
 #' @rdname predictions
@@ -179,13 +186,18 @@ residuals.metabetafit <- function(object, newdata = NULL, re_formula = NULL, met
                                   draw_ids = NULL, sort = FALSE, summary = TRUE, robust = FALSE,
                                   probs = c(0.025, 0.975), ...) {
   method <- match.arg(method, c("posterior_predict", "posterior_epred", "predict", "fitted"))
-  lp <- linear_predictor(object, newdata, re_formula, ndraws, draw_ids, ...)
-  mu <- inverse_link(lp$eta, lp$likelihood)
-  prediction <- if (method %in% c("posterior_predict", "predict")) draw_response(lp) else mu
-  y <- observed_response(object, newdata)
-  residual <- -sweep(prediction, 2, y)
+  draws <- select_draws(ndraws(object), ndraws, draw_ids)
+  mu <- posterior_epred(object, newdata, re_formula, draw_ids = draws, ...)
+  prediction <- if (method %in% c("posterior_predict", "predict")) {
+    posterior_predict(object, newdata, re_formula, draw_ids = draws, ...)
+  } else {
+    mu
+  }
+  residual <- -sweep(prediction, 2, observed_response(object, newdata))
   if (match.arg(type) == "pearson") {
-    sd <- switch(lp$likelihood, gaussian = lp$sigma, bernoulli = sqrt(mu * (1 - mu)), poisson = sqrt(mu))
+    # the family's SD at the expected response
+    sd <- switch(object$metabeta$model$likelihood, gaussian = sigma_draws(object)[draws],
+      bernoulli = sqrt(mu * (1 - mu)), poisson = sqrt(mu))
     residual <- residual / sd
   }
   summarise_predictions(residual, summary, probs, robust)
