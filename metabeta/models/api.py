@@ -35,6 +35,7 @@ from metabeta.posthoc.metropolis import (
 )
 from metabeta.posthoc.warmnuts import nutsRows
 from metabeta.utils.config import ApproximatorConfig
+from metabeta.utils.families import familyDist
 from metabeta.utils.constants import (
     FFX_FAMILIES,
     LIKELIHOOD_FAMILIES,
@@ -138,6 +139,9 @@ ROUTING_LIMITS = (
     ('rows', 'n', 'n', None, 'max_n_total', False),
 )
 
+# what predict returns per row: the linear predictor, the expected response or a replicate
+PREDICTION_KINDS = ('linear', 'mean', 'response')
+
 K = TypeVar('K', bound=Hashable)
 # a warning about the data found while preparing it, as data: (category, message)
 Note = tuple[type[Warning], str]
@@ -196,6 +200,8 @@ class RouterResult:
     ns: np.ndarray | None = None
     safeguards: dict[str, Any] | None = None
     evidence: dict[str, Any] | None = None
+    # the fitted preprocessor of a DataFrame call, through which predict and logLik take new rows
+    preprocessor: DataPreprocessor | None = None
     # the draws before _rescaleProposal and _restoreFixedOrder, i.e. on the model's standardized
     # scale and in its layout, from which plotPPD and posteriorPredictive build the posterior
     # predictive on demand
@@ -203,6 +209,8 @@ class RouterResult:
     # the permutation from the model's fixed-effect layout to the formula's order, which
     # nuts applies to its draws as sample does
     _ffx_order: list[int] | None = field(default=None, repr=False)
+    # each batch row's position (index) and label (value) in the DataFrame of a DataFrame call
+    _rows: pd.Series | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -215,6 +223,8 @@ class _Metadata:
     scale_info: ScaleInfo | None = None
     group_names: list[str] | None = None
     ffx_order: list[int] | None = None
+    preprocessor: DataPreprocessor | None = None
+    rows: pd.Series | None = None
 
 
 @dataclass
@@ -436,6 +446,7 @@ class Api:
         if isinstance(data, Dataloader):
             batch = data.fullBatch()
             return returnPreparedStage(batch, stage), _Metadata(), []
+        fitted: tuple[DataPreprocessor, pd.Series] | None = None
 
         if isinstance(data, (str, Path)):
             path = Path(data)
@@ -463,8 +474,13 @@ class Api:
                 count_y=poisson,
                 dry_run=dry_run,
             )
-            if dry_run or stage == 'preprocessed':
+            if dry_run:
                 return preprocessed, _Metadata(), []
+            preprocessed, prep = preprocessed
+            if stage == 'preprocessed':
+                return preprocessed, _Metadata(), []
+            positions = preprocessed['rows']
+            fitted = (prep, pd.Series(data.index[positions], index=positions))
             data = preprocessed
 
         if isinstance(data, Mapping) and isCollatedBatch(data):
@@ -488,6 +504,8 @@ class Api:
                 likelihood_family=likelihood_family,
                 q=q,
             )
+            if fitted is not None:
+                metadata.preprocessor, metadata.rows = fitted
             if stage == 'dataset':
                 return (datasets[0] if len(datasets) == 1 else datasets), metadata, notes
             batch = self._collateForSelectedSubmodel(datasets)
@@ -855,8 +873,10 @@ class Api:
             ns=batch['ns'].cpu().numpy() if 'ns' in batch else None,
             safeguards=safeguards,
             evidence=out['evidence'],
+            preprocessor=meta.preprocessor,
             _model_draws=model_draws,
             _ffx_order=meta.ffx_order,
+            _rows=meta.rows,
         )
 
     def _sampleChunk(
@@ -1591,7 +1611,9 @@ class Api:
         group_name: str | None,
         count_y: bool,
         dry_run: bool,
-    ) -> dict[str, np.ndarray] | PreprocessReport:
+    ) -> tuple[dict[str, np.ndarray], DataPreprocessor] | PreprocessReport:
+        """The preprocessed data and the preprocessor that made them, or its audit on a dry
+        run."""
         spec = parseFormula(formula)
         raw_columns = list(df.columns)
         df = df.copy()
@@ -1640,7 +1662,7 @@ class Api:
         # every output name (parameters, summaries, plots) derives from these columns
         columns = restoreColumnCase(preprocessed['columns'].tolist(), raw_columns)
         preprocessed['columns'] = np.array(columns, dtype=str)
-        return attachPreprocessorMetadata(preprocessed, prep)
+        return attachPreprocessorMetadata(preprocessed, prep), prep
 
     def _buildModelDatasets(
         self,
@@ -2433,6 +2455,69 @@ class Api:
             y_rep = pp.sample()[bi][batch['mask_n'][bi].bool()]  # (n, S)
         return _observedY(result, bi).cpu().numpy(), _toDataUnits(result, y_rep).cpu().numpy()
 
+    def predict(
+        self,
+        result: RouterResult,
+        data: pd.DataFrame | None = None,
+        *,
+        kind: str = 'response',
+        random: bool = True,
+        prior_id: int | str = 0,
+        seed: int | None = None,
+    ) -> pd.DataFrame:
+        """Return (S, n) posterior draws for the rows of ``data``, the fitted data by default.
+
+        ``kind`` picks what a draw holds: ``'linear'`` the linear predictor, ``'mean'`` the
+        expected response (the inverse link of the linear predictor) and ``'response'`` a
+        replicate from the family, all in the data's units.  One column per row, in the order
+        of ``data`` and named by its index; rows the preprocessor drops (e.g. a missing group
+        label) are left out.
+
+        New rows go through the fit's preprocessor and product centering, so imputation,
+        winsorizing, log1p and standardization take the fitted statistics, and a categorical
+        level the fit did not see raises.  ``random=False`` leaves every group's effects out;
+        otherwise a group the fit did not see draws its effects from N(0, Σ), once per posterior
+        draw.  New data need a result of a DataFrame call, and ``data=None`` works for every
+        result of ``sample``.  ``seed`` works as in ``sample``.
+        """
+        if kind not in PREDICTION_KINDS:
+            raise ValueError(f'kind must be one of {PREDICTION_KINDS}, got {kind!r}')
+        bi = _priorRow(result, prior_id)
+        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=False)
+        with _seeded(seed):
+            values = _linearPredictor(result, rows, bi, random=random)
+            if kind != 'linear':
+                family = _familyDist(result, values, bi)
+                values = family.mean if kind == 'mean' else family.sample()
+        return _byRow(_toDataUnits(result, values), rows.labels)
+
+    def logLik(
+        self,
+        result: RouterResult,
+        data: pd.DataFrame | None = None,
+        *,
+        random: bool = True,
+        prior_id: int | str = 0,
+        seed: int | None = None,
+    ) -> pd.DataFrame:
+        """Return the (S, n) pointwise log-likelihood of the rows of ``data``, the fitted data by
+        default, given each draw's group effects.
+
+        A value is the family's log density at the response in the data's units, as the
+        evidence of ``sample(evidence=True)`` is, so the Gaussian's includes -log s_y for the
+        response's SD s_y.  Every row needs the response.  Rows, new data, ``random`` and
+        ``seed`` work as in ``predict``: a group the fit did not see draws its effects from
+        N(0, Σ), once per posterior draw, so its log-likelihood varies with ``seed``.
+        """
+        bi = _priorRow(result, prior_id)
+        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=True)
+        with _seeded(seed):
+            eta = _linearPredictor(result, rows, bi, random=random)
+        log_lik = _familyDist(result, eta, bi).log_prob(rows.y.to(eta.device))  # (S, n)
+        if result.scale_info is not None:  # the Gaussian's density per unit of the response
+            log_lik = log_lik - math.log(result.scale_info.y_std)
+        return _byRow(log_lik, rows.labels)
+
     def bayesFactor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
         """Return the Bayes factor (BF) of ``result``'s model over ``reference``'s, per prior.
 
@@ -2685,6 +2770,120 @@ def _posteriorPredictive(
     batch = toDevice(dict(result.batch), draws.samples_g.device)
     lf = int(batch['likelihood_family'].flatten()[0].item())
     return _predictive.getPosteriorPredictive(draws, batch, likelihood_family=lf), batch
+
+
+@dataclass
+class _Rows:
+    """Rows to predict, on the model's standardized scale and in its layout: the fixed (n, d)
+    and random (n, q) designs, each row's group (an index into the fit's groups), the responses
+    (n,), and each row's position (index) and label (value) in the data."""
+
+    X: torch.Tensor
+    Z: torch.Tensor
+    groups: torch.Tensor
+    y: torch.Tensor | None
+    labels: pd.Series
+
+
+def _fittedRows(result: RouterResult, row: int) -> _Rows:
+    """The rows a batch row was fitted on, in the batch's order (grouped)."""
+    if result._model_draws is None or result.batch is None:
+        raise ValueError('result has no draws to predict from; call sample() first')
+    mask = _rowMask(result, row)  # (m, n_i)
+    n = int(mask.sum())
+    labels = result._rows if result._rows is not None else pd.Series(range(n), index=range(n))
+    return _Rows(
+        X=result.batch['X'][row][mask],
+        Z=result.batch['Z'][row][mask],
+        groups=mask.nonzero()[:, 0],
+        y=result.batch['y'][row][mask],
+        labels=labels,
+    )
+
+
+def _newRows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Rows:
+    """New rows through the fit's preprocessor and product centering, in the model's layout;
+    a group the fit did not see gets an index past the fit's groups."""
+    if result.preprocessor is None:
+        raise ValueError('new data need a result of a DataFrame call')
+    df = data.copy()
+    df.columns = df.columns.str.lower()
+    target = parseFormula(result.formula).target or 'y'
+    if response and (target not in df.columns or df[target].isna().any()):
+        name = result.formula.split('~')[0].strip() if result.formula else 'y'
+        raise ValueError(f'logLik needs the response {name} in every row')
+    df = df.rename(columns={target: 'y'})
+    out = result.preprocessor.transform(df)
+    n = len(out['rows'])
+    # the design by column name, products centered and scaled as in the fit (buildProducts)
+    columns = {name.lower(): out['X'][:, j] for j, name in enumerate(out['columns'])}
+    columns['intercept'] = np.ones(n)
+    for a, b, m, s in result.scale_info.products:
+        columns[f'{a}:{b}'.lower()] = (columns[a.lower()] * columns[b.lower()] - m) / s
+    names, draws = result.param_names, result._model_draws
+    X = np.zeros((n, draws.ffx.shape[-1]))  # (n, d) in the model's layout, padded
+    X[:, result._ffx_order or slice(len(names['ffx']))] = np.column_stack(
+        [columns[name.lower()] for name in names['ffx']]
+    )
+    Z = np.zeros((n, draws.rfx.shape[-1]))  # (n, q), padded
+    Z[:, : len(names['sigma_rfx'])] = np.column_stack(
+        [columns[name.lower()] for name in names['sigma_rfx']]
+    )
+    fitted = {label: g for g, label in enumerate(result.group_names)}
+    labels = [str(label) for label in out['group_levels'][out['groups']]]
+    unseen = list(dict.fromkeys(label for label in labels if label not in fitted))
+    index = fitted | {label: len(fitted) + k for k, label in enumerate(unseen)}
+    return _Rows(
+        X=torch.as_tensor(X, dtype=torch.float32),
+        Z=torch.as_tensor(Z, dtype=torch.float32),
+        groups=torch.as_tensor([index[label] for label in labels]),
+        y=torch.as_tensor(out['y'], dtype=torch.float32) if response else None,
+        labels=pd.Series(data.index[out['rows']], index=out['rows']),
+    )
+
+
+def _linearPredictor(result: RouterResult, rows: _Rows, row: int, *, random: bool) -> torch.Tensor:
+    """(S, n) linear predictors on the model's standardized scale: X β plus, unless ``random`` is
+    False, Z b of each row's group."""
+    draws = result._model_draws
+    device = draws.samples_g.device
+    eta = draws.ffx[row] @ rows.X.to(device).T  # (S, n)
+    if random:
+        effects = draws.rfx[row]  # (m, S, q)
+        unseen = int(rows.groups.max()) + 1 - effects.shape[0]
+        if unseen > 0:
+            q = len(result.param_names['sigma_rfx'])
+            effects = torch.cat([effects, _populationDraws(draws, row, unseen, q)])
+        eta = eta + torch.einsum('nq,nsq->sn', rows.Z.to(device), effects[rows.groups.to(device)])
+    return eta
+
+
+def _populationDraws(draws: Proposal, row: int, k: int, q: int) -> torch.Tensor:
+    """(k, S, q_padded) effects of k groups the fit did not see: per posterior draw, one draw
+    from N(0, Σ) of that draw."""
+    sigma = draws.sigma_rfx[row][:, :q]  # (S, q)
+    eps = torch.randn(k, *sigma.shape, device=sigma.device)  # (k, S, q)
+    if draws.corr_rfx is not None:  # 0 off the diagonal under (... || g)
+        L = torch.linalg.cholesky(draws.corr_rfx[row][:, :q, :q].float())  # (S, q, q)
+        eps = torch.einsum('sij,ksj->ksi', L, eps)
+    return torch.nn.functional.pad(sigma * eps, (0, draws.rfx.shape[-1] - q))
+
+
+def _familyDist(
+    result: RouterResult, eta: torch.Tensor, row: int
+) -> torch.distributions.Distribution:
+    """The family of a result's batch row at the linear predictors eta (S, n), on the model's
+    standardized scale."""
+    draws = result._model_draws
+    sigma = draws.sigma_eps[row].unsqueeze(-1) if draws.has_sigma_eps else None  # (S, 1)
+    return familyDist(eta, sigma, int(result.batch['likelihood_family'].flatten()[0].item()))
+
+
+def _byRow(values: torch.Tensor, labels: pd.Series) -> pd.DataFrame:
+    """(S, n) values in the rows' prepared order ↦ a DataFrame in the data's order, one column
+    per row, named by its label."""
+    order = np.argsort(labels.index.to_numpy(), kind='stable')
+    return pd.DataFrame(values.cpu().numpy()[:, order], columns=labels.iloc[order].to_numpy())
 
 
 def _sliceRows(out: Any, start: int, end: int) -> Any:
