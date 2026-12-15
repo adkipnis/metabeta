@@ -145,10 +145,38 @@ design_block <- function(formula, frame) {
     stop2("Coefficient names ", collapse_comma(raw_names), " coincide after renaming. Rename the variables.")
   }
   colnames(M) <- names
+  check_products(M, terms)
   list(
     M = M, names = names, raw_names = raw_names,
     terms = terms, xlevels = stats::.getXlevels(terms, mf), contrasts = attr(M, "contrasts")
   )
+}
+
+# Reject the products the networks fit poorly, as metabeta's Python interface does
+# (metabeta/utils/api.py, PRODUCT_SHARE_MAX): a product of dummies (a column of 0 and 1) and a
+# near-constant product (an empty or rare cell). Python's collinearity check does not carry
+# over, since Python multiplies centered columns and R the raw ones.
+PRODUCT_SHARE_MAX <- 0.95
+
+check_products <- function(M, terms) {
+  order <- c(0L, attr(terms, "order"))[attr(M, "assign") + 1L]
+  for (k in which(order > 1)) {
+    x <- M[, k]
+    name <- colnames(M)[k]
+    if (all(x %in% c(0, 1))) {
+      stop2(
+        "metabeta does not support the product '", name, "' of dummy variables, since its ",
+        "networks fit it poorly. Use brms::brm() for this model."
+      )
+    }
+    share <- max(table(x)) / length(x)
+    if (share > PRODUCT_SHARE_MAX) {
+      stop2(
+        "The product '", name, "' is near-constant: its most frequent value covers ",
+        round(100 * share), "% of the rows (an empty or rare cell). Use brms::brm() for this model."
+      )
+    }
+  }
 }
 
 # The group-level design: one block per term `(lhs | g)`, combined into Z.
