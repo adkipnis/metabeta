@@ -1,11 +1,15 @@
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/adkipnis/metabeta/main/docs/logo/metabeta-dark.png">
+    <img alt="MetaBeta" src="https://raw.githubusercontent.com/adkipnis/metabeta/main/docs/logo/metabeta.png" width="470">
+  </picture>
+</h1>
+
 [![CI](https://github.com/adkipnis/metabeta/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adkipnis/metabeta/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/metabeta)](https://pypi.org/project/metabeta/)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23458113.svg)](https://doi.org/10.5281/zenodo.23458113)
-[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-checkpoints-yellow)](https://huggingface.co/adkipnis/metabeta)
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb)
+[![HF](https://img.shields.io/badge/%F0%9F%A4%97%20HF-weights-yellow)](https://huggingface.co/adkipnis/metabeta)
+[![Colab demo](https://img.shields.io/badge/Colab-demo-F9AB00?logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.24422-b31b1b)](https://arxiv.org/abs/2609.24422)
-
-# MetaBeta
 
 Bayesian inference for GLMMs (generalized linear mixed-effects models) in under a second:
 
@@ -175,6 +179,13 @@ print(mb.posterior_summary(refit))
 ```
 
 `02-families` compares a Poisson fit with NUTS.
+
+</details>
+
+<details>
+<summary><b>Why is the logo a fish?</b></summary>
+
+The fish in our logo is a [betta](https://en.wikipedia.org/wiki/Siamese_fighting_fish). A meta-betta. Pretty clever, eh?
 
 </details>
 

@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: If you use metabeta, please cite it as below.
-title: 'metabeta: amortized Bayesian inference for generalized linear mixed-effects models'
+title: 'MetaBeta: Amortized Bayesian Inference for Generalized Linear Mixed-Effects Models'
 authors:
   - family-names: Kipnis
     given-names: Alex
