@@ -168,7 +168,62 @@ conditional_effects.metabetafit <- function(x, effects = NULL, conditions = NULL
                                             surface = FALSE, categorical = FALSE, ordinal = FALSE,
                                             transform = NULL, resolution = 100, select_points = 0,
                                             too_far = 0, probs = NULL, ...) {
-  needs_api_predict()
+  predict_draws <- switch(method,
+    posterior_epred = , fitted = posterior_epred,
+    posterior_predict = , predict = posterior_predict,
+    posterior_linpred = posterior_linpred
+  )
+  probs <- probs %||% c((1 - prob) / 2, (1 + prob) / 2)
+  data <- x$data
+  # every variable but the response and the grouping factor, which re_formula = NA leaves out
+  predictors <- setdiff(all.vars(x$formula$formula[[3]]), x$metabeta$model$group_vars)
+  effects <- if (is.null(effects)) default_effects(x) else strsplit(effects, ":", fixed = TRUE)
+  for (effect in effects) {
+    if (!all(effect %in% predictors)) stop2("'", paste(effect, collapse = ":"), "' is not an effect of the model.")
+  }
+
+  # by default one condition: other predictors at their mean or reference level
+  if (is.null(conditions)) {
+    conditions <- as.data.frame(lapply(data[predictors], typical_value))
+    conditions$cond__ <- 1
+  }
+  conditions$cond__ <- conditions$cond__ %||% seq_len(nrow(conditions))
+
+  response <- deparse1(response(x$formula$formula))
+  out <- lapply(effects, function(effect) {
+    grid <- effect_grid(data, effect, int_conditions, resolution)
+    results <- lapply(seq_len(nrow(conditions)), function(i) {
+      fixed <- setdiff(predictors, effect)
+      newdata <- cbind(grid, data[rep(1, nrow(grid)), fixed, drop = FALSE])
+      for (v in fixed) newdata[[v]] <- conditions[[v]][i] %||% typical_value(data[[v]])
+      draws <- predict_draws(x, newdata = newdata, re_formula = re_formula, ...)
+      if (!is.null(transform)) draws <- transform(draws)
+      qs <- apply(draws, 2, stats::quantile, probs = probs)
+      newdata$cond__ <- conditions$cond__[i]
+      newdata$effect1__ <- newdata[[effect[1]]]
+      if (length(effect) == 2) newdata$effect2__ <- newdata[[effect[2]]]
+      newdata$estimate__ <- apply(draws, 2, if (robust) stats::median else mean)
+      newdata$se__ <- apply(draws, 2, if (robust) stats::mad else stats::sd)
+      newdata$lower__ <- qs[1, ]
+      newdata$upper__ <- qs[2, ]
+      newdata
+    })
+    points <- data.frame(effect1__ = data[[effect[1]]], resp__ = get_y(x))
+    structure(do.call(rbind, results), effects = effect, response = response, points = points)
+  })
+  names(out) <- vapply(effects, paste, "", collapse = ":")
+  structure(out, class = "brms_conditional_effects")
+}
+
+# All main effects and two-way interactions of the population-level formula.
+default_effects <- function(x) {
+  terms <- population_terms(x$formula$formula)
+  factors <- attr(terms, "factors")
+  if (!length(factors)) return(list())
+  variables_in <- lapply(rownames(factors), function(r) all.vars(str2lang(r)))
+  effects <- lapply(seq_len(ncol(factors)), function(j) unique(unlist(variables_in[factors[, j] > 0])))
+  effects <- c(as.list(unique(unlist(effects))), effects[lengths(effects) == 2])
+  effects[!duplicated(effects)]
 }
 
 typical_value <- function(x) {
