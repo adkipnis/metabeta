@@ -124,9 +124,10 @@ response <- function(formula) {
 
 # Split a brms formula into its parts, rejecting what metabeta cannot fit.
 #
-# Returns: resp (response expression), trials (expression or NULL), fixed (formula of
-# the population-level part), center, int_special (`0 + Intercept` was used), bars (the
-# parsed group-level terms), group (name of the grouping factor) and group_vars.
+# Returns: resp (the response as written), trials (expression or NULL), the population-level
+# fixed_terms and intercept, the group-level random_terms and random_intercept (each term as
+# the variables it multiplies), whether those are correlated, and group, the grouping
+# factor's brms name ("g1:g2" for an interaction), with its group_vars.
 parse_model_formula <- function(bform) {
   if (length(bform$pforms)) {
     stop2("Distributional and non-linear formulas (", collapse_comma(names(bform$pforms)), ") are not supported by metabeta.")
@@ -160,10 +161,13 @@ parse_model_formula <- function(bform) {
   labels <- attr(rhs_terms, "term.labels")
   is_group_term <- grepl("|", labels, fixed = TRUE)
   has_intercept <- attr(rhs_terms, "intercept") == 1
-  fixed <- if (any(!is_group_term)) {
-    stats::reformulate(labels[!is_group_term], intercept = has_intercept, env = environment(formula))
-  } else {
-    stats::as.formula(if (has_intercept) "~ 1" else "~ 0", env = environment(formula))
+  # metabeta's priors on the intercept apply at the predictor means, as brms' do when it centers
+  if (isFALSE(attr(formula, "center")) || "Intercept" %in% labels) {
+    stop2(
+      "metabeta cannot fit 'center = FALSE' or '0 + Intercept', which put the intercept's prior ",
+      "at the predictors' zero, since its priors on the intercept apply at their means. Use ",
+      "brms::brm() for this model."
+    )
   }
 
   bars <- lapply(labels[is_group_term], function(l) parse_bar(str2lang(l)))
@@ -175,16 +179,53 @@ parse_model_formula <- function(bform) {
     stop2("metabeta supports exactly one grouping factor, but the formula uses ", collapse_comma(groups), ". Use brms::brm() for crossed or nested group-level terms.")
   }
 
-  int_special <- "Intercept" %in% labels
+  # the terms of one grouping factor form one block: (1 | g) + (0 + x | g) is (1 + x || g)
+  blocks <- lapply(bars, function(bar) {
+    t <- stats::terms(stats::as.formula(call("~", bar$lhs)))
+    list(terms = c(if (attr(t, "intercept") == 1) "1", attr(t, "term.labels")), t = t, correlated = bar$correlated)
+  })
+  terms <- unlist(lapply(blocks, `[[`, "terms"))
+  if (anyDuplicated(terms)) {
+    stop2("Duplicated group-level effects are not allowed: ", collapse_comma(unique(terms[duplicated(terms)])), ".")
+  }
+  fixed_terms <- term_factors(rhs_terms, labels[!is_group_term])
+  random_terms <- unlist(lapply(blocks, function(b) term_factors(b$t, attr(b$t, "term.labels"))), recursive = FALSE)
+  for (factors in c(fixed_terms, random_terms)) {
+    if (length(factors) > 2) {
+      stop2(
+        "metabeta fits products of two variables only, but the formula multiplies three variables (",
+        collapse_comma(paste(factors, collapse = ":")), "). Use brms::brm() for this model."
+      )
+    }
+  }
   list(
-    resp = response(formula),
+    resp = deparse1(response(formula)),
     trials = trials,
-    fixed = fixed,
-    center = !isFALSE(attr(formula, "center")) && !int_special,
-    int_special = int_special,
-    bars = bars,
+    fixed_terms = fixed_terms,
+    intercept = has_intercept,
+    random_terms = random_terms,
+    random_intercept = "1" %in% terms,
+    correlated = is_correlated(blocks),
     group = groups,
     group_vars = bars[[1]]$group_vars
+  )
+}
+
+# The variables each term multiplies, as written: "I(x^2):z" -> c("I(x^2)", "z").
+term_factors <- function(t, labels) {
+  factors <- attr(t, "factors")
+  lapply(labels, function(label) rownames(factors)[factors[, label] > 0])
+}
+
+# metabeta estimates all correlations between the group-level effects or none: one correlated
+# block, or blocks of one term each or with `||`.
+is_correlated <- function(blocks) {
+  if (length(blocks) == 1) return(blocks[[1]]$correlated)
+  if (all(vapply(blocks, function(b) length(b$terms) == 1 || !b$correlated, TRUE))) return(FALSE)
+  stop2(
+    "metabeta estimates either all correlations between the group-level effects of a ",
+    "grouping factor or none. Combine the terms into one, e.g. '(1 + x | g)', or make ",
+    "them uncorrelated, e.g. '(1 + x || g)'."
   )
 }
 
@@ -210,6 +251,12 @@ parse_bar <- function(bar) {
     if (length(unsupported)) stop2("Arguments ", collapse_comma(unsupported), " of gr() are not supported by metabeta.")
     if (!is.null(options$cor)) correlated <- correlated && isTRUE(eval(options$cor, baseenv()))
     if (!is.null(options$id)) id <- as.character(options$id)
+  }
+  if (!is.na(id)) {
+    stop2(
+      "Group-level terms with IDs ('|", id, "|' or gr(id = ...)) are not supported by metabeta, ",
+      "which fits one block of group-level effects. Use brms::brm() for this model."
+    )
   }
   if (is.call(group) && deparse1(group[[1]]) == "/") {
     stop2("Nested grouping factors such as '", deparse1(group), "' expand to several grouping factors; metabeta supports exactly one.")
