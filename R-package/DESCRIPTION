@@ -1,7 +1,7 @@
 Package: metabeta
 Type: Package
 Title: Amortized Bayesian Mixed Models with a 'brms' Interface
-Version: 0.6.0
+Version: 0.9.0
 Authors@R: c(
     person("Alex", "Kipnis", email = "adkipnis@mailbox.org", role = c("aut", "cre")),
     person("Marcel", "Binz", email = "marcel.binz@tuebingen.mpg.de", role = "aut"))
@@ -35,9 +35,9 @@ Suggests:
     emmeans,
     lme4,
     testthat (>= 3.0.0)
-SystemRequirements: Python (>= 3.12) with the 'metabeta' package (>= 0.6.0);
+SystemRequirements: Python (>= 3.12) with the 'metabeta' package (>= 0.9.0);
     provisioned automatically by 'reticulate' on first use. The pretrained
     networks it downloads are licensed CC BY-NC-SA 4.0 (non-commercial use).
 Config/testthat/edition: 3
 Roxygen: list(markdown = TRUE)
-Config/roxygen2/version: 8.1.0
+Config/roxygen2/version: 8.1.1

@@ -68,7 +68,7 @@ alongside it.
 \itemize{
 \item \code{metabeta.device}: torch device of the network, \code{"cpu"} (default) or e.g. \code{"cuda"}.
 \item \code{metabeta.python_requirement}: Python requirement installed by reticulate
-(default \code{"metabeta>=0.6.0"}); set it before \code{library(metabeta)}.
+(default \code{"metabeta>=0.9.0"}); set it before \code{library(metabeta)}.
 \item \code{metabeta.verbose}: show checkpoint download progress.
 \item \code{metabeta.random_walk}: the default of \code{control = list(random_walk = ...)} in
 \code{\link[=brm]{brm()}} (default \code{FALSE}).
