@@ -33,8 +33,14 @@ from tqdm import tqdm
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.importance import ImportanceSampler, weightsTag
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
-from metabeta.posthoc.metropolis import IS2_N_INNER, LocalMoves, MetropolisSampler
-from metabeta.utils.dataloader import sliceBatch, toDevice, trimBatchPadding
+from metabeta.posthoc.metropolis import (
+    IMH_BURNIN,
+    IMH_N_CHAINS,
+    IS2_N_INNER,
+    LocalMoves,
+    MetropolisSampler,
+)
+from metabeta.utils.dataloader import chunkRows, rowSizes, sliceBatch, toDevice, trimBatchPadding
 from metabeta.utils.device import synchronizeDevice
 from metabeta.utils.evaluation import EvaluationSummary
 from metabeta.utils.results import Proposal, concatProposalsBatch
@@ -58,7 +64,9 @@ FAM_LETTER = {0: 'n', 1: 'b', 2: 'p'}
 # The SNIS/Laplace families set PSIS-smoothed IS weights (proposal.is_results);
 # the IMH family returns an equal-weight chain.
 SNIS_METHODS = ('is', 'isFull', 'isMarginal')          # ImportanceSampler
-LAPLACE_METHODS = ('isLaplace', 'rbAttach')            # LaplaceImportanceSampler (GLMM only)
+# LaplaceImportanceSampler (GLMM only); isIS2 swaps the Laplace marginal for its unbiased IS²
+# estimate, the exact target of imhPM's chain
+LAPLACE_METHODS = ('isLaplace', 'isIS2', 'rbAttach')
 # '<imh method>+moves': that IMH followed by local random-walk moves on the datasets whose IMH
 # min bulk ESS is below 150 (posthoc/metropolis.py, LocalMoves). Every setting is spelled out,
 # not taken from the Api's random_walk default or LocalMoves', so cached '+moves' refinements
@@ -70,11 +78,25 @@ IMH_MOVES = {
 }
 IMH_METHODS = ('imhMarginal', 'imhGlobal', 'imhLaplace', 'imhPM', *IMH_MOVES)   # MetropolisSampler
 SUPPORTED_METHODS = SNIS_METHODS + LAPLACE_METHODS + IMH_METHODS
+# the IMH methods on another target than the exact one (imhMarginal: Normal, imhPM: GLMMs)
+IMH_MODES = {'imhGlobal': 'global', 'imhLaplace': 'laplace'}
 
-# IMH pool geometry: n_chains × (n_samples // n_chains) proposals, mirroring
-# experiments/posthoc/ablation.py's runIMH settings.
-IMH_N_CHAINS = 4
-IMH_BURNIN = 25
+
+def imhDiagnostics(
+    proposal: Proposal,
+    method: str,
+    keys: tuple[str, ...] = ('accept_rate', 'ess_min', 'moved', 'flag'),
+) -> dict[str, np.ndarray]:
+    """The IMH diagnostics ``keys`` that ``method``'s refinement stored per dataset
+    (MetropolisSampler.__call__, 'imh_' + key; 'pool_k' is the fifth). A cache written before
+    they were stored raises."""
+    missing = [k for k in keys if f'imh_{k}' not in proposal.is_results]
+    if missing:
+        raise KeyError(
+            f'{method}: the refined proposal lacks the IMH diagnostics {missing}; refine it again '
+            f'(METABETA_REFRESH_METHODS={method})'
+        )
+    return {k: proposal.is_results[f'imh_{k}'].cpu().numpy() for k in keys}
 
 
 def posthocDefaults(lf: int) -> list[str]:
@@ -92,7 +114,7 @@ def validMethods(methods: list[str], lf: int) -> list[str]:
     valid: list[str] = []
     for m in methods:
         base = IMH_MOVES[m][0] if m in IMH_MOVES else m
-        if base in ('isMarginal', 'imhGlobal') and lf != 0:
+        if base in ('isMarginal', 'imhMarginal', 'imhGlobal') and lf != 0:
             logger.warning('Skipping %s: Normal-only (lf=%d)', m, lf)
         elif base in LAPLACE_METHODS + ('imhLaplace', 'imhPM') and lf == 0:
             logger.warning('Skipping %s: GLMM-only, Normal uses the exact marginal', m)
@@ -124,6 +146,9 @@ def loadModel(
 
 def fitBatchMask(batch: dict[str, torch.Tensor], prefix: str) -> np.ndarray:
     """Boolean mask (shape B) of datasets whose ``{prefix}`` fit succeeded (all True if absent)."""
+    # a fit that failed on every dataset has no draws, so collateGrouped drops its failure flags
+    if f'{prefix}_ffx' not in batch:
+        return np.zeros(batch['X'].shape[0], dtype=bool)
     failed_key = f'{prefix}_failed'
     if failed_key not in batch:
         return np.ones(batch['X'].shape[0], dtype=bool)
@@ -141,7 +166,8 @@ def fit2proposal(batch: dict[str, torch.Tensor], prefix: str) -> Proposal:
         'global': {'samples': torch.cat(samples_g, dim=-1)},
         'local': {'samples': batch[f'{prefix}_rfx']},
     }
-    corr_rfx = batch.get(f'{prefix}_corr_rfx', None)
+    # fit.py stores a (1, 1) matrix for a random intercept, which has no correlations
+    corr_rfx = batch.get(f'{prefix}_corr_rfx') if batch[f'{prefix}_rfx'].shape[-1] >= 2 else None
     proposal = Proposal(proposed, has_sigma_eps=has_sigma_eps, corr_rfx=corr_rfx)
     proposal.tpd = batch[f'{prefix}_duration'].mean().item()
     return proposal
@@ -368,30 +394,23 @@ def _refineChunk(
 
     if method in LAPLACE_METHODS:
         if lf == 0:
-            raise ValueError('isLaplace / rbAttach are for GLMMs (lf != 0); use isMarginal')
+            raise ValueError(f'{method} is for GLMMs (lf != 0); use isMarginal')
         sampler = LaplaceImportanceSampler(
             batch,
             attach_only=(method == 'rbAttach'),
             corr_prior=True,
             pareto=True,
             likelihood_family=lf,
+            n_inner=IS2_N_INNER if method == 'isIS2' else 0,
         )
         return sampler(base.slice_b(0, B))
 
     if method in IMH_METHODS:
         method, moves = IMH_MOVES.get(method, (method, None))
-        if method == 'imhGlobal' and lf != 0:
-            raise ValueError(
-                'imhGlobal is Normal-only; non-Normal imhMarginal already uses laplace'
-            )
+        if method in ('imhMarginal', 'imhGlobal') and lf != 0:
+            raise ValueError(f'{method} is Normal-only (lf=0); use imhPM')
         if method in ('imhLaplace', 'imhPM') and lf == 0:
             raise ValueError(f'{method} is for GLMMs (lf != 0); use imhMarginal')
-        if method in ('imhLaplace', 'imhPM'):
-            mode = 'laplace'
-        elif method == 'imhGlobal':
-            mode = 'global'
-        else:
-            mode = 'marginal' if lf == 0 else 'laplace'
         n_steps = base.samples_g.shape[1] // IMH_N_CHAINS
         if n_steps <= IMH_BURNIN:
             raise ValueError(
@@ -400,26 +419,12 @@ def _refineChunk(
             )
         pool = _sliceSamples(base, IMH_N_CHAINS * n_steps)
         sampler = MetropolisSampler(
-            batch,
-            n_chains=IMH_N_CHAINS,
-            n_steps=n_steps,
-            burnin=IMH_BURNIN,
-            mode=mode,
-            likelihood_family=lf,
-            n_inner=IS2_N_INNER if method == 'imhPM' else 0,
-            moves=moves,
+            batch, n_steps=n_steps, mode=IMH_MODES.get(method), likelihood_family=lf, moves=moves
         )
-        p_out, _ = sampler(pool)
+        p_out, _ = sampler(pool)  # carries the IMH diagnostics in is_results
         return p_out
 
     raise ValueError(f'unknown refinement method: {method}')
-
-
-# Largest (datasets × groups × observations × proposals) tensor a refinement chunk may
-# materialise: 2^28 float32 elements = 1 GiB. The Laplace pass keeps ~8 such tensors alive,
-# so this bounds its peak near 10 GB; the guard rarely triggers (chunks whose padded group
-# count and observation count are both large) and only reduces the dataset sub-batch.
-REFINE_MAX_ELEMENTS = 2**28
 
 
 def refineProposal(
@@ -429,55 +434,29 @@ def refineProposal(
     lf: int,
     batch_size: int,
     device: torch.device | str = 'cpu',
-    max_elements: int = REFINE_MAX_ELEMENTS,
 ) -> Proposal:
     """Refine the (rescaled) MB proposal ``base`` in the (rescaled) ``batch`` space.
 
-    Sub-batched over datasets in chunks of ``batch_size``: the marginal likelihood
-    materialises a (b, max_m, max_n, s) tensor, so processing the whole batch at once OOMs
-    on large (m, n) regimes. Each dataset's PSIS/softmax normalisation and MH chain are
-    per-dataset independent, so chunking is exact.
+    Sub-batched over datasets in chunks of at most ``batch_size`` that stay within the
+    element budget (``chunkRows``): the marginal likelihood materialises a (b, max_m, max_n, s)
+    tensor, so processing the whole batch at once OOMs on large (m, n) regimes. Each dataset's
+    PSIS/softmax normalisation and MH chain are per-dataset independent, so chunking is exact.
 
     ``device`` is where the weights and chains are computed: each chunk (data and proposal)
     is moved there and the refined chunk comes back on the CPU, so ``base``/``batch`` stay
     where they are. The Laplace and marginal likelihood passes are embarrassingly parallel
     over (dataset, group, proposal), so the GPU that sampled the flow is the natural place.
-
-    ``max_elements`` bounds the padded (b, m, n, s) tensors of one chunk: a chunk above it is
-    refined in smaller dataset sub-batches (each trimmed to its own padding again), which
-    changes memory but not the per-dataset arithmetic.
     """
     # each chunk is trimmed to its own group/observation padding (the split-wide padding of
     # `batch` is 3-4x larger on the test splits and every Laplace tensor scales with it); the
     # merged result is padded back to the batch's group count
-    B = base.samples_g.shape[0]
-    m_pad = batch['mask_n'].shape[1]
+    m, n = rowSizes(batch['mask_n'])
     chunks: list[Proposal] = []
-    for start in range(0, B, max(batch_size, 1)):
-        end = min(start + batch_size, B)
+    for start, end in chunkRows(m, n, draws=base.n_samples, max_rows=max(batch_size, 1)):
         chunk = trimBatchPadding(sliceBatch(batch, start, end))
         base_chunk = base.slice_b(start, end).resizeGroups(chunk['mask_n'].shape[1])
-        b, m, n = chunk['mask_n'].shape[:3]
-        sub = _subBatchSize(b, m, n, base.n_samples, max_elements)
-        if sub < b:  # over budget: recurse with a smaller sub-batch (re-trims each piece)
-            logger.debug(
-                'refine chunk %d-%d (m=%d, n=%d) split into sub-batches of %d',
-                start,
-                end,
-                m,
-                n,
-                sub,
-            )
-            chunks.append(refineProposal(method, base_chunk, chunk, lf, sub, device, max_elements))
-        else:
-            chunks.append(_refineOnDevice(method, base_chunk, chunk, lf, device))
-    return concatProposalsBatch(chunks).resizeGroups(m_pad)
-
-
-def _subBatchSize(b: int, m: int, n: int, s: int, max_elements: int) -> int:
-    """Datasets per sub-batch so that b' × m × n × s <= max_elements (at least 1)."""
-    per_dataset = max(m * n * s, 1)
-    return max(1, min(b, max_elements // per_dataset))
+        chunks.append(_refineOnDevice(method, base_chunk, chunk, lf, device))
+    return concatProposalsBatch(chunks).resizeGroups(batch['mask_n'].shape[1])
 
 
 def _refineOnDevice(

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 import numpy as np
 import torch
 
@@ -412,10 +413,22 @@ def subsetBatch(batch: dict[str, torch.Tensor], mask: np.ndarray) -> dict[str, t
 
 
 # Per-group tensors carry the group axis at dim 1 (padded to the batch max m); those in
-# _OBS_KEYS also carry the observation axis at dim 2 (padded to the batch max n). Fit
-# tensors follow the '{prefix}_rfx' (B, m, ...) convention (corr_rfx is (B, q, q), not per-group).
-_GROUP_KEYS = ('X', 'Z', 'y', 'ns', 'mask_n', 'mask_m', 'mask_mq', 'rfx')
-_OBS_KEYS = ('X', 'Z', 'y', 'mask_n')
+# _OBS_KEYS also carry the observation axis at dim 2 (padded to the batch max n). Of a fit's
+# tensors only '{tag}_rfx' (B, m, s, q) is per group: '{tag}_sigma_rfx' (B, s, q) and
+# '{tag}_corr_rfx' (B, s, q, q) are not, and neither is corr_rfx (B, q, q).
+_GROUP_KEYS = frozenset(
+    {'ns', 'mask_m', 'mask_mq', 'rfx', 'blup_est', 'blup_var'} | {f'{t}_rfx' for t in FIT_TAGS}
+)
+_OBS_KEYS = frozenset({'X', 'Z', 'y', 'mask_n'})
+_AXIS_NAMES = {1: 'groups', 2: 'observations'}
+
+
+def _paddedAxes(key: str) -> tuple[int, ...]:
+    """The axes of the batch tensor `key` padded to the batch maxima: 1 (groups), 2
+    (observations) or none."""
+    if key in _OBS_KEYS:
+        return (1, 2)
+    return (1,) if key in _GROUP_KEYS else ()
 
 
 def trimBatchPadding(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -427,33 +440,73 @@ def trimBatchPadding(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     to the sub-batch maxima (from mask_n), touching only per-group / per-observation keys,
     so the result equals what collateGrouped would produce for these datasets alone. Raises
     if a dropped region is not entirely zero (a padding-convention violation, never silent).
-    Returns a new dict; nested dicts (e.g. 'stats') and global tensors pass through as-is.
+    Returns a new dict; nested dicts (e.g. 'stats') are trimmed alike, global tensors pass
+    through as-is.
     """
     mask_n = batch.get('mask_n')
     if mask_n is None or not torch.is_tensor(mask_n) or mask_n.ndim != 3:
         return batch
     m_pad, n_pad = mask_n.shape[1], mask_n.shape[2]
-    m_keep = int(mask_n.any(dim=-1).sum(dim=1).max())
-    n_keep = int(mask_n.sum(dim=-1).max())
+    m_keep, n_keep = (int(size.max()) for size in rowSizes(mask_n))
     if m_keep >= m_pad and n_keep >= n_pad:
         return batch
+    return _trim(batch, {1: m_keep, 2: n_keep})
 
+
+def rowSizes(mask_n: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's own padding, as trimBatchPadding keeps it: its groups with data and its
+    largest group, both (B,)."""
+    m = mask_n.any(dim=-1).sum(dim=1)
+    n = mask_n.sum(dim=-1).amax(dim=1)
+    return m.cpu().numpy(), n.cpu().numpy()
+
+
+# Largest padded (rows × groups × observations × draws) tensor a chunk may build: 2^28 float32
+# elements = 1 GiB. The Laplace pass keeps ~8 such tensors alive, so this bounds its peak near
+# 10 GB.
+CHUNK_ELEMENTS = 2**28
+
+
+def chunkRows(
+    m: np.ndarray,
+    n: np.ndarray,
+    *,
+    draws: int,
+    max_rows: int,
+    max_elements: int = CHUNK_ELEMENTS,
+) -> list[tuple[int, int]]:
+    """Consecutive chunks [start, end) over rows of ``m`` groups and ``n`` observations in the
+    largest group (``rowSizes``), each of at most ``max_rows`` rows whose padded
+    rows × m × n × ``draws`` tensor, at the chunk's own padding, holds at most ``max_elements``.
+    A row alone over the budget is a chunk of its own."""
+    chunks: list[tuple[int, int]] = []
+    start, m_pad, n_pad = 0, 0, 0
+    for row, (m_i, n_i) in enumerate(zip(m.tolist(), n.tolist())):
+        m_pad, n_pad = max(m_pad, m_i), max(n_pad, n_i)
+        rows = row - start + 1
+        if row > start and (rows > max_rows or rows * m_pad * n_pad * draws > max_elements):
+            chunks.append((start, row))
+            start, m_pad, n_pad = row, m_i, n_i
+    if len(m):
+        chunks.append((start, len(m)))
+    return chunks
+
+
+def _trim(batch: dict[str, Any], sizes: dict[int, int]) -> dict[str, Any]:
     out = dict(batch)
     for key, v in batch.items():
-        if not torch.is_tensor(v) or v.ndim < 2 or v.shape[1] != m_pad:
+        if isinstance(v, dict):
+            out[key] = _trim(v, sizes)
             continue
-        fit_rfx = key.endswith('_rfx') and key != 'corr_rfx' and v.ndim >= 3
-        if key not in _GROUP_KEYS and not fit_rfx:
-            continue
-        if m_keep < m_pad:
-            if bool((v[:, m_keep:] != 0).any()):
-                raise ValueError(f'{key!r}: groups beyond {m_keep} are not padding')
-            v = v[:, :m_keep]
-        if key in _OBS_KEYS and n_keep < n_pad and v.ndim >= 3 and v.shape[2] == n_pad:
-            if bool((v[:, :, n_keep:] != 0).any()):
-                raise ValueError(f'{key!r}: observations beyond {n_keep} are not padding')
-            v = v[:, :, :n_keep]
-        out[key] = v.contiguous()
+        axes = [a for a in _paddedAxes(key) if torch.is_tensor(v) and v.shape[a] > sizes[a]]
+        for axis in axes:
+            if bool((v.narrow(axis, sizes[axis], v.shape[axis] - sizes[axis]) != 0).any()):
+                raise ValueError(
+                    f'{key!r}: {_AXIS_NAMES[axis]} beyond {sizes[axis]} are not padding'
+                )
+            v = v.narrow(axis, 0, sizes[axis])
+        if axes:
+            out[key] = v.contiguous()
     return out
 
 
@@ -465,6 +518,41 @@ def sliceBatch(batch: dict[str, torch.Tensor], start: int, end: int) -> dict[str
     """
     n = batch['X'].shape[0]
     return {k: _selectValue(v, slice(start, end), n) for k, v in batch.items()}
+
+
+def concatBatches(batches: list[dict[str, Any]]) -> dict[str, Any]:
+    """Concatenate collated batches along the dataset axis, padding the group and observation
+    axes to the largest (the inverse of ``sliceBatch`` plus ``trimBatchPadding``).  Lists
+    concatenate, nested dicts recurse, and anything else comes from the first batch."""
+    if len(batches) == 1:
+        return batches[0]
+    sizes = {axis: max(b['mask_n'].shape[axis] for b in batches) for axis in (1, 2)}
+    return _padCat(batches, sizes)
+
+
+def _padCat(batches: list[dict[str, Any]], sizes: dict[int, int]) -> dict[str, Any]:
+    out = {}
+    for key, first in batches[0].items():
+        values = [b[key] for b in batches]
+        if isinstance(first, dict):
+            out[key] = _padCat(values, sizes)
+        elif isinstance(first, list):
+            out[key] = [x for v in values for x in v]
+        elif torch.is_tensor(first):
+            for axis in _paddedAxes(key):
+                values = [_padTo(v, axis, sizes[axis]) for v in values]
+            out[key] = torch.cat(values)
+        else:
+            out[key] = first
+    return out
+
+
+def _padTo(v: torch.Tensor, dim: int, size: int) -> torch.Tensor:
+    if v.shape[dim] == size:
+        return v
+    shape = list(v.shape)
+    shape[dim] = size - v.shape[dim]
+    return torch.cat([v, v.new_zeros(shape)], dim=dim)
 
 
 class SortishBatchSampler(torch.utils.data.Sampler[list[int]]):

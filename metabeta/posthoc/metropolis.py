@@ -8,7 +8,8 @@ ridge in Normal models).  IMH uses the flow as proposal in a Markov chain, accep
 with ratio w(θ') / w(θ).  Unlike IS, degenerate proposals are corrected by rejection rather
 than by collapsed weights, and the chain is guaranteed to target the correct posterior.
 
-Three modes differ in how rfx (local params) are handled:
+Three modes differ in how rfx (local params) are handled; mode=None (the default) picks the
+exact target, 'marginal' for Normal and 'laplace' with IS² weights for GLMMs:
 
   'global'
       log_w = log p(y|θ_g, θ_l) + log p(θ_g) − log q_g
@@ -118,11 +119,25 @@ its target estimate and (GLMMs) its Laplace factors and IS² rfx draw, so the ch
 exact. `n_chains` chains start at random kept states (re-evaluated with the moves' own
 estimator), burn in for a number of steps that grows with the number of active global
 dimensions, then record every `thin`-th state. Only datasets whose IMH min bulk ESS falls below
-`gate_ess` are moved (Api.sample(random_walk=True) gates at its IMH_ESS_WARN). Supported for
+`gate_ess` are moved (Api.sample(random_walk=True) gates at IMH_ESS_WARN). Supported for
 mode='marginal' and mode='laplace'.
+
+Beyond the flow's support: the start refresh (Normal data)
+----------------------------------------------------------
+The training prior caps R² at 0.95, and the global flow's context carries a REML estimate of
+sigma_eps it has never seen below that cap. Beyond it the flow overestimates sigma_eps and
+widens the fixed effects with it; the IMH can only pick pool members and keeps the error, and
+the random walk starts there with steps sized from the IMH spread, too small to travel the
+distance. For mode='marginal' the moves therefore refresh their starts: the sigma_eps
+coordinate is moved to the maximum of the moves' own target along it (a start may be anything,
+only the kernel must be invariant), then REFRESH_ITER slice iterations (Neal 2003) on that
+coordinate give the starts their conditional spread, then the fixed effects are drawn from
+their exact conditional given Sigma_rfx and sigma_eps (sampleFfxConditionalNormal), and the
+proposal covariance comes from the refreshed starts. The slice and the draw leave the
+posterior invariant, so the chain stays exact. The mode start matters far out: from 200 NUTS
+SDs each slice iteration only halves the distance on average.
 """
 
-import argparse
 import math
 import time
 from dataclasses import dataclass
@@ -134,17 +149,17 @@ from scipy.special import ndtri
 from scipy.stats import rankdata
 from torch import Tensor
 
-from metabeta.models.approximator import Approximator
 from metabeta.posthoc.importance import ImportanceSampler
 from metabeta.posthoc.laplace_glmm import (
+    IS2_N_INNER,
     LaplaceImportanceSampler,
     refreshRfxIS2,
     sampleRfxLaplace,
 )
 from metabeta.utils.constants import hasSigmaEps
 from metabeta.utils.dataloader import subsetBatch
-from metabeta.utils.families import sampleRfxConditionalNormal
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.families import sampleFfxConditionalNormal, sampleRfxConditionalNormal
+from metabeta.utils.psis import psislw
 from metabeta.utils.regularization import (
     constrainGlobals,
     corrLowerToUnconstrained,
@@ -156,10 +171,6 @@ from metabeta.utils.results import Proposal
 
 Mode = Literal['global', 'marginal', 'joint', 'laplace']
 
-# IS² draws per group of the pseudo-marginal chain (mode='laplace', n_inner > 0; 'imhPM'):
-# sd(log p̂(y|θ)) ≈ 0.08 median / <= 0.5 q90 at K = 8 (experiments/posthoc/is2_tuning.py)
-IS2_N_INNER = 8
-
 # Effective-draw target from the pool-size sweep: the pseudo-marginal chain's FFX
 # calibration error decays ≈ (ā·s)^−0.4, so 700 accepted draws is a practical floor (the
 # hardest regimes keep improving beyond it). Suggested pool sizes aim for it.
@@ -167,8 +178,26 @@ N_EFF_TARGET = 700
 SUGGEST_MIN = 1_000
 SUGGEST_MAX = 16_000
 
+# Chain layout: IMH_N_CHAINS chains, each discarding its first IMH_BURNIN steps
+IMH_N_CHAINS = 4
+IMH_BURNIN = 25
+# The flag rule (imhFlagged): below either level the flow-posterior gap is large
+IMH_ACCEPT_WARN = 0.1
+IMH_ESS_WARN = 150
+
 # random-walk proposal scale 2.38 / sqrt(D) (Roberts & Rosenthal, 2001)
 RWM_SCALE = 2.38
+# states per active dim below which rwmCholesky shrinks the covariance: from 4 D states the
+# sample correlation's condition number is about 6, and the default 250 chains exceed 4 × the
+# largest D_g (32)
+RWM_SHRINK_STATES = 4
+REFRESH_ITER = 3  # slice iterations of the sigma_eps start refresh (module docstring)
+REFRESH_WIDTH = 0.5  # its initial interval and the mode search's step, inverse-softplus coordinate
+# step limits of the 1-D searches: slice stepping out and shrinkage, the mode's uphill walk
+SLICE_MAX_OUT = 30
+SLICE_MAX_SHRINK = 60
+MODE_MAX_WALK = 40
+MODE_N_GOLDEN = 10  # golden-section steps: a bracket of two widths narrows to 0.618^10 ≈ 0.8%
 
 
 # Newton steps of the pseudo-marginal move chains' Laplace mode search: the IS² estimate is
@@ -202,6 +231,112 @@ class LocalMoves:
         return max(1, min(self.n_chains, n_draws // 4))
 
 
+def sliceCoordinate(
+    log_target,  # (b, s) -> (b, s)
+    x: Tensor,  # (b, s)
+    active: Tensor,  # (b,) datasets whose states are updated
+    n_iter: int,
+    width: float,
+) -> Tensor:
+    """``n_iter`` slice-sampling iterations (Neal 2003, stepping out then shrinkage) on a 1-D
+    target, vectorized over states; each loop runs until its slowest active state is done, at
+    most SLICE_MAX_OUT or SLICE_MAX_SHRINK steps. States of inactive datasets are returned
+    unchanged."""
+    act = active[:, None].expand_as(x)
+    f0 = log_target(x)
+    for _ in range(n_iter):
+        log_y = f0 - torch.empty_like(f0).exponential_()
+        lo = x - width * torch.rand_like(x)
+        hi = lo + width
+        for side, sign in ((lo, -1.0), (hi, 1.0)):
+            for _ in range(SLICE_MAX_OUT):
+                grow = (log_target(side) > log_y) & act
+                if not grow.any():
+                    break
+                side += sign * width * grow
+        done = ~act
+        for _ in range(SLICE_MAX_SHRINK):
+            x1 = lo + torch.rand_like(x) * (hi - lo)
+            f1 = log_target(x1)
+            ok = (f1 > log_y) & ~done
+            x, f0 = torch.where(ok, x1, x), torch.where(ok, f1, f0)
+            done |= ok
+            if done.all():
+                break
+            lo = torch.where(~done & (x1 < x), x1, lo)
+            hi = torch.where(~done & (x1 >= x), x1, hi)
+    return x
+
+
+def modeCoordinate(
+    log_target,  # (b, s) -> (b, s)
+    x0: Tensor,  # (b, s)
+    active: Tensor,  # (b,) datasets whose states are updated
+    width: float,
+) -> Tensor:
+    """Every state moved to the maximum of a 1-D target: an uphill walk of at most MODE_MAX_WALK
+    steps of ``width`` brackets the maximum, MODE_N_GOLDEN golden-section steps narrow the bracket.
+    Vectorized over states; states of inactive datasets are returned unchanged."""
+    act = active[:, None].expand_as(x0)
+    f0, f_lo, f_hi = log_target(x0), log_target(x0 - width), log_target(x0 + width)
+    sign = torch.where(f_hi >= f_lo, 1.0, -1.0)
+    behind, best, f_best = x0 - sign * width, x0, f0
+    ahead = x0 + sign * width
+    f_ahead = torch.where(sign > 0, f_hi, f_lo)
+    moving = (f_ahead > f_best) & act
+    for _ in range(MODE_MAX_WALK):
+        if not moving.any():
+            break
+        behind = torch.where(moving, best, behind)
+        best, f_best = torch.where(moving, ahead, best), torch.where(moving, f_ahead, f_best)
+        step, f_step = best + sign * width, log_target(best + sign * width)
+        ahead, f_ahead = torch.where(moving, step, ahead), torch.where(moving, f_step, f_ahead)
+        moving = moving & (f_ahead > f_best)
+    lo, hi = torch.minimum(behind, ahead), torch.maximum(behind, ahead)
+    # golden section: the surviving interior point is the next step's other one, so each step
+    # after the first evaluates one new point
+    g = 0.381966  # 1 - 1/phi
+    x1, x2 = lo + g * (hi - lo), hi - g * (hi - lo)
+    f1, f2 = log_target(x1), log_target(x2)
+    for _ in range(MODE_N_GOLDEN - 1):
+        left = f1 > f2
+        lo, hi = torch.where(left, lo, x1), torch.where(left, x2, hi)
+        new = torch.where(left, lo + g * (hi - lo), hi - g * (hi - lo))
+        f_new = log_target(new)
+        x1, x2, f1, f2 = (
+            torch.where(left, new, x2),
+            torch.where(left, x1, new),
+            torch.where(left, f_new, f2),
+            torch.where(left, f1, f_new),
+        )
+    left = f1 > f2
+    lo, hi = torch.where(left, lo, x1), torch.where(left, x2, hi)
+    return torch.where(act, 0.5 * (lo + hi), x0)
+
+
+def rwmCholesky(u: Tensor, active: Tensor) -> Tensor:
+    """(b, D_g, D_g) Cholesky factor of the random-walk proposal covariance RWM_SCALE² / D ×
+    Cov(u) on each dataset's D active dims, zero elsewhere. From few states u (b, n, D_g) next to D
+    the sample covariance is near-singular, so it is shrunk toward its diagonal by
+    λ = clamp(1 − n / (RWM_SHRINK_STATES D), 0, 1), which keeps each coordinate's variance."""
+    b, n, D_g = u.shape
+    x = u.double() * active[:, None, :]
+    x = x - x.mean(1, keepdim=True)
+    cov = x.mT @ x / max(n - 1, 1)
+    D = active.sum(-1).clamp(min=1).double()  # (b,)
+    lam = (1.0 - n / (RWM_SHRINK_STATES * D)).clamp(0.0, 1.0)[:, None, None]
+    cov = (1.0 - lam) * cov + lam * torch.diag_embed(cov.diagonal(dim1=-2, dim2=-1))
+    cov = cov * (RWM_SCALE**2 / D)[:, None, None]
+    pair = active[:, :, None] & active[:, None, :]
+    # unit diagonal on the inactive dims so the factor exists; jitter for collapsed samples
+    jitter = 1e-8 * cov.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).clamp(min=1e-12)
+    cov = cov * pair + torch.diag_embed(torch.where(active, jitter, 1.0))
+    L, info = torch.linalg.cholesky_ex(cov)
+    diag = torch.diag_embed(cov.diagonal(dim1=-2, dim2=-1).sqrt())
+    L = torch.where((info > 0)[:, None, None], diag, L)  # not PD: diagonal proposal
+    return (L * pair).to(u.dtype)
+
+
 def suggestPoolSize(
     accept_rate: Tensor,  # (b, n_chains) - post-burnin acceptance per chain
     n_eff_target: int = N_EFF_TARGET,
@@ -218,6 +353,13 @@ def suggestPoolSize(
     s = (n_eff_target / a_bar).ceil()
     s = (s / 500.0).ceil() * 500.0
     return s.clamp(min=SUGGEST_MIN, max=SUGGEST_MAX).long()
+
+
+def imhFlagged(accept_rate: Tensor, ess_min: Tensor) -> Tensor:
+    """(b,) the datasets an IMH run flags, with or without the random-walk moves: mean
+    acceptance below ``IMH_ACCEPT_WARN`` or the IMH chains' min bulk ESS below ``IMH_ESS_WARN``.
+    The moves change a warning's text, not whether it fires (#53). Takes tensors or arrays."""
+    return (accept_rate < IMH_ACCEPT_WARN) | (ess_min < IMH_ESS_WARN)
 
 
 def bulkEss(samples: Tensor, n_chains: int) -> Tensor:
@@ -267,16 +409,22 @@ class MetropolisSampler:
     def __init__(
         self,
         data: dict[str, Tensor],
-        n_chains: int = 4,
+        n_chains: int = IMH_N_CHAINS,
         n_steps: int = 250,
-        burnin: int = 25,
-        mode: Mode = 'marginal',
+        burnin: int = IMH_BURNIN,
+        mode: Mode | None = None,  # None: the exact target, 'marginal' or 'laplace' with IS²
         likelihood_family: int = 0,
         eps: float = 1e-12,
         n_eff_target: int | None = N_EFF_TARGET,  # None disables the pool-size suggestion
-        n_inner: int = 0,  # 'laplace' only: IS² draws per group; > 0 makes the chain pseudo-marginal
+        # 'laplace' only: IS² draws per group; > 0 makes the chain pseudo-marginal. None:
+        # IS2_N_INNER on the exact GLMM target, else 0
+        n_inner: int | None = None,
         moves: LocalMoves | None = None,  # random-walk moves after the IMH (None: off)
     ) -> None:
+        if mode is None:
+            mode = 'marginal' if likelihood_family == 0 else 'laplace'
+            n_inner = IS2_N_INNER if n_inner is None and likelihood_family != 0 else n_inner
+        n_inner = n_inner or 0
         if n_inner > 0 and mode != 'laplace':
             raise ValueError("n_inner (pseudo-marginal IS² weights) requires mode='laplace'")
         if mode == 'marginal' and likelihood_family != 0:
@@ -517,24 +665,6 @@ class MetropolisSampler:
     # Local random-walk moves (LocalMoves)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _rwmCholesky(u: Tensor, active: Tensor) -> Tensor:
-        """(b, D_g, D_g) Cholesky factor of the proposal covariance RWM_SCALE² / D × Cov(u) on
-        each dataset's active dims, zero elsewhere."""
-        b, S, D_g = u.shape
-        x = u.double() * active[:, None, :]
-        x = x - x.mean(1, keepdim=True)
-        cov = x.mT @ x / max(S - 1, 1)
-        cov = cov * (RWM_SCALE**2 / active.sum(-1).clamp(min=1).double())[:, None, None]
-        pair = active[:, :, None] & active[:, None, :]
-        # unit diagonal on the inactive dims so the factor exists; jitter for collapsed samples
-        jitter = 1e-8 * cov.diagonal(dim1=-2, dim2=-1).mean(-1, keepdim=True).clamp(min=1e-12)
-        cov = cov * pair + torch.diag_embed(torch.where(active, jitter, 1.0))
-        L, info = torch.linalg.cholesky_ex(cov)
-        diag = torch.diag_embed(cov.diagonal(dim1=-2, dim2=-1).sqrt())
-        L = torch.where((info > 0)[:, None, None], diag, L)  # not PD: diagonal proposal
-        return (L * pair).to(u.dtype)
-
     @torch.no_grad()
     def _localMoves(
         self,
@@ -564,15 +694,14 @@ class MetropolisSampler:
         )
         eps = self.has_sigma_eps
         active = globalMask(data, d, q, eps, d_corr)
-        u = unconstrainGlobals(sg, d, q, eps, d_corr)
-        L = self._rwmCholesky(u, active)
+        u_kept = unconstrainGlobals(sg, d, q, eps, d_corr)
         burnin = max(1, math.ceil(mv.burnin_per_dim * int(active.sum(-1).max())))
         C = mv.chainCount(S)
         n_rec = math.ceil(S / C)
 
         start = torch.rand(b, S, device=sg.device).argsort(-1)[:, :C]  # (b, C)
         sg_ref = sg[:, :1]  # padded dims are constant within a dataset
-        u = torch.gather(u, 1, start[..., None].expand(b, C, D_g))
+        u = torch.gather(u_kept, 1, start[..., None].expand(b, C, D_g))
         seed = seed_l.expand(b, seed_l.shape[1], C, seed_l.shape[-1])
         zeros_g, zeros_l = sg.new_zeros(b, C), sg.new_zeros(b, seed.shape[1], C)
 
@@ -580,10 +709,8 @@ class MetropolisSampler:
             theta, ldj = constrainGlobals(u, active, d, q, eps, d_corr)
             return torch.where(active[:, None, :], theta, sg_ref), ldj
 
-        def evaluate(u: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
-            """Log target in u (−inf where not finite) and the estimate's Laplace tensors."""
-            sg_u, ldj = constrain(u)
-            p = Proposal(
+        def proposal(sg_u: Tensor) -> Proposal:
+            return Proposal(
                 {
                     'global': {'samples': sg_u, 'log_prob': zeros_g},
                     'local': {'samples': seed, 'log_prob': zeros_l},
@@ -591,12 +718,46 @@ class MetropolisSampler:
                 has_sigma_eps=self.has_sigma_eps,
                 d_corr=d_corr,
             )
-            ll, lp = evaluator.unnormalizedPosterior(p)
+
+        def evaluate(u: Tensor) -> tuple[Tensor, dict[str, Tensor]]:
+            """Log target in u (−inf where not finite) and the estimate's Laplace tensors."""
+            sg_u, ldj = constrain(u)
+            ll, lp = evaluator.unnormalizedPosterior(proposal(sg_u))
             log_t = ll + lp + ldj
             log_t = torch.where(torch.isfinite(log_t), log_t, -math.inf)
             if self.mode != 'laplace':
                 return log_t, {}
             return log_t, self._laplaceFactors(evaluator)
+
+        if self.mode == 'marginal':
+            # start refresh (module docstring, 'Beyond the flow's support'): sigma_eps to its
+            # conditional mode and sliced, then the fixed effects from their exact conditional
+            j = d + q
+            put = lambda x: torch.cat([u[..., :j], x[..., None], u[..., j + 1 :]], -1)
+            along = lambda x: evaluate(put(x))[0]
+            x = modeCoordinate(along, u[..., j], active[:, j], REFRESH_WIDTH)
+            x = sliceCoordinate(along, x, active[:, j], REFRESH_ITER, REFRESH_WIDTH)
+            u = put(x)
+            p = proposal(constrain(u)[0])
+            ffx, _ = sampleFfxConditionalNormal(
+                p.ffx,
+                p.sigma_rfx,
+                p.sigma_eps,
+                evaluator.y,
+                evaluator.X,
+                evaluator.Z,
+                evaluator.mask_n,
+                evaluator.mask_m,
+                evaluator.nu_ffx,
+                evaluator.tau_ffx,
+                evaluator.family_ffx,
+                evaluator.mask_d,
+                L_corr=unconstrainedToCholesky(u[..., -d_corr:], q) if d_corr > 0 else None,
+            )
+            u = torch.cat([ffx, u[..., d:]], -1)
+            L = rwmCholesky(u, active)
+        else:
+            L = rwmCholesky(u_kept, active)
 
         cur, state = evaluate(u)
         out_u = u.new_empty(b, C, n_rec, D_g)  # chain-major records
@@ -672,7 +833,10 @@ class MetropolisSampler:
         Returns
         -------
         proposal_out : Proposal
-            Post-burnin samples; n_chains * (n_steps - burnin) samples per dataset.
+            Post-burnin samples; n_chains * (n_steps - burnin) samples per dataset. Its
+            ``is_results`` hold, per dataset, 'imh_accept_rate', 'imh_ess_min' (the IMH chains'
+            min bulk ESS over the globals, NaN without an estimate), 'imh_moved', 'imh_flag'
+            (``imhFlagged``) and 'imh_pool_k' (the PSIS k̂ of the pool's weights).
         diagnostics : dict
             'accept_rate' (b, n_chains) - fraction of proposals accepted post-burnin.
             'log_w' (b, n_chains * n_steps) - the pool's log importance weights under the target.
@@ -705,10 +869,12 @@ class MetropolisSampler:
         # the ESS stays the IMH chains' (the gate's statistic): the move chains are hundreds of
         # short chains, whose bulk ESS stays near their number even when they do not move
         ess = bulkEss(sg_out, self.n_chains)  # (b, D_g)
+        ess_min = ess.nan_to_num(nan=math.inf).amin(-1)
+        ess_min = torch.where(ess_min.isinf(), math.nan, ess_min)  # NaN: no dimension estimated
         moved = torch.zeros(ess.shape[0], dtype=torch.bool)
         move_accept = torch.full((ess.shape[0],), float('nan'), dtype=torch.float64)
         if self.moves is not None:
-            moved = ess.nan_to_num(nan=math.inf).amin(-1) < self.moves.gate_ess
+            moved = ess_min < self.moves.gate_ess
             if moved.any():
                 sg_out, state, accept = self._applyMoves(self.moves, proposal, sg_out, state, moved)
                 move_accept[moved] = accept.cpu().double()
@@ -727,8 +893,17 @@ class MetropolisSampler:
             'local': {'samples': sl_out, 'log_prob': sl_out.new_zeros(b, m, s_out)},
         }
         out = Proposal(proposed, has_sigma_eps=proposal.has_sigma_eps, d_corr=d_corr)
-        # per-dataset IMH acceptance; after local moves it can no longer be read off the draws
-        out.is_results['imh_accept_rate'] = accept_rate.mean(-1)
+        # per dataset; after the local moves the IMH chains are gone from the draws, so these
+        # can no longer be read off them
+        a_bar = accept_rate.mean(-1)
+        out.is_results = {
+            'imh_accept_rate': a_bar,
+            'imh_ess_min': ess_min,  # the IMH chains' (the moves' gate statistic)
+            'imh_moved': moved,
+            'imh_flag': imhFlagged(a_bar.cpu(), ess_min),
+            # PSIS k̂ of the pool's weights; the evidence check reuses it
+            'imh_pool_k': torch.from_numpy(psislw(log_w.detach().cpu().double().numpy())[1]),
+        }
         if self.n_inner > 0:
             # pseudo-marginal chain: a rejected step repeats the state's rfx, which left the rfx
             # under-covered at low acceptance (large/huge ablation); an iterated-SIR move given
@@ -764,58 +939,3 @@ class MetropolisSampler:
         if self.n_eff_target is not None:
             diagnostics['suggested_n_samples'] = suggestPoolSize(accept_rate, self.n_eff_target)
         return out, diagnostics
-
-
-# ---------------------------------------------------------------------------
-# Top-level convenience function
-# ---------------------------------------------------------------------------
-
-
-def runIMH(
-    model: Approximator,
-    data: dict[str, torch.Tensor],
-    cfg: argparse.Namespace,
-) -> tuple[Proposal, dict]:
-    """Draw a flow proposal and correct it with IMH.
-
-    cfg fields
-    ----------
-    n_chains       : int  - number of independent chains (default 4)
-    n_steps        : int  - steps per chain including burnin (default 250)
-    imh_burnin     : int  - burnin steps to discard (default 25)
-    imh_mode       : str  - 'global' | 'marginal' | 'joint' | 'laplace'
-                     defaults to 'marginal' for Normal, 'laplace' otherwise
-    imh_n_eff_target : int | None - effective-draw target for the advisory per-dataset
-                     pool-size suggestion returned in the diagnostics (default 700,
-                     the sweep-calibrated value; None disables). Inference always
-                     runs at n_chains × n_steps regardless.
-    rescale        : bool
-    likelihood_family : int
-
-    'marginal' and 'laplace' redraw the rfx from their conditional at the accepted globals,
-    so the flow's local posterior is skipped for them (Approximator.estimate(local=False)).
-    """
-    lf = getattr(cfg, 'likelihood_family', 0)
-    n_chains = getattr(cfg, 'n_chains', 4)
-    n_steps = getattr(cfg, 'n_steps', 250)
-    burnin = getattr(cfg, 'imh_burnin', 25)
-    n_eff_target = getattr(cfg, 'imh_n_eff_target', N_EFF_TARGET)
-    default_mode = 'marginal' if lf == 0 else 'laplace'
-    mode: Mode = getattr(cfg, 'imh_mode', default_mode)
-
-    proposal = model.estimate(data, n_samples=n_chains * n_steps, local=mode in ('global', 'joint'))
-
-    if cfg.rescale:
-        proposal.rescale(data['sd_y'])
-        data = rescaleData(data)
-
-    sampler = MetropolisSampler(
-        data,
-        n_chains=n_chains,
-        n_steps=n_steps,
-        burnin=burnin,
-        mode=mode,
-        likelihood_family=lf,
-        n_eff_target=n_eff_target,
-    )
-    return sampler(proposal)

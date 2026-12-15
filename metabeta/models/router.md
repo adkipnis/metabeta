@@ -31,14 +31,15 @@ Current status:
   - Maintain a routing table derived from stored training/data config metadata.
   - TODO: add `compile_model` support if needed.
 
-- `[done] Router.sample(data, *, n_samples, diagnostics=False, **prepare_kwargs)`
+- `[done] Router.sample(data, *, n_samples, loo=False, **prepare_kwargs)`
   - Normalize input data.
   - Validate dimensions and batch schema.
   - Route each dataset/prior row to the smallest compatible submodel.
   - Run posterior sampling via `Approximator.estimate`.
   - Return `RouterResult(proposal, routes, validation, diagnostics)`.
-  - `diagnostics=True` attaches `ppc_nll` and `param_summary` (mean/median/95% CI).
-  - TODO: mixed-submodel reassembly.
+  - `loo=True` attaches `loo_nll`, `ppc_nll` and `param_summary` (mean/median/95% CI).
+  - A list, tuple or dict of DataFrames gives one result per dataset; datasets that route to
+    different submodels run as one chunk per submodel.
 
 - `[done] Router.forward(data, **prepare_kwargs)` / `Router.log_prob(data, **prepare_kwargs)`
   - `log_prob()` is the public inference API; `forward()` is the legacy alias.
@@ -164,7 +165,9 @@ the final ordered `X/Z` names.
 
 Supported prior inputs:
 
-- `None`: Bambi-style defaults via `bambiDefaultPriors`.
+- `None`: Bambi-style defaults, with the scales outside the trained range lowered into it
+  and the Poisson intercept centered at log(mean(y)), clipped to that range
+  (`apiDefaultPriors`).
 - Canonical fit-style keys:
   - `nu_ffx`
   - `tau_ffx`
@@ -215,10 +218,13 @@ Implemented dimension coverage checks:
 
 - Fixed effects: active `d <= max_d`.
 - Random effects: active `q <= max_q`.
-- Groups: `min_m <= m <= max_m` when bounds are known.
-- Group sizes: every active `n_i` satisfies `min_n <= n_i <= max_n` when bounds
-  are known.
-- Total rows: `n <= max_n_total` and `n == ns.sum()` for active groups.
+- Hard and soft limits: one table (`ROUTING_LIMITS` in `api.py`) drives both the per-submodel
+  check and the error naming the checkpoint's range. A minimum or a hard maximum rules a
+  submodel out; a soft maximum only flags the dataset (`size_outside` in its validation entry).
+- Groups: `min_m <= m` when bounds are known; `m > max_m` only flags the dataset.
+- Group sizes: every active `n_i` satisfies `min_n <= n_i` when bounds are known;
+  `n_i > max_n` only flags the dataset.
+- Total rows: `n == ns.sum()` for active groups; `n > max_n_total` only flags the dataset.
 - Between-group degrees of freedom: `m >= max(d, q * (q + 1) // 2) + min_bg_df`
   when `min_bg_df` is known.
 - Within-group degrees of freedom: every active `n_i >= q + min_within_df` when
@@ -244,6 +250,9 @@ Implemented validation checks (beyond the existing basic checks):
 - `[done]` Continuous target `y` is approximately standardized (warning when not).
 - `[done]` Near-constant predictor columns warn when `std < 0.01` (design-time).
 - `[done]` High-correlation predictor pairs warn when `|r| > 0.95` (design-time).
+- `[done]` These three warnings are notes, returned as data by preparation: `prepareData` emits
+  them at once, `sample` emits them once per message after sampling, with the datasets that
+  raised them on the last line. A library's warnings (e.g. pandas) pass through untouched.
 - `[done]` Stats values are finite before sampling; malformed stats raise.
 
 Still TODO:
@@ -264,13 +273,11 @@ Routing policy:
 
 - `[done]` Evaluate all submodels compatible with the dataset/prior row.
 - Select the smallest compatible model by `(max_d, max_q, max_m, max_n_total)`.
-- `[todo]` Split mixed batches by selected submodel.
-- `[todo]` Run each sub-batch independently.
-- `[todo]` Reassemble outputs in original dataset order.
-
-Current limitation:
-
-- Mixed-submodel batches still raise `NotImplementedError`.
+- `[done]` `sample()` prepares and routes each DataFrame of a list, tuple or dict on its own,
+  sorts the datasets by submodel and size, runs chunks of at most `batch_size` rows that never
+  mix submodels, and returns the results in input order.
+- Collated batches stay single-dataset inputs: their rows are padded alike, so rows that route
+  to different submodels raise a `ValueError`.
 
 ## Inference Results
 
@@ -284,8 +291,14 @@ Current limitation:
 Validation reports now include prior metadata when available:
 
 - `prior_index`
-- `source_index`
+- `dataset` (the dict key or list index; 0 for a single dataset)
 - `prior_name`
+
+Each entry also records where its row lies outside what its submodel was trained on, '' where
+inside: `size_outside` (the excess over the soft maxima) and `prior_outside` (hyperparameters
+outside `TRAINED_RANGE`). `route`, `forward`, `log_prob` and `sample` warn from these; `forward`,
+`log_prob` and `sample` also store them in `RouterResult.safeguards` (`size_flag`, `prior_flag`).
+`failures_by_submodel` lists the submodels passed over, with their failures.
 
 Posterior samples should keep the existing `Proposal` shape conventions. If
 submodels have different padded `d/q`, outputs must be unpadded to active dataset
@@ -309,8 +322,9 @@ dataset order.
 - `[done]` Joint checkpoint preserves model config, data config, and routing metadata.
 - `[partial]` Router loads submodels lazily and leaves them in eval mode.
 - `[done]` Router selects the smallest compatible model for `d/q/m/n_i/n` bands.
-- `[done]` Router rejects datasets outside `max_d`, `max_q`, `max_m`, `max_n_total`, or
-  likelihood family.
+- `[done]` Router rejects datasets outside `max_d`, `max_q` or the likelihood family.
+- `[done]` A dataset beyond `max_m`, `max_n` or `max_n_total` of every submodel goes to the
+  smallest submodel that fits it otherwise; `sample()` flags it (`size_flag`, `size_outside`).
 - `[done]` Router rejects datasets violating `min_bg_df` and `min_within_df`.
 - `[done]` Preprocessed numpy dict from `math__grp_group.npz` converts through formula
   and default priors.
@@ -325,9 +339,9 @@ dataset order.
   (integration, requires `_HAS_REAL_DATA`).
 - `[done]` Batches with precomputed `stats` and batches without `stats` both run.
 - `[done]` `sample()` returns valid `Proposal` shapes.
-- `[done]` `sample(diagnostics=True)` returns `ppc_nll` and `param_summary`.
+- `[done]` `sample(loo=True)` returns `loo_nll`, `ppc_nll` and `param_summary`.
 - `[done]` `log_prob()` accepts correctly shaped parameter inputs and rejects malformed ones.
-- `[todo]` `sample()` restores original dataset order (mixed-submodel path).
+- `[done]` `sample()` returns the results of a list or dict in input order, mixed submodels included.
 - `[todo]` Broader test run once required local fixture data exists.
 
 ## Assumptions

@@ -112,25 +112,25 @@ A GLMM fit is then a forward pass through the trained networks. Metropolis-Hasti
 <summary><b>What can MetaBeta fit?</b></summary>
 
 - **Models**: Gaussian, Bernoulli (0/1) and Poisson GLMMs with one grouping factor.
-- **Data**: 5 to 200 groups, 5 to 150 rows per group, at most 3,000 rows.
-- **Effects**: at most 16 fixed and 5 random effects, intercepts included.
+- **Data**: at least 5 groups and 5 rows per group. The networks were trained on up to 200 groups,
+  150 rows per group and 3,000 rows; larger datasets are fitted with a warning.
+- **Effects**: at most 16 fixed and 5 random effects, intercepts and interactions included.
 - **Random slopes**: each must also be a fixed effect.
 - **Enough groups**: at least 4 more groups than fixed effects, and than random-effect variances
   and covariances.
 - **Enough rows**: at least 2 more rows per group than random effects.
-- **Formulas**: additive lme4 syntax, such as `y ~ x1 + x2 + (1 + x1 | g)`.
+- **Formulas**: lme4 syntax such as `y ~ a*b + (a | g)`.
 - **Categories**: string and categorical columns are dummy-coded, with the most frequent level as
   the reference (R uses the first).
-- **Currently not supported**: `||`, `/`, interactions (`:`, `*`), functions (`log()`, `factor()`, `C()`),
-  offsets and binomial trials. Transform the columns in the DataFrame instead; the error message
-  says how.
+- **Uncorrelated random effects**: `(a || g)`, uncorrelated at the mean of `a` (not at `a = 0` as in lme4).
+- **Not supported**: `/`, functions like `a^2`, three-way and dummy-by-dummy interactions.
 
 </details>
 
 <details>
 <summary><b>Do I need a GPU?</b></summary>
 
-No. A fit takes 0.2 to 1 second on a laptop CPU, and about 0.1 seconds on a fast GPU. Colab's
+No. A fit takes 0.2 to 1 second on a laptop CPU, and about 0.2 seconds on an H100 GPU. Colab's
 free runtimes are slower: one to a few seconds on CPU or T4. To use a GPU, pass `device='cuda'` to
 `Api.from_pretrained`.
 
@@ -150,15 +150,29 @@ They are in the summary's last line and in `result.safeguards`:
 - `R²`, `AUC` or `Deviance`, by family: how well the posterior predicts the data (in
   `result.diagnostics`).
 
-`sample` warns when the acceptance, the ESS or `MAP z` crosses its threshold.
+`sample` warns when the acceptance, the ESS or `MAP z` crosses its threshold. It also warns when a
+prior lies outside the range the networks were trained on.
 
 </details>
 
 <details>
 <summary><b>When should I fall back to NUTS?</b></summary>
 
-When `sample` still warns after you apply its suggested remedy, e.g. more draws or
-random-walk moves (`random_walk=True`). `02-families` compares a Poisson fit with NUTS.
+When `sample` still warns after more draws (`n_samples`), or warns about the prior:
+
+- **Random-walk moves** (`random_walk=True`): usually repair the intervals, but the warning
+  stays, so check the fit against NUTS.
+- **A prior outside the trained range**: fit with NUTS, or choose a prior inside the range.
+
+`nuts` refits a result with NUTS, warm-started from its draws:
+
+```python
+# pip install "metabeta[nuts]"
+refit = mb.nuts(result)
+print(mb.posteriorSummary(refit))
+```
+
+`02-families` compares a Poisson fit with NUTS.
 
 </details>
 

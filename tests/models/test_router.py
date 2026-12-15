@@ -349,6 +349,43 @@ def test_router_rejects_dataset_outside_training_dimensions(tmp_path: Path):
         router._routeBatch(_batch(d=9, q=3))
 
 
+def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_path: Path):
+    joint_path = tmp_path / 'joint.pt'
+    _write_joint_checkpoint(joint_path)
+    router = Api(joint_path, warmup=False)
+
+    # 250 groups: beyond small's max_m but within medium's, so medium takes it unflagged
+    routes, validation = router._routeBatch(_batch(d=5, q=3, m=250))
+    assert routes == ['medium']
+    assert validation[0]['size_outside'] == ''
+    assert validation[0]['failures_by_submodel'] == {
+        'small': ['d=5 > max_d=4', 'q=3 > max_q=2', 'm=250 > max_m=200']
+    }
+
+    # beyond every submodel's max_m and max_n_total: the smallest that fits otherwise takes it
+    routes, validation = router._routeBatch(_batch(d=4, q=2, m=400))
+    assert routes == ['small']
+    assert validation[0]['size_outside'] == 'm=400 > max_m=200; n=4000 > max_n_total=3000'
+    assert 'small' not in validation[0]['failures_by_submodel']
+
+    # a size excess does not lift the hard limits
+    with pytest.raises(ValueError, match=r'9 fixed effects \(supported: 1 to 8\)$'):
+        router._routeBatch(_batch(d=9, q=3, m=400))
+
+
+def test_router_names_the_failing_row_of_a_batch_of_several_datasets(tmp_path: Path):
+    joint_path = tmp_path / 'joint.pt'
+    _write_joint_checkpoint(joint_path)
+    router = Api(joint_path, warmup=False)
+    batch = {key: torch.cat([value, value]) for key, value in _batch(d=4, q=2).items()}
+    batch['ns'] = torch.tensor([[10] * 12, [3] * 12])  # (2, m): dataset 1 has 3 rows per group
+    batch['n'] = batch['ns'].sum(dim=1)
+    batch['mask_n'] = torch.arange(10) < batch['ns'][..., None]  # (2, m, n_i)
+
+    with pytest.raises(ValueError, match=r'^dataset 1 is outside .* 3 rows per group'):
+        router._routeBatch(batch)
+
+
 def test_router_checks_between_and_within_group_degrees_of_freedom(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
@@ -469,7 +506,6 @@ def test_router_expands_multiple_named_term_priors_per_dataset(
     assert torch.allclose(batch['tau_ffx'][1], torch.tensor([2.5, 2.5, 0.1]))
     assert torch.allclose(batch['tau_rfx'][1], torch.tensor([0.3, 2.5]))
     assert torch.equal(batch['_router_prior_index'], torch.tensor([0, 1]))
-    assert torch.equal(batch['_router_source_index'], torch.tensor([0, 0]))
     assert batch['_router_prior_name'] == ['weak', 'tight']
 
     _, validation = router._routeBatch(batch)
@@ -587,12 +623,11 @@ def test_router_rejects_sigma_eps_prior_for_non_gaussian(tmp_path: Path):
     }
 
     with pytest.raises(ValueError, match='sigma_eps prior is only valid'):
-        with pytest.warns(RuntimeWarning, match='near-constant'):
-            router.prepareData(
-                preprocessed,
-                formula='y ~ x1 + x2 + (1 + x1 | group)',
-                priors={'sigma_eps': {'sigma': 1.0}},
-            )
+        router.prepareData(
+            preprocessed,
+            formula='y ~ x1 + x2 + (1 + x1 | group)',
+            priors={'sigma_eps': {'sigma': 1.0}},
+        )
 
 
 def test_router_rejects_empty_prior_list(
@@ -924,8 +959,8 @@ def test_router_warns_unstandardized_continuous_y(tmp_path: Path):
     # y with large mean -> unstandardized
     bad['y'] = bad['y'] + 100.0
 
-    with pytest.warns(RuntimeWarning, match='unstandardized'):
-        router._validateBatchFormat(bad)
+    ((category, message),) = router._validateBatchFormat(bad)
+    assert category is RuntimeWarning and 'unstandardized' in message
 
 
 def test_router_warns_near_constant_columns(tmp_path: Path):
@@ -981,14 +1016,16 @@ def test_router_warns_high_correlation_columns(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def _write_tiny_approximator_checkpoint(
-    path: Path,
+def _tiny_submodel(
+    submodel_id: str,
     *,
+    min_d: int,
     max_d: int,
     max_q: int,
-    likelihood_family: int = 1,
-    analytical_refinement: str = 'none',
-) -> None:
+    likelihood_family: int,
+    analytical_refinement: str,
+) -> dict:
+    """A joint-checkpoint entry holding a tiny Approximator with weights."""
     from metabeta.models.approximator import Approximator
     from metabeta.utils.config import (
         ApproximatorConfig,
@@ -1011,34 +1048,73 @@ def _write_tiny_approximator_checkpoint(
         analytical_local_at_inference=False,
     )
     model = Approximator(model_cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            '_version': 1,
-            'submodels': [
-                {
-                    'id': 'tiny',
-                    'routing': {
-                        'likelihood_family': likelihood_family,
-                        'min_d': 1,
-                        'max_d': max_d,
-                        'min_q': 1,
-                        'max_q': max_q,
-                        'min_m': 5,
-                        'max_m': 200,
-                        'min_n': 5,
-                        'max_n': 150,
-                        'max_n_total': 3000,
-                        'min_bg_df': 0,
-                        'min_within_df': 0,
-                    },
-                    'model_cfg': model_cfg.to_dict(),
-                    'model_state': model.state_dict(),
-                },
-            ],
+    return {
+        'id': submodel_id,
+        'routing': {
+            'likelihood_family': likelihood_family,
+            'min_d': min_d,
+            'max_d': max_d,
+            'min_q': 1,
+            'max_q': max_q,
+            'min_m': 5,
+            'max_m': 200,
+            'min_n': 5,
+            'max_n': 150,
+            'max_n_total': 3000,
+            'min_bg_df': 0,
+            'min_within_df': 0,
         },
-        path,
+        'model_cfg': model_cfg.to_dict(),
+        'model_state': model.state_dict(),
+    }
+
+
+def _write_tiny_approximator_checkpoint(
+    path: Path,
+    *,
+    max_d: int,
+    max_q: int,
+    likelihood_family: int = 1,
+    analytical_refinement: str = 'none',
+) -> None:
+    tiny = _tiny_submodel(
+        'tiny',
+        min_d=1,
+        max_d=max_d,
+        max_q=max_q,
+        likelihood_family=likelihood_family,
+        analytical_refinement=analytical_refinement,
     )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({'_version': 1, 'submodels': [tiny]}, path)
+
+
+def _write_two_submodel_checkpoint(
+    path: Path,
+    *,
+    likelihood_family: int = 0,
+    analytical_refinement: str = 'light',
+    wide_refinement: str | None = None,
+) -> None:
+    """Two tiny submodels with weights, 'tiny' for 1 to 4 fixed effects and 'tiny-8' for 5 to
+    8, so datasets of one formula can route to different submodels (unlike
+    ``_write_joint_checkpoint``, whose weights are empty).  'tiny-8' takes
+    ``wide_refinement`` if given, else ``analytical_refinement``."""
+    kwargs = dict(max_q=2, likelihood_family=likelihood_family)
+    submodels = [
+        _tiny_submodel(
+            'tiny', min_d=1, max_d=4, analytical_refinement=analytical_refinement, **kwargs
+        ),
+        _tiny_submodel(
+            'tiny-8',
+            min_d=5,
+            max_d=8,
+            analytical_refinement=wide_refinement or analytical_refinement,
+            **kwargs,
+        ),
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({'_version': 1, 'submodels': submodels}, path)
 
 
 def _exact_batch(
@@ -1115,7 +1191,8 @@ def test_router_sample_returns_valid_proposal(tmp_path: Path):
     assert len(result.validation) == 1
     assert result.proposal.samples_g.shape[0] == 1
     assert result.proposal.n_samples == 5
-    assert 'pp' in result.diagnostics
+    y, y_rep = router.posteriorPredictive(result)
+    assert y_rep.shape == (len(y), 5)
     assert 'loo_nll' not in result.diagnostics
 
 
@@ -1149,17 +1226,6 @@ def test_router_sample_adds_loo_when_requested(tmp_path: Path):
     assert 'ffx' in result.diagnostics['param_summary']
     assert 'sigma_rfx' in result.diagnostics['param_summary']
     assert result.diagnostics['ppc_nll'].shape == (1,)
-
-
-def test_router_sample_diagnostics_is_a_deprecated_alias_of_loo(tmp_path: Path):
-    joint_path = tmp_path / 'joint.pt'
-    _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
-
-    with pytest.warns(FutureWarning, match='loo=True'):
-        result = router.sample(_exact_batch(d=4, q=2), n_samples=10, diagnostics=True)
-
-    assert 'loo_nll' in result.diagnostics
 
 
 def test_router_log_prob_accepts_valid_parameters(tmp_path: Path):
@@ -1259,7 +1325,7 @@ def test_router_imh_skips_local_flow_and_raw_flow_keeps_it(tmp_path: Path, monke
     assert not calls
 
     result = router.sample(_glmm_batch(d=4, q=2), n_samples=64, refine='is')
-    assert result.safeguards['refine_method'] == 'isLaplace'
+    assert result.safeguards['refine_method'] == 'isIS2'
     assert result.proposal.n_samples == 64
     assert not calls
 
@@ -1310,6 +1376,7 @@ def test_router_evidence_is_opt_in_and_flags_k_hat(tmp_path: Path):
 
 def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
     import metabeta.models.api as api_module
+    import metabeta.posthoc.metropolis as metropolis_module
 
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
@@ -1327,12 +1394,13 @@ def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
 
     t_ok = {'log_ev': np.zeros(1), 'k': np.zeros(1), 'eff': np.ones(1)}
     with (
-        mock.patch.object(api_module, 'psislw', badPool),
+        mock.patch.object(metropolis_module, 'psislw', badPool),
         mock.patch.object(api_module, 'tEvidence', return_value=t_ok),
-        pytest.warns(UserWarning, match='Evidence reliability check failed'),
+        pytest.warns(UserWarning, match=r'Evidence reliability .* = 2\.00 > 0\.7\)'),
     ):
         ev = router.sample(batch, n_samples=64, evidence=True).evidence
     assert ev['psis_flag'].all() and ev['psis_k'][0] == 0.0 and ev['pool_psis_k'][0] == 2.0
+    assert ev['psis_k_max'][0] == 2.0
 
 
 def test_estimate_without_local_rejects_glmm_without_analytical_stats(tmp_path: Path):
