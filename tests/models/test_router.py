@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 import torch
 
-from metabeta.models.api import Api
+from metabeta.models.api import MetaBeta
 from metabeta.posthoc.metropolis import LocalMoves
 from metabeta.utils.dataloader import Dataloader
 from metabeta.utils.api import joinCheckpoints
@@ -331,7 +331,7 @@ def _batch(*, d: int, q: int, m: int = 12, n_i: int = 10, family: int = 1):
 def test_router_selects_smallest_compatible_submodel(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     routes, _ = router._routeBatch(_batch(d=4, q=2))
     assert routes == ['small']
@@ -343,7 +343,7 @@ def test_router_selects_smallest_compatible_submodel(tmp_path: Path):
 def test_router_rejects_dataset_outside_training_dimensions(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match=r'9 fixed effects \(supported: 1 to 8\)'):
         router._routeBatch(_batch(d=9, q=3))
@@ -352,7 +352,7 @@ def test_router_rejects_dataset_outside_training_dimensions(tmp_path: Path):
 def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     # 250 groups: beyond small's max_m but within medium's, so medium takes it unflagged
     routes, validation = router._routeBatch(_batch(d=5, q=3, m=250))
@@ -376,7 +376,7 @@ def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_pa
 def test_router_names_the_failing_row_of_a_batch_of_several_datasets(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     batch = {key: torch.cat([value, value]) for key, value in _batch(d=4, q=2).items()}
     batch['ns'] = torch.tensor([[10] * 12, [3] * 12])  # (2, m): dataset 1 has 3 rows per group
     batch['n'] = batch['ns'].sum(dim=1)
@@ -389,7 +389,7 @@ def test_router_names_the_failing_row_of_a_batch_of_several_datasets(tmp_path: P
 def test_router_checks_between_and_within_group_degrees_of_freedom(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='min_bg_df'):
         router._routeBatch(_batch(d=4, q=2, m=6, n_i=10))
@@ -405,9 +405,9 @@ def test_router_prepares_preprocessed_numpy_dict_with_formula_and_default_priors
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
-    batch = router.prepareData(
+    batch = router.prepare_data(
         math_preprocessed,
         formula='y ~ meanses + ses + (1 + ses | group)',
     )
@@ -439,9 +439,9 @@ def test_router_accepts_canonical_fit_style_priors(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
-    batch = router.prepareData(
+    batch = router.prepare_data(
         math_preprocessed,
         formula='y ~ meanses + ses + (1 + ses | group)',
         priors={
@@ -473,9 +473,9 @@ def test_router_expands_multiple_named_term_priors_per_dataset(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
-    batch = router.prepareData(
+    batch = router.prepare_data(
         math_preprocessed,
         formula='y ~ meanses + ses + (1 + ses | group)',
         priors={
@@ -519,10 +519,10 @@ def test_router_rejects_q_above_formula_limit(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='q must be <= 5'):
-        router.prepareData(math_preprocessed, formula='y ~ meanses + ses', q=6)
+        router.prepare_data(math_preprocessed, formula='y ~ meanses + ses', q=6)
 
 
 def test_router_rejects_multiple_random_effect_blocks(
@@ -531,10 +531,10 @@ def test_router_rejects_multiple_random_effect_blocks(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(NotImplementedError, match='one random term'):
-        router.prepareData(
+        router.prepare_data(
             math_preprocessed,
             formula='y ~ meanses + ses + (1 | group) + (1 | school)',
         )
@@ -546,10 +546,10 @@ def test_router_rejects_missing_formula_term(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(KeyError, match='formula term not found'):
-        router.prepareData(math_preprocessed, formula='y ~ definitely_missing + (1 | group)')
+        router.prepare_data(math_preprocessed, formula='y ~ definitely_missing + (1 | group)')
 
 
 def test_router_rejects_missing_prior_term(
@@ -558,10 +558,10 @@ def test_router_rejects_missing_prior_term(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(KeyError, match='prior term not found'):
-        router.prepareData(
+        router.prepare_data(
             math_preprocessed,
             formula='y ~ meanses + ses + (1 + ses | group)',
             priors={'fixed': {'definitely_missing': {'sigma': 1.0}}},
@@ -574,10 +574,10 @@ def test_router_rejects_malformed_canonical_prior_shapes(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='tau_ffx must have shape'):
-        router.prepareData(
+        router.prepare_data(
             math_preprocessed,
             formula='y ~ meanses + ses + (1 + ses | group)',
             priors={'tau_ffx': np.array([1.0, 2.0])},
@@ -590,10 +590,10 @@ def test_router_rejects_per_term_family_mismatch(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='per-term fixed-effect prior families'):
-        router.prepareData(
+        router.prepare_data(
             math_preprocessed,
             formula='y ~ meanses + ses + (1 + ses | group)',
             priors={
@@ -608,7 +608,7 @@ def test_router_rejects_per_term_family_mismatch(
 def test_router_rejects_sigma_eps_prior_for_non_gaussian(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     preprocessed = {
         'X': np.zeros((120, 2), dtype=float),
@@ -623,7 +623,7 @@ def test_router_rejects_sigma_eps_prior_for_non_gaussian(tmp_path: Path):
     }
 
     with pytest.raises(ValueError, match='sigma_eps prior is only valid'):
-        router.prepareData(
+        router.prepare_data(
             preprocessed,
             formula='y ~ x1 + x2 + (1 + x1 | group)',
             priors={'sigma_eps': {'sigma': 1.0}},
@@ -636,10 +636,10 @@ def test_router_rejects_empty_prior_list(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='priors sequence cannot be empty'):
-        router.prepareData(
+        router.prepare_data(
             math_preprocessed,
             formula='y ~ meanses + ses + (1 + ses | group)',
             priors=[],
@@ -652,9 +652,9 @@ def test_router_prepares_tabular_data_through_preprocessor(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
-    batch = router.prepareData(
+    batch = router.prepare_data(
         math_dataframe,
         formula='y ~ meanses + ses + minority + sex + (1 | group)',
         fit_preprocessor=True,
@@ -674,9 +674,9 @@ def test_router_supports_formula_random_effects_up_to_q5(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
-    batch = router.prepareData(
+    batch = router.prepare_data(
         math_dataframe,
         formula='y ~ meanses + ses + minority + sex + (1 + ses + meanses + minority + sex | group)',
         fit_preprocessor=True,
@@ -693,9 +693,9 @@ def test_router_rejects_tabular_input_without_preprocessor_or_fit_flag(
 ):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     with pytest.raises(ValueError, match='requires a fitted preprocessor'):
-        router.prepareData(
+        router.prepare_data(
             math_dataframe,
             formula='y ~ ses + (1 | group)',
             fit_preprocessor=False,
@@ -734,7 +734,7 @@ def _full_batch(*, d: int, q: int, m: int = 12, n_i: int = 10, family: int = 1):
 def test_router_validates_mask_d_width(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     bad['mask_d'] = bad['mask_d'][..., :3]  # wrong width (3 instead of 8)
@@ -746,7 +746,7 @@ def test_router_validates_mask_d_width(tmp_path: Path):
 def test_router_validates_mask_q_width(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     bad['mask_q'] = bad['mask_q'][..., :2]  # wrong width (2 instead of 3)
@@ -758,7 +758,7 @@ def test_router_validates_mask_q_width(tmp_path: Path):
 def test_router_validates_mask_m_active_count(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2, m=12)
     # Report m=12 but mask_m has only 10 active groups
@@ -774,7 +774,7 @@ def test_router_validates_mask_m_active_count(tmp_path: Path):
 def test_router_validates_stats_beta_est_dim(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     bad['stats'] = {'beta_est': torch.zeros(1, 6)}  # wrong d (6 instead of 8)
@@ -786,7 +786,7 @@ def test_router_validates_stats_beta_est_dim(tmp_path: Path):
 def test_router_validates_stats_sigma_rfx_est_dim(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     bad['stats'] = {'sigma_rfx_est': torch.zeros(1, 5)}  # wrong q (5 instead of 3)
@@ -813,7 +813,7 @@ _HAS_REAL_DATA = (
 def test_router_sample_small_partition_returns_valid_proposal_shapes():
     from metabeta.utils.dataloader import Dataloader
 
-    router = Api(_JOINT_CHECKPOINT, batch_size=4)
+    router = MetaBeta(_JOINT_CHECKPOINT, batch_size=4)
     result = router.sample(_SMALL_B_SAMPLED, n_samples=10)
 
     assert result.proposal is not None
@@ -827,7 +827,7 @@ def test_router_sample_small_partition_returns_valid_proposal_shapes():
 @pytest.mark.slow
 @pytest.mark.skipif(not _HAS_REAL_DATA, reason='local checkpoint + data not present')
 def test_router_sample_medium_partition_routes_correctly():
-    router = Api(_JOINT_CHECKPOINT, batch_size=4)
+    router = MetaBeta(_JOINT_CHECKPOINT, batch_size=4)
     result = router.sample(_MEDIUM_B_SAMPLED, n_samples=10)
 
     assert result.proposal is not None
@@ -842,8 +842,8 @@ def test_router_sample_medium_partition_routes_correctly():
 @pytest.mark.slow
 @pytest.mark.skipif(not _HAS_REAL_DATA, reason='local checkpoint + data not present')
 def test_router_npz_path_wraps_in_dataloader():
-    router = Api(_JOINT_CHECKPOINT, batch_size=4)
-    batch = router.prepareData(_SMALL_B_SAMPLED)
+    router = MetaBeta(_JOINT_CHECKPOINT, batch_size=4)
+    batch = router.prepare_data(_SMALL_B_SAMPLED)
     assert isinstance(batch, dict)
     assert batch['X'].dim() == 4
 
@@ -852,8 +852,8 @@ def test_router_npz_path_wraps_in_dataloader():
 @pytest.mark.skipif(not _HAS_REAL_DATA, reason='local checkpoint + data not present')
 def test_router_existing_dataloader_is_consumed_directly():
     loader = Dataloader(_SMALL_B_SAMPLED, batch_size=4)
-    router = Api(_JOINT_CHECKPOINT, batch_size=4)
-    batch = router.prepareData(loader)
+    router = MetaBeta(_JOINT_CHECKPOINT, batch_size=4)
+    batch = router.prepare_data(loader)
     assert isinstance(batch, dict)
     assert batch['X'].dim() == 4
 
@@ -866,7 +866,7 @@ def test_router_existing_dataloader_is_consumed_directly():
 def test_router_validates_active_group_ns_positive(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2, m=12)
     # Active group with ns=0 (mask_m says active but ns is zero)
@@ -882,7 +882,7 @@ def test_router_validates_active_group_ns_positive(tmp_path: Path):
 def test_router_validates_inactive_group_ns_zero(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     # Build from scratch: 10 active groups + 2 padding slots
     m_active = 10
@@ -925,7 +925,7 @@ def test_router_validates_inactive_group_ns_zero(tmp_path: Path):
 def test_router_validates_mask_mq_agreement(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     # Corrupt mask_mq so it disagrees with mask_m & mask_q
@@ -939,7 +939,7 @@ def test_router_validates_mask_mq_agreement(tmp_path: Path):
 def test_router_validates_stats_non_finite(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=4, q=2)
     bad['stats'] = {'beta_est': torch.full((1, 8), float('nan'))}
@@ -951,7 +951,7 @@ def test_router_validates_stats_non_finite(tmp_path: Path):
 def test_router_warns_unstandardized_continuous_y(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     bad = _full_batch(d=3, q=2, m=12, family=0)
     bad['likelihood_family'] = torch.tensor([0])
@@ -966,7 +966,7 @@ def test_router_warns_unstandardized_continuous_y(tmp_path: Path):
 def test_router_warns_near_constant_columns(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     n = 120
     near_const = np.full(n, 5.0)
@@ -984,13 +984,13 @@ def test_router_warns_near_constant_columns(tmp_path: Path):
     }
 
     with pytest.warns(RuntimeWarning, match='near-constant'):
-        router.prepareData(preprocessed, formula='y ~ x1 + x_const + (1 | group)')
+        router.prepare_data(preprocessed, formula='y ~ x1 + x_const + (1 | group)')
 
 
 def test_router_warns_high_correlation_columns(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_math_joint_checkpoint(joint_path)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     n = 120
     x1 = np.random.randn(n)
@@ -1008,7 +1008,7 @@ def test_router_warns_high_correlation_columns(tmp_path: Path):
     }
 
     with pytest.warns(RuntimeWarning, match='highly correlated'):
-        router.prepareData(preprocessed, formula='y ~ x1 + x2 + (1 | group)')
+        router.prepare_data(preprocessed, formula='y ~ x1 + x2 + (1 | group)')
 
 
 # ---------------------------------------------------------------------------
@@ -1181,7 +1181,7 @@ def _full_batch_with_params(*, d: int, q: int, m: int = 12, n_i: int = 10, famil
 def test_router_sample_returns_valid_proposal(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2)
     result = router.sample(batch, n_samples=5)
@@ -1191,7 +1191,7 @@ def test_router_sample_returns_valid_proposal(tmp_path: Path):
     assert len(result.validation) == 1
     assert result.proposal.samples_g.shape[0] == 1
     assert result.proposal.n_samples == 5
-    y, y_rep = router.posteriorPredictive(result)
+    y, y_rep = router.posterior_predictive(result)
     assert y_rep.shape == (len(y), 5)
     assert 'loo_nll' not in result.diagnostics
 
@@ -1199,7 +1199,7 @@ def test_router_sample_returns_valid_proposal(tmp_path: Path):
 def test_router_sample_with_precomputed_stats_runs(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2)
     batch['stats'] = {
@@ -1215,7 +1215,7 @@ def test_router_sample_with_precomputed_stats_runs(tmp_path: Path):
 def test_router_sample_adds_loo_when_requested(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2)
     result = router.sample(batch, n_samples=10, loo=True)
@@ -1231,7 +1231,7 @@ def test_router_sample_adds_loo_when_requested(tmp_path: Path):
 def test_router_log_prob_accepts_valid_parameters(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2, with_params=True)
     result = router.log_prob(batch)
@@ -1247,7 +1247,7 @@ def test_router_log_prob_accepts_valid_parameters(tmp_path: Path):
 def test_router_log_prob_rejects_missing_parameter_keys(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2)  # no ffx/sigma_rfx/rfx keys
 
@@ -1258,7 +1258,7 @@ def test_router_log_prob_rejects_missing_parameter_keys(tmp_path: Path):
 def test_router_log_prob_rejects_malformed_ffx_shape(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2, with_params=True)
     batch['ffx'] = torch.zeros(1, 3)  # wrong d (3 instead of 4)
@@ -1288,7 +1288,7 @@ def _glmm_batch(*, d: int, q: int, m: int = 12, n_i: int = 10, seed: int = 0):
 def test_estimate_without_local_seeds_rfx_from_analytical_estimate(tmp_path: Path, monkeypatch):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
-    model = Api(joint_path, warmup=False).model('tiny')
+    model = MetaBeta(joint_path, warmup=False).model('tiny')
     batch = _glmm_batch(d=4, q=2)
     stats = model._dataStatistics(batch)
 
@@ -1308,7 +1308,7 @@ def test_estimate_without_local_seeds_rfx_from_analytical_estimate(tmp_path: Pat
 def test_router_imh_skips_local_flow_and_raw_flow_keeps_it(tmp_path: Path, monkeypatch):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     model = router.model('tiny')
     calls: list[int] = []
     sample_l = model.posterior_l.sample
@@ -1336,7 +1336,7 @@ def test_router_imh_skips_local_flow_and_raw_flow_keeps_it(tmp_path: Path, monke
 def test_router_random_walk_is_opt_in(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     batch = _glmm_batch(d=4, q=2)
 
     sg = router.sample(batch, n_samples=64).safeguards  # plain IMH
@@ -1356,7 +1356,7 @@ def test_router_evidence_is_opt_in_and_flags_k_hat(tmp_path: Path):
 
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     batch = _glmm_batch(d=4, q=2)
     with mock.patch.object(api_module, 'tEvidence', wraps=api_module.tEvidence) as t_evidence:
         assert router.sample(batch, n_samples=64).evidence is None
@@ -1380,7 +1380,7 @@ def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
 
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
-    router = Api(joint_path, warmup=False)
+    router = MetaBeta(joint_path, warmup=False)
     batch = _glmm_batch(d=4, q=2)
     for refine in ('imh', 'is'):
         ev = router.sample(batch, n_samples=64, refine=refine, evidence=True).evidence
@@ -1406,7 +1406,7 @@ def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
 def test_estimate_without_local_rejects_glmm_without_analytical_stats(tmp_path: Path):
     joint_path = tmp_path / 'joint.pt'
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2)  # no analytical context
-    model = Api(joint_path, warmup=False).model('tiny')
+    model = MetaBeta(joint_path, warmup=False).model('tiny')
 
     with pytest.raises(ValueError, match='analytical rfx estimate'):
         model.estimate(_glmm_batch(d=4, q=2), n_samples=4, local=False)

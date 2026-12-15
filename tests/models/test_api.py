@@ -1,6 +1,8 @@
-"""Public-`Api` tests on DataFrames: sample -> posteriorSummary / rfxSummary / plotParameters.
+"""Public-`MetaBeta` tests on DataFrames: sample -> posterior_summary / rfx_summary /
+plot_parameters.
 
-Every test goes through `Api` on the tiny-Approximator joint checkpoint, never a private helper.
+Every test goes through `MetaBeta` on the tiny-Approximator joint checkpoint, never a private
+helper.
 """
 
 import copy
@@ -25,24 +27,24 @@ from scipy import special, stats
 import torch
 
 from metabeta.datasets.preprocessor import DataPreprocessor
-from metabeta.models.api import Api
+from metabeta.models.api import MetaBeta
 from metabeta.posthoc.metropolis import LocalMoves
 from metabeta.utils.dataloader import chunkRows
 from test_router import _write_tiny_approximator_checkpoint, _write_two_submodel_checkpoint
 
 
 @pytest.fixture(scope='module')
-def api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+def api(tmp_path_factory: pytest.TempPathFactory) -> MetaBeta:
     path: Path = tmp_path_factory.mktemp('api') / 'joint.pt'
     torch.manual_seed(0)
     _write_tiny_approximator_checkpoint(
         path, max_d=4, max_q=2, likelihood_family=0, analytical_refinement='light'
     )
-    return Api(path, warmup=False)
+    return MetaBeta(path, warmup=False)
 
 
 @pytest.fixture(scope='module')
-def wide_api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+def wide_api(tmp_path_factory: pytest.TempPathFactory) -> MetaBeta:
     """The tiny checkpoint with room for products beside three main effects and for random
     interaction slopes, (a*b | g)."""
     path: Path = tmp_path_factory.mktemp('wide') / 'joint.pt'
@@ -50,7 +52,7 @@ def wide_api(tmp_path_factory: pytest.TempPathFactory) -> Api:
     _write_tiny_approximator_checkpoint(
         path, max_d=8, max_q=4, likelihood_family=0, analytical_refinement='light'
     )
-    return Api(path, warmup=False)
+    return MetaBeta(path, warmup=False)
 
 
 def _sleepstudy(m: int = 12, n_i: int = 10, seed: int = 0, **extra: np.ndarray) -> pd.DataFrame:
@@ -64,7 +66,7 @@ def _sleepstudy(m: int = 12, n_i: int = 10, seed: int = 0, **extra: np.ndarray) 
     return pd.DataFrame({'Reaction': reaction, 'Days': days, 'Subject': subject, **extra})
 
 
-def test_column_names_keep_the_dataframe_spelling(api: Api):
+def test_column_names_keep_the_dataframe_spelling(api: MetaBeta):
     rng = np.random.default_rng(1)
     treatment = np.where(rng.random(120) < 0.3, 'drug', 'ctrl')
     df = _sleepstudy(Treatment=treatment)
@@ -80,19 +82,19 @@ def test_column_names_keep_the_dataframe_spelling(api: Api):
         'ffx': ['Intercept', 'Days', 'Treatment_drug'],
         'sigma_rfx': ['Intercept', 'Days'],
     }
-    summary = api.posteriorSummary(result)
+    summary = api.posterior_summary(result)
     assert '| Days ' in summary and '| Treatment_drug ' in summary
     assert 'days' not in summary and 'treatment' not in summary
-    rfx = api.rfxSummary(result)
+    rfx = api.rfx_summary(result)
     assert '\nDays:\n' in rfx and 'days' not in rfx
-    grid = api.plotParameters(result)
+    grid = api.plot_parameters(result)
     labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
     plt.close(grid.figure)
     assert 'Days' in labels and any('Treatment' in label for label in labels)
     assert not any('days' in label or 'treatment' in label for label in labels)
 
 
-def test_formula_without_fixed_terms_fits_the_intercept_only(api: Api):
+def test_formula_without_fixed_terms_fits_the_intercept_only(api: MetaBeta):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
 
     result = api.sample(
@@ -102,7 +104,7 @@ def test_formula_without_fixed_terms_fits_the_intercept_only(api: Api):
     assert result.param_names == {'ffx': ['Intercept'], 'sigma_rfx': ['Intercept']}
 
 
-def test_no_formula_uses_every_other_column_as_a_fixed_effect(api: Api):
+def test_no_formula_uses_every_other_column_as_a_fixed_effect(api: MetaBeta):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
 
     result = api.sample(
@@ -115,7 +117,7 @@ def test_no_formula_uses_every_other_column_as_a_fixed_effect(api: Api):
     assert result.param_names == {'ffx': ['Intercept', 'Days', 'Noise'], 'sigma_rfx': ['Intercept']}
 
 
-def test_formula_without_a_group_lets_the_preprocessor_detect_it(api: Api):
+def test_formula_without_a_group_lets_the_preprocessor_detect_it(api: MetaBeta):
     df = _sleepstudy(m=18)  # more subjects than DataPreprocessor's max_categories
 
     result = api.sample(df, formula='Reaction ~ Days', n_samples=8, fit_preprocessor=True)
@@ -125,7 +127,7 @@ def test_formula_without_a_group_lets_the_preprocessor_detect_it(api: Api):
 
 
 def test_preprocessing_ignores_a_collinear_column_the_formula_does_not_name(
-    api: Api, caplog: pytest.LogCaptureFixture
+    api: MetaBeta, caplog: pytest.LogCaptureFixture
 ):
     df = _sleepstudy()
     days2 = 2 * df['Days'] + np.random.default_rng(1).normal(0, 0.01, len(df))
@@ -156,14 +158,16 @@ def test_preprocessing_ignores_a_collinear_column_the_formula_does_not_name(
         ('Reaction ~ 0 + Days', 'added because the formula has no random term'),
     ],
 )
-def test_random_terms_the_fixed_terms_cannot_lead_with_raise(api: Api, formula: str, term: str):
+def test_random_terms_the_fixed_terms_cannot_lead_with_raise(
+    api: MetaBeta, formula: str, term: str
+):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
 
     with pytest.raises(ValueError, match=term):
         api.sample(df, formula=formula, n_samples=8, fit_preprocessor=True)
 
 
-def test_fixed_term_order_does_not_change_the_fit(api: Api):
+def test_fixed_term_order_does_not_change_the_fit(api: MetaBeta):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
     kwargs = dict(n_samples=64, fit_preprocessor=True)
 
@@ -181,17 +185,17 @@ def test_fixed_term_order_does_not_change_the_fit(api: Api):
     for key in ('sigma_rfx', 'rfx'):
         assert torch.equal(getattr(later.proposal, key), getattr(first.proposal, key))
 
-    first_rows = _tableRows(api.posteriorSummary(first), 'Fixed Effects:')
-    later_rows = _tableRows(api.posteriorSummary(later), 'Fixed Effects:')
+    first_rows = _tableRows(api.posterior_summary(first), 'Fixed Effects:')
+    later_rows = _tableRows(api.posterior_summary(later), 'Fixed Effects:')
     assert list(later_rows) == ['Intercept', 'Noise', 'Days']
     assert later_rows == first_rows
-    grid = api.plotParameters(later)
+    grid = api.plot_parameters(later)
     labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
     plt.close(grid.figure)
     assert labels.index('Noise') < labels.index('Days')
 
 
-def test_prior_assigned_by_name_follows_the_term_in_both_orderings(api: Api):
+def test_prior_assigned_by_name_follows_the_term_in_both_orderings(api: MetaBeta):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
     kwargs = dict(n_samples=64, fit_preprocessor=True, priors={'fixed': {'Days': {'tau': 0.123}}})
 
@@ -205,13 +209,13 @@ def test_prior_assigned_by_name_follows_the_term_in_both_orderings(api: Api):
         tau = dict(zip(result.param_names['ffx'], result.prior_params['tau_ffx'][0]))
         assert tau['Days'] == pytest.approx(0.123)
         assert tau['Noise'] == tau['Intercept'] != pytest.approx(0.123)
-        summary = api.posteriorSummary(result, x_scale='standardized')
+        summary = api.posterior_summary(result, x_scale='standardized')
         assert f'  Days ~ N(0, {0.123 * sd_y:.4g})' in summary
     perm = [later.param_names['ffx'].index(name) for name in first.param_names['ffx']]
     assert torch.equal(later.proposal.ffx[..., perm], first.proposal.ffx[..., :3])
 
 
-def test_prior_array_follows_the_formula_order(api: Api):
+def test_prior_array_follows_the_formula_order(api: MetaBeta):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
     result = api.sample(
         df,
@@ -228,7 +232,7 @@ def test_prior_array_follows_the_formula_order(api: Api):
 
 
 def _tableRows(summary: str, title: str) -> dict[str, list[float]]:
-    """The numbers of one posteriorSummary table, one row per parameter name."""
+    """The numbers of one posterior_summary table, one row per parameter name."""
     lines = summary.splitlines()
     start = lines.index(title) + 3  # header and separator
     rows = [row.split('|')[1:-1] for row in lines[start : lines.index('', start)]]
@@ -255,7 +259,7 @@ def _interceptAtDaysZero(sd0, sd1, rho, df: pd.DataFrame) -> tuple[np.ndarray, n
     return sd0_orig, rho_orig
 
 
-def test_default_summary_reports_random_effects_at_days_zero(api: Api):
+def test_default_summary_reports_random_effects_at_days_zero(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
@@ -265,7 +269,7 @@ def test_default_summary_reports_random_effects_at_days_zero(api: Api):
     sd0, sd1, rho = _randomSlopeDraws(result)
     sd0_orig, rho_orig = _interceptAtDaysZero(sd0, sd1, rho, df)
 
-    summary = api.posteriorSummary(result)
+    summary = api.posterior_summary(result)
     sds = _tableRows(summary, 'Standard Deviations:')
     corr = _tableRows(summary, 'Correlations:')
     assert sds['Intercept'][0] == pytest.approx(sd0_orig.mean(), abs=1e-3)
@@ -276,7 +280,7 @@ def test_default_summary_reports_random_effects_at_days_zero(api: Api):
     assert f'  σ_Days ~ HN({tau:.4g})' in summary
 
 
-def test_default_summary_states_the_intercept_prior_at_days_zero(api: Api):
+def test_default_summary_states_the_intercept_prior_at_days_zero(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df,
@@ -294,7 +298,7 @@ def test_default_summary_states_the_intercept_prior_at_days_zero(api: Api):
     scale = sd_y * np.hypot(tau[0], tau[1] * mu / s)
     tau_sd0 = result.prior_params['tau_rfx'][0, 0] * sd_y
 
-    summary = api.posteriorSummary(result)
+    summary = api.posterior_summary(result)
     lines = summary.splitlines()
     sd, contraction = (_tableRows(summary, 'Fixed Effects:')['Intercept'][i] for i in (1, -1))
     assert f'  Intercept ~ N({loc:.4g}, {scale:.4g})' in lines
@@ -307,7 +311,7 @@ def test_default_summary_states_the_intercept_prior_at_days_zero(api: Api):
     )
 
 
-def test_summary_states_where_a_prior_without_closed_form_applies(api: Api):
+def test_summary_states_where_a_prior_without_closed_form_applies(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df,
@@ -324,12 +328,12 @@ def test_summary_states_where_a_prior_without_closed_form_applies(api: Api):
     loc = df['Reaction'].mean() + sd_y * nu
     tau_sd0 = result.prior_params['tau_rfx'][0, 0] * sd_y
 
-    lines = api.posteriorSummary(result).splitlines()
+    lines = api.posterior_summary(result).splitlines()
     assert f'  Intercept ~ t₅({loc:.4g}, {sd_y * tau:.4g}) at mean Days' in lines
     assert f'  σ_Intercept ~ HN({tau_sd0:.4g})' in lines
 
 
-def test_standardized_summary_states_the_priors_in_reaction_units(api: Api):
+def test_standardized_summary_states_the_priors_in_reaction_units(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
@@ -338,7 +342,7 @@ def test_standardized_summary_states_the_priors_in_reaction_units(api: Api):
     # the standardized summary prints the draws in Reaction units, per SD of Days for a slope,
     # and the intercept as the deviation from mean Reaction at mean Days
     sd_y, pp = df['Reaction'].std(ddof=0), result.prior_params
-    lines = api.posteriorSummary(result, x_scale='standardized').splitlines()
+    lines = api.posterior_summary(result, x_scale='standardized').splitlines()
     assert f'  Intercept ~ N(0, {sd_y * pp["tau_ffx"][0, 0]:.4g})' in lines
     assert f'  Days ~ N(0, {sd_y * pp["tau_ffx"][0, 1]:.4g})' in lines
     assert f'  σ_Intercept ~ HN({sd_y * pp["tau_rfx"][0, 0]:.4g})' in lines
@@ -346,7 +350,7 @@ def test_standardized_summary_states_the_priors_in_reaction_units(api: Api):
     assert any(l.startswith('  σ_Residual ~ ') and l.endswith(f'({tau_eps:.4g})') for l in lines)
 
 
-def test_random_intercept_sd_does_not_depend_on_the_predictor_scale(api: Api):
+def test_random_intercept_sd_does_not_depend_on_the_predictor_scale(api: MetaBeta):
     result = api.sample(
         _sleepstudy(),
         formula='Reaction ~ Days + (1 | Subject)',
@@ -354,16 +358,16 @@ def test_random_intercept_sd_does_not_depend_on_the_predictor_scale(api: Api):
         fit_preprocessor=True,
     )
 
-    original = _tableRows(api.posteriorSummary(result), 'Standard Deviations:')
+    original = _tableRows(api.posterior_summary(result), 'Standard Deviations:')
     standardized = _tableRows(
-        api.posteriorSummary(result, x_scale='standardized'), 'Standard Deviations:'
+        api.posterior_summary(result, x_scale='standardized'), 'Standard Deviations:'
     )
     assert list(original) == ['Intercept', 'Residual']
     assert original == standardized
 
 
 def _rfxRows(rfx_summary: str, name: str) -> tuple[dict[str, list[float]], float]:
-    """One component's table of an rfxSummary, one row per group, and its SD ratio."""
+    """One component's table of an rfx_summary, one row per group, and its SD ratio."""
     lines = rfx_summary.splitlines()
     start = lines.index(f'{name}:') + 3  # header and separator
     end = next(i for i in range(start, len(lines)) if lines[i].startswith('SD ratio = '))
@@ -372,7 +376,7 @@ def _rfxRows(rfx_summary: str, name: str) -> tuple[dict[str, list[float]], float
     return {row[0].strip(): [float(cell) for cell in row[1:]] for row in rows}, ratio
 
 
-def test_standardized_summaries_print_the_standardized_draws(api: Api):
+def test_standardized_summaries_print_the_standardized_draws(api: MetaBeta):
     result = api.sample(
         _sleepstudy(),
         formula='Reaction ~ Days + (1 + Days | Subject)',
@@ -382,13 +386,13 @@ def test_standardized_summaries_print_the_standardized_draws(api: Api):
     sd0, sd1, rho = _randomSlopeDraws(result)
     rfx = result.proposal.rfx[0].double().numpy()  # (m, S, q)
 
-    summary = api.posteriorSummary(result, x_scale='standardized')
+    summary = api.posterior_summary(result, x_scale='standardized')
     sds = _tableRows(summary, 'Standard Deviations:')
     assert sds['Intercept'][0] == pytest.approx(sd0.mean(), abs=1e-3)
     assert sds['Days'][0] == pytest.approx(sd1.mean(), abs=1e-3)
     assert _tableRows(summary, 'Correlations:')['Days'][0] == pytest.approx(rho.mean(), abs=1e-3)
 
-    rfx_summary = api.rfxSummary(result, x_scale='standardized')
+    rfx_summary = api.rfx_summary(result, x_scale='standardized')
     for k, (name, sd) in enumerate([('Intercept', sd0), ('Days', sd1)]):
         rows, ratio = _rfxRows(rfx_summary, name)
         means = rfx[:, :, k].mean(axis=1)  # (m,)
@@ -396,7 +400,7 @@ def test_standardized_summaries_print_the_standardized_draws(api: Api):
         assert ratio == pytest.approx(means.std(ddof=1) / sd.mean(), abs=0.01)
 
 
-def test_default_rfx_summary_reports_group_effects_at_days_zero(api: Api):
+def test_default_rfx_summary_reports_group_effects_at_days_zero(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
@@ -405,9 +409,9 @@ def test_default_rfx_summary_reports_group_effects_at_days_zero(api: Api):
     rfx = result.proposal.rfx[0].double().numpy()  # (m, S, q)
     b0 = rfx[..., 0] - mu / s * rfx[..., 1]  # (m, S), the group's deviation at Days = 0
     b1 = rfx[..., 1] / s  # (m, S), per day
-    sd_rows = _tableRows(api.posteriorSummary(result), 'Standard Deviations:')
+    sd_rows = _tableRows(api.posterior_summary(result), 'Standard Deviations:')
 
-    rfx_summary = api.rfxSummary(result)
+    rfx_summary = api.rfx_summary(result)
     for name, b in [('Intercept', b0), ('Days', b1)]:
         rows, ratio = _rfxRows(rfx_summary, name)
         means = b.mean(axis=1)  # (m,)
@@ -416,7 +420,7 @@ def test_default_rfx_summary_reports_group_effects_at_days_zero(api: Api):
         assert ratio == pytest.approx(means.std(ddof=1) / sd_rows[name][0], abs=0.01)
 
 
-def test_integer_group_ids_label_their_own_rows(api: Api):
+def test_integer_group_ids_label_their_own_rows(api: MetaBeta):
     df = _sleepstudy()
     df['Subject'] = np.repeat(np.arange(12), 10)  # ids 0-11; as strings '10' sorts before '2'
     df.loc[df['Subject'] == 10, 'Reaction'] += 300
@@ -425,12 +429,12 @@ def test_integer_group_ids_label_their_own_rows(api: Api):
         df, formula='Reaction ~ Days + (1 | Subject)', n_samples=64, fit_preprocessor=True
     )
 
-    rows, _ = _rfxRows(api.rfxSummary(result), 'Intercept')
+    rows, _ = _rfxRows(api.rfx_summary(result), 'Intercept')
     assert list(rows) == [str(i) for i in range(12)]
     assert max(rows, key=lambda group: rows[group][1]) == '10'
 
 
-def test_a_group_without_responses_takes_no_label(api: Api):
+def test_a_group_without_responses_takes_no_label(api: MetaBeta):
     df = _sleepstudy()
     df['Subject'] = np.repeat(np.arange(12), 10)
     df.loc[df['Subject'] == 3, 'Reaction'] = np.nan  # the preprocessor drops these rows
@@ -441,14 +445,14 @@ def test_a_group_without_responses_takes_no_label(api: Api):
     )
 
     labels = [str(i) for i in range(12) if i != 3]
-    rows, _ = _rfxRows(api.rfxSummary(result), 'Intercept')
+    rows, _ = _rfxRows(api.rfx_summary(result), 'Intercept')
     assert list(rows) == labels
     assert max(rows, key=lambda group: rows[group][1]) == '10'
-    assert api.groupDraws(result).columns.get_level_values('group').unique().tolist() == labels
+    assert api.group_draws(result).columns.get_level_values('group').unique().tolist() == labels
 
 
 def _gridDraws(grid) -> np.ndarray:
-    """The draws a plotParameters grid shows, (S, D), read from its upper scatter cells."""
+    """The draws a plot_parameters grid shows, (S, D), read from its upper scatter cells."""
     n = grid.axes.shape[0]
     first = grid.axes[0, 1].collections[0].get_offsets()[:, 1]
     rest = [grid.axes[0, j].collections[0].get_offsets()[:, 0] for j in range(1, n)]
@@ -463,7 +467,7 @@ def _priorCurve(grid, i: int) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(line.get_xdata(), float), np.asarray(line.get_ydata(), float)
 
 
-def test_parameter_plot_draws_random_effects_and_slope_prior_at_days_zero(api: Api):
+def test_parameter_plot_draws_random_effects_and_slope_prior_at_days_zero(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
@@ -472,7 +476,7 @@ def test_parameter_plot_draws_random_effects_and_slope_prior_at_days_zero(api: A
     sd0, sd1, rho = _randomSlopeDraws(result)
     sd0_orig, rho_orig = _interceptAtDaysZero(sd0, sd1, rho, df)
 
-    grid = api.plotParameters(result)
+    grid = api.plot_parameters(result)
     draws = _gridDraws(grid)  # Intercept, Days, σ_Intercept, σ_Days, σ_ε, ρ
     x, density = _priorCurve(grid, 3)
     plt.close(grid.figure)
@@ -485,7 +489,7 @@ def test_parameter_plot_draws_random_effects_and_slope_prior_at_days_zero(api: A
     np.testing.assert_allclose(density, stats.halfnorm.pdf(x, scale=tau), rtol=1e-5)
 
 
-def test_exponential_sd_prior_is_drawn_as_an_exponential(api: Api):
+def test_exponential_sd_prior_is_drawn_as_an_exponential(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df,
@@ -495,7 +499,7 @@ def test_exponential_sd_prior_is_drawn_as_an_exponential(api: Api):
         priors={'random_sd': {'family': 'exponential', 'Days': {'tau': 0.7}}},
     )
 
-    grid = api.plotParameters(result)
+    grid = api.plot_parameters(result)
     x, density = _priorCurve(grid, 3)  # σ_Days
     plt.close(grid.figure)
 
@@ -510,13 +514,13 @@ def _cdfAt(curve: tuple[np.ndarray, np.ndarray], points: np.ndarray) -> np.ndarr
     return np.interp(points, x, cdf / cdf[-1])
 
 
-def test_prior_overlays_without_closed_form_match_the_pushforward(api: Api):
+def test_prior_overlays_without_closed_form_match_the_pushforward(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
     )
 
-    grid = api.plotParameters(result)
+    grid = api.plot_parameters(result)
     curves = {'sd0': _priorCurve(grid, 2), 'rho': _priorCurve(grid, 5)}
     plt.close(grid.figure)
 
@@ -544,14 +548,14 @@ def _warningsOf(call) -> tuple[object, list[warnings.WarningMessage]]:
     return result, caught
 
 
-_NUTS_REMEDY = 'Remedy: check against NUTS, Api.nuts(result).'
+_NUTS_REMEDY = 'Remedy: check against NUTS, MetaBeta.nuts(result).'
 
 
 @pytest.mark.parametrize(
     ('kwargs', 'lead', 'remedy'),
     [
-        ({}, 'Low IMH acceptance', '\n  2. NUTS: Api.nuts(result)'),
-        ({}, 'Low effective sample size', '\n  3. NUTS: Api.nuts(result)'),
+        ({}, 'Low IMH acceptance', '\n  2. NUTS: MetaBeta.nuts(result)'),
+        ({}, 'Low effective sample size', '\n  3. NUTS: MetaBeta.nuts(result)'),
         (dict(refine='is'), 'PSIS reliability', _NUTS_REMEDY),
         (dict(map_z_threshold=0.0), 'MAP check failed', _NUTS_REMEDY),
         (
@@ -563,7 +567,7 @@ _NUTS_REMEDY = 'Remedy: check against NUTS, Api.nuts(result).'
     ],
     ids=['acceptance', 'ess', 'psis', 'map', 'evidence'],
 )
-def test_safeguard_warnings_end_with_the_nuts_call(api: Api, kwargs, lead: str, remedy: str):
+def test_safeguard_warnings_end_with_the_nuts_call(api: MetaBeta, kwargs, lead: str, remedy: str):
     _, caught = _warningsOf(
         lambda: api.sample(_sleepstudy(), formula=_FORMULA, n_samples=64, seed=0, **kwargs)
     )
@@ -572,7 +576,7 @@ def test_safeguard_warnings_end_with_the_nuts_call(api: Api, kwargs, lead: str, 
     assert str(warning.message).endswith(remedy)
 
 
-def test_low_ess_warning_suggests_more_draws_and_points_at_the_call(api: Api):
+def test_low_ess_warning_suggests_more_draws_and_points_at_the_call(api: MetaBeta):
     _, caught = _warningsOf(
         lambda: api.sample(
             _sleepstudy(),
@@ -590,7 +594,7 @@ def test_low_ess_warning_suggests_more_draws_and_points_at_the_call(api: Api):
     assert ess.filename == __file__
 
 
-def test_low_ess_warning_names_the_gate_that_left_a_dataset_unmoved(api: Api):
+def test_low_ess_warning_names_the_gate_that_left_a_dataset_unmoved(api: MetaBeta):
     gated = LocalMoves(gate_ess=1)  # below every min ESS, so no dataset moves
     result, caught = _warningsOf(
         lambda: api.sample(
@@ -608,7 +612,7 @@ def test_low_ess_warning_names_the_gate_that_left_a_dataset_unmoved(api: Api):
     assert 'random_walk=True' not in str(ess.message)
 
 
-def test_random_walk_rows_still_warn_with_a_nuts_check(api: Api):
+def test_random_walk_rows_still_warn_with_a_nuts_check(api: MetaBeta):
     df = _sleepstudy()
     kwargs = dict(
         formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
@@ -628,7 +632,7 @@ def test_random_walk_rows_still_warn_with_a_nuts_check(api: Api):
     assert str(line.message).endswith(_NUTS_REMEDY)
     assert 'random_walk=True' not in str(line.message)
     assert line.filename == __file__
-    assert _footer(api.posteriorSummary(result))['min ESS'].endswith('(random-walk moves ran)')
+    assert _footer(api.posterior_summary(result))['min ESS'].endswith('(random-walk moves ran)')
     for key in ('accept_rate', 'accept_flag', 'suggested_n_samples', 'ess', 'ess_min', 'ess_flag'):
         np.testing.assert_array_equal(safeguards[key], reference.safeguards[key], err_msg=key)
 
@@ -660,7 +664,7 @@ def test_random_walk_mode_flags_the_rows_the_default_mode_flags():
 
     def warned(ran: list[bool]) -> dict[str, str]:
         _, caught = _warningsOf(
-            lambda: Api._warnSafeguards(_imhSafeguards(accept, ess_min, ran), None, labels)
+            lambda: MetaBeta._warnSafeguards(_imhSafeguards(accept, ess_min, ran), None, labels)
         )
         return {str(w.message).split(' for ')[0]: str(w.message) for w in caught}
 
@@ -678,7 +682,7 @@ def test_random_walk_mode_flags_the_rows_the_default_mode_flags():
     assert "['unmoved']" in moves['Low IMH acceptance']
 
 
-def test_default_priors_stay_quiet_and_out_of_range_priors_warn(api: Api):
+def test_default_priors_stay_quiet_and_out_of_range_priors_warn(api: MetaBeta):
     df = _sleepstudy()
     kwargs = dict(
         formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=8, fit_preprocessor=True
@@ -698,13 +702,13 @@ def test_default_priors_stay_quiet_and_out_of_range_priors_warn(api: Api):
 
 
 @pytest.fixture(scope='module')
-def poisson_api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+def poisson_api(tmp_path_factory: pytest.TempPathFactory) -> MetaBeta:
     path: Path = tmp_path_factory.mktemp('api-poisson') / 'joint.pt'
     torch.manual_seed(0)
     _write_tiny_approximator_checkpoint(
         path, max_d=4, max_q=2, likelihood_family=2, analytical_refinement='light'
     )
-    return Api(path, warmup=False)
+    return MetaBeta(path, warmup=False)
 
 
 _COUNT_FORMULA = 'Count ~ Days + (1 | Subject)'
@@ -714,15 +718,15 @@ def _counts(mean: float) -> pd.DataFrame:
     return _sleepstudy().assign(Count=np.random.default_rng(0).poisson(mean, 120))
 
 
-def _poissonPrior(api: Api, df: pd.DataFrame, **kwargs) -> np.ndarray:
+def _poissonPrior(api: MetaBeta, df: pd.DataFrame, **kwargs) -> np.ndarray:
     """The prior means of the intercept and the Days slope."""
-    dataset = api.prepareData(
+    dataset = api.prepare_data(
         df, formula=_COUNT_FORMULA, likelihood_family='poisson', stage='dataset', **kwargs
     )
     return dataset['nu_ffx']
 
 
-def test_default_poisson_intercept_is_centered_at_the_log_mean_count(api: Api):
+def test_default_poisson_intercept_is_centered_at_the_log_mean_count(api: MetaBeta):
     df = _counts(20.0)
     log_mean = np.log(df['Count'].mean())
 
@@ -733,7 +737,7 @@ def test_default_poisson_intercept_is_centered_at_the_log_mean_count(api: Api):
 
 @pytest.mark.parametrize(('mean', 'bound'), [(1e5, 3.71), (0.001, -3.71)])
 def test_default_poisson_intercept_stays_in_the_trained_range(
-    poisson_api: Api, mean: float, bound: float
+    poisson_api: MetaBeta, mean: float, bound: float
 ):
     result = poisson_api.sample(
         _counts(mean), formula=_COUNT_FORMULA, likelihood_family='poisson', n_samples=8
@@ -743,7 +747,7 @@ def test_default_poisson_intercept_stays_in_the_trained_range(
     assert not result.safeguards['prior_flag'][0]
 
 
-def test_a_set_poisson_intercept_mean_is_kept(api: Api):
+def test_a_set_poisson_intercept_mean_is_kept(api: MetaBeta):
     df = _counts(20.0)
 
     intercept_set = {'fixed': {'Intercept': {'mu': 0.0}}}
@@ -751,29 +755,29 @@ def test_a_set_poisson_intercept_mean_is_kept(api: Api):
     np.testing.assert_allclose(_poissonPrior(api, df, priors={'nu_ffx': [1.0, 0.2]}), [1.0, 0.2])
 
 
-def test_poisson_counts_without_a_zero_stay_counts(api: Api):
+def test_poisson_counts_without_a_zero_stay_counts(api: MetaBeta):
     df = _sleepstudy().assign(Count=np.random.default_rng(0).poisson(20, 120))
     assert df['Count'].min() > 0
 
-    dataset = api.prepareData(
+    dataset = api.prepare_data(
         df, formula=_COUNT_FORMULA, likelihood_family='poisson', stage='dataset'
     )
 
     np.testing.assert_array_equal(np.sort(dataset['y']), np.sort(df['Count']))
 
 
-def test_a_poisson_fit_refuses_a_response_that_is_not_counts(api: Api):
+def test_a_poisson_fit_refuses_a_response_that_is_not_counts(api: MetaBeta):
     df = _sleepstudy().assign(Count=np.random.default_rng(0).poisson(20, 120) + 0.5)
     with pytest.raises(ValueError, match='count'):
-        api.prepareData(df, formula=_COUNT_FORMULA, likelihood_family='poisson')
+        api.prepare_data(df, formula=_COUNT_FORMULA, likelihood_family='poisson')
 
     rng = np.random.default_rng(0)
     preprocessed = _preprocessed(rng.normal(size=(120, 2)), rng.normal(size=120))
     with pytest.raises(ValueError, match='count'):
-        api.prepareData(preprocessed, likelihood_family='poisson')
+        api.prepare_data(preprocessed, likelihood_family='poisson')
 
 
-def test_data_larger_than_the_training_data_is_fitted_and_warns(api: Api):
+def test_data_larger_than_the_training_data_is_fitted_and_warns(api: MetaBeta):
     kwargs = dict(
         formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=8, fit_preprocessor=True
     )
@@ -791,7 +795,7 @@ def test_data_larger_than_the_training_data_is_fitted_and_warns(api: Api):
 
 
 @pytest.mark.parametrize('call', ['route', 'forward', 'log_prob'])
-def test_routed_calls_flag_data_larger_than_the_training_data(api: Api, call: str):
+def test_routed_calls_flag_data_larger_than_the_training_data(api: MetaBeta, call: str):
     large = _sleepstudy(m=210, n_i=5)
 
     result, caught = _warningsOf(lambda: getattr(api, call)(large, formula=_FORMULA))
@@ -815,14 +819,14 @@ def test_routed_calls_flag_data_larger_than_the_training_data(api: Api, call: st
         ('Reaction ~ C(Days) + (1 | Subject)', 'C(Days)'),
     ],
 )
-def test_unsupported_formula_syntax_is_named(api: Api, formula: str, syntax: str):
+def test_unsupported_formula_syntax_is_named(api: MetaBeta, formula: str, syntax: str):
     df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
 
     with pytest.raises(NotImplementedError, match=re.escape(syntax)):
         api.sample(df, formula=formula, n_samples=8, fit_preprocessor=True)
 
 
-def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api: Api):
+def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api: MetaBeta):
     df = _sleepstudy()
     kwargs = dict(n_samples=64, fit_preprocessor=True, seed=0)
 
@@ -837,7 +841,7 @@ def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api
     assert double.prior_params['eta_rfx'][0] == 0
     for key in ('ffx', 'sigma_rfx', 'rfx'):
         assert torch.equal(getattr(double.proposal, key), getattr(single.proposal, key))
-    corr = api.posteriorDraws(double, x_scale='standardized')['Corr(Intercept, Days)']
+    corr = api.posterior_draws(double, x_scale='standardized')['Corr(Intercept, Days)']
     assert (corr == 0).all()
     with pytest.raises(ValueError, match=r'\|\|'):
         api.sample(
@@ -850,7 +854,7 @@ def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api
 
 
 @pytest.mark.parametrize('partner', ['a_b', 'c'])
-def test_named_column_the_correlation_filter_drops_raises(api: Api, partner: str):
+def test_named_column_the_correlation_filter_drops_raises(api: MetaBeta, partner: str):
     df = _sleepstudy().rename(columns={'Days': 'a'})
     df[partner] = 2 * df['a'] + np.random.default_rng(1).normal(0, 0.01, len(df))
 
@@ -863,7 +867,7 @@ def test_named_column_the_correlation_filter_drops_raises(api: Api, partner: str
         )
 
 
-def test_too_few_groups_raise_one_concise_error(api: Api):
+def test_too_few_groups_raise_one_concise_error(api: MetaBeta):
     df = _sleepstudy(m=3)
 
     with warnings.catch_warnings(record=True) as caught, pytest.raises(ValueError) as error:
@@ -877,7 +881,7 @@ def test_too_few_groups_raise_one_concise_error(api: Api):
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
-def test_binary_outcome_on_the_normal_checkpoint_suggests_bernoulli(api: Api):
+def test_binary_outcome_on_the_normal_checkpoint_suggests_bernoulli(api: MetaBeta):
     df = _sleepstudy()
     df['Reaction'] = (df['Reaction'] > df['Reaction'].median()).astype(int)
     kwargs = dict(formula='Reaction ~ Days + (1 | Subject)', n_samples=8, fit_preprocessor=True)
@@ -890,31 +894,31 @@ def test_binary_outcome_on_the_normal_checkpoint_suggests_bernoulli(api: Api):
 
 
 def _footer(summary: str) -> dict[str, str]:
-    """The fields of a posteriorSummary footer, by label."""
+    """The fields of a posterior_summary footer, by label."""
     fields = summary.splitlines()[-1].split('   ')
     return dict(field.split(' = ', 1) for field in fields)
 
 
-def test_imh_footer_reports_safeguards_then_fit_metrics(api: Api):
+def test_imh_footer_reports_safeguards_then_fit_metrics(api: MetaBeta):
     df = _sleepstudy()
     kwargs = dict(formula='Reaction ~ Days + (1 | Subject)', n_samples=64, fit_preprocessor=True)
     refined = api.sample(df, **kwargs)
     with_loo = api.sample(df, loo=True, **kwargs)
     raw = api.sample(df, refine=False, **kwargs)
 
-    footer = _footer(api.posteriorSummary(refined))
+    footer = _footer(api.posterior_summary(refined))
     safeguards = refined.safeguards
     assert footer['acceptance'] == f"{safeguards['accept_rate'][0]:.2f}"
     assert footer['min ESS'] == f"{safeguards['ess_min'][0]:.0f}"
     assert footer['PSIS k̂'].startswith(f"{safeguards['psis_k'][0]:.3f}")
     safeguards_then_fit = ['draws', 'acceptance', 'min ESS', 'PSIS k̂', 'MAP z', 'R²']
     assert list(footer) == safeguards_then_fit
-    loo_footer = _footer(api.posteriorSummary(with_loo))
+    loo_footer = _footer(api.posterior_summary(with_loo))
     assert list(loo_footer) == safeguards_then_fit + ['LOO-NLL', 'LOO k̂']
-    assert list(_footer(api.posteriorSummary(raw))) == ['draws', 'MAP z', 'R²']
+    assert list(_footer(api.posterior_summary(raw))) == ['draws', 'MAP z', 'R²']
 
 
-def test_plotPPD_renders_at_notebook_size(api: Api, monkeypatch: pytest.MonkeyPatch):
+def test_plotPPD_renders_at_notebook_size(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
     shown = []
     monkeypatch.setattr(
         plt, 'show', lambda: shown.append(plt.gcf().get_size_inches() * plt.gcf().dpi)
@@ -926,14 +930,14 @@ def test_plotPPD_renders_at_notebook_size(api: Api, monkeypatch: pytest.MonkeyPa
         fit_preprocessor=True,
     )
 
-    api.plotPPD(result)
+    api.plot_ppd(result)
 
     (pixels,) = shown
     assert pixels.max() < 1000  # the default dpi; saved files keep the plotting DPI
 
 
 def test_plotPPD_seed_reproduces_the_figure_and_keeps_the_callers_stream(
-    api: Api, monkeypatch: pytest.MonkeyPatch
+    api: MetaBeta, monkeypatch: pytest.MonkeyPatch
 ):
     figures = []
 
@@ -952,14 +956,14 @@ def test_plotPPD_seed_reproduces_the_figure_and_keeps_the_callers_stream(
     expected = torch.rand(3)
 
     torch.manual_seed(1)
-    api.plotPPD(result, seed=0)
-    api.plotPPD(result, seed=0)
+    api.plot_ppd(result, seed=0)
+    api.plot_ppd(result, seed=0)
 
     assert torch.equal(torch.rand(3), expected)
     assert np.array_equal(figures[0], figures[1])
 
 
-def test_posteriorDraws_match_the_summary(api: Api):
+def test_posteriorDraws_match_the_summary(api: MetaBeta):
     result = api.sample(
         _sleepstudy(),
         formula='Reaction ~ Days + (1 + Days | Subject)',
@@ -967,7 +971,7 @@ def test_posteriorDraws_match_the_summary(api: Api):
         fit_preprocessor=True,
     )
 
-    draws = api.posteriorDraws(result)
+    draws = api.posterior_draws(result)
 
     assert list(draws.columns) == [
         'Intercept',
@@ -978,12 +982,12 @@ def test_posteriorDraws_match_the_summary(api: Api):
         'Corr(Intercept, Days)',
     ]
     assert len(draws) == 64
-    summary = api.posteriorSummary(result)
+    summary = api.posterior_summary(result)
     for name, mean in draws.mean().items():
         assert f'{mean:.3f}' in summary, name
 
 
-def test_prior_id_takes_a_prior_name(api: Api):
+def test_prior_id_takes_a_prior_name(api: MetaBeta):
     priors = {'wide': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
     result = api.sample(
         _sleepstudy(),
@@ -993,17 +997,17 @@ def test_prior_id_takes_a_prior_name(api: Api):
         fit_preprocessor=True,
     )
 
-    assert api.posteriorSummary(result, prior_id='narrow') == api.posteriorSummary(
+    assert api.posterior_summary(result, prior_id='narrow') == api.posterior_summary(
         result, prior_id=1
     )
-    assert api.rfxSummary(result, prior_id='narrow') == api.rfxSummary(result, prior_id=1)
-    by_name = api.posteriorDraws(result, prior_id='narrow')
-    assert by_name.equals(api.posteriorDraws(result, prior_id=1))
+    assert api.rfx_summary(result, prior_id='narrow') == api.rfx_summary(result, prior_id=1)
+    by_name = api.posterior_draws(result, prior_id='narrow')
+    assert by_name.equals(api.posterior_draws(result, prior_id=1))
     with pytest.raises(KeyError, match="'wide', 'narrow'"):
-        api.posteriorSummary(result, prior_id='medium')
+        api.posterior_summary(result, prior_id='medium')
 
 
-def test_sample_seed_reproduces_the_draws_and_keeps_the_callers_stream(api: Api):
+def test_sample_seed_reproduces_the_draws_and_keeps_the_callers_stream(api: MetaBeta):
     df, formula = _sleepstudy(), 'Reaction ~ Days + (1 | Subject)'
     torch.manual_seed(0)
     seeded_globally = api.sample(df, formula=formula, n_samples=64, fit_preprocessor=True)
@@ -1017,8 +1021,8 @@ def test_sample_seed_reproduces_the_draws_and_keeps_the_callers_stream(api: Api)
     assert torch.equal(seeded.proposal.samples_g, seeded_globally.proposal.samples_g)
 
 
-def test_sample_seed_reproduces_the_first_call_without_warmup(api: Api):
-    cold = Api(api.joint_checkpoint, warmup=False)
+def test_sample_seed_reproduces_the_first_call_without_warmup(api: MetaBeta):
+    cold = MetaBeta(api.joint_checkpoint, warmup=False)
     df, formula = _sleepstudy(), 'Reaction ~ Days + (1 | Subject)'
 
     first, second = (
@@ -1029,7 +1033,7 @@ def test_sample_seed_reproduces_the_first_call_without_warmup(api: Api):
     assert torch.equal(first.proposal.samples_g, second.proposal.samples_g)
 
 
-def test_groupDraws_add_each_group_deviation_to_the_fixed_effect(api: Api):
+def test_groupDraws_add_each_group_deviation_to_the_fixed_effect(api: MetaBeta):
     result = api.sample(
         _sleepstudy(),
         formula='Reaction ~ Days + (1 + Days | Subject)',
@@ -1037,7 +1041,7 @@ def test_groupDraws_add_each_group_deviation_to_the_fixed_effect(api: Api):
         fit_preprocessor=True,
     )
 
-    coef = api.groupDraws(result)
+    coef = api.group_draws(result)
 
     assert list(coef.columns.unique('group')) == result.group_names
     assert list(coef.columns.unique('term')) == ['Intercept', 'Days']
@@ -1046,27 +1050,27 @@ def test_groupDraws_add_each_group_deviation_to_the_fixed_effect(api: Api):
     np.testing.assert_allclose(coef[(result.group_names[2], 'Days')], days.numpy(), rtol=1e-6)
 
 
-def test_posteriorPredictive_returns_the_data_and_replicates_in_its_units(api: Api):
+def test_posteriorPredictive_returns_the_data_and_replicates_in_its_units(api: MetaBeta):
     df = _sleepstudy()
     result = api.sample(
         df, formula='Reaction ~ Days + (1 | Subject)', n_samples=64, fit_preprocessor=True
     )
 
-    y, y_rep = api.posteriorPredictive(result, seed=0)
+    y, y_rep = api.posterior_predictive(result, seed=0)
 
     np.testing.assert_allclose(np.sort(y), np.sort(df['Reaction']), rtol=1e-5)
     assert y_rep.shape == (len(df), 64)
     assert abs(y_rep.mean() - y.mean()) < y.std()
-    assert np.array_equal(api.posteriorPredictive(result, seed=0)[1], y_rep)
+    assert np.array_equal(api.posterior_predictive(result, seed=0)[1], y_rep)
 
 
-def test_bayesFactor_pairs_one_row_with_every_prior_and_refuses_other_data(api: Api):
+def test_bayesFactor_pairs_one_row_with_every_prior_and_refuses_other_data(api: MetaBeta):
     df, kwargs = _sleepstudy(), dict(n_samples=64, fit_preprocessor=True, evidence=True)
     priors = {'wide': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
     with_days = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', priors=priors, **kwargs)
     without = api.sample(df, formula='Reaction ~ 1 + (1 | Subject)', **kwargs)
 
-    bf = api.bayesFactor(without, with_days)
+    bf = api.bayes_factor(without, with_days)
 
     assert list(bf.index) == ['wide', 'narrow']
     expected = without.evidence['log_evidence'][0] - with_days.evidence['log_evidence']
@@ -1074,28 +1078,28 @@ def test_bayesFactor_pairs_one_row_with_every_prior_and_refuses_other_data(api: 
     assert set(bf['strength']) <= {'weak', 'positive', 'strong', 'very strong'}
     other = api.sample(_sleepstudy(seed=1), formula='Reaction ~ 1 + (1 | Subject)', **kwargs)
     with pytest.raises(ValueError, match='same data'):
-        api.bayesFactor(other, with_days)
+        api.bayes_factor(other, with_days)
     with pytest.raises(ValueError, match='evidence=True'):
-        api.bayesFactor(
+        api.bayes_factor(
             without, api.sample(df, formula='Reaction ~ 1 + (1 | Subject)', n_samples=64)
         )
 
 
 def test_from_pretrained_writes_its_status_to_stdout(
-    api: Api, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    api: MetaBeta, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ):
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download', lambda **kwargs: str(api.joint_checkpoint)
     )
 
-    Api.from_pretrained('normal', warmup=False, verbose=True)
+    MetaBeta.from_pretrained('normal', warmup=False, verbose=True)
 
     out, err = capsys.readouterr()
     assert 'checkpoint' in out
     assert err == ''
 
 
-def test_from_pretrained_takes_gaussian_for_normal(api: Api, monkeypatch: pytest.MonkeyPatch):
+def test_from_pretrained_takes_gaussian_for_normal(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
     files = []
 
     def download(**kwargs):
@@ -1104,11 +1108,11 @@ def test_from_pretrained_takes_gaussian_for_normal(api: Api, monkeypatch: pytest
 
     monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
 
-    Api.from_pretrained('Gaussian', warmup=False, verbose=False)
+    MetaBeta.from_pretrained('Gaussian', warmup=False, verbose=False)
 
     assert files == ['metabeta-normal.pt']
     with pytest.raises(ValueError, match="'gaussian'"):
-        Api.from_pretrained('gauss', warmup=False, verbose=False)
+        MetaBeta.from_pretrained('gauss', warmup=False, verbose=False)
 
 
 def _preprocessed(X: np.ndarray, y: np.ndarray) -> dict[str, np.ndarray]:
@@ -1174,23 +1178,23 @@ _FORMULA = 'Reaction ~ Days + (1 | Subject)'
             'unstandardized',
         ),
         (
-            lambda api: api.posteriorSummary(
+            lambda api: api.posterior_summary(
                 # a collated batch carries no scale information
-                api.sample(api.prepareData(_sleepstudy(), formula=_FORMULA), n_samples=8)
+                api.sample(api.prepare_data(_sleepstudy(), formula=_FORMULA), n_samples=8)
             ),
             'requires scale_info',
         ),
     ],
     ids=['psis', 'map', 'evidence', 'collinear', 'near-constant', 'raw-y', 'scale-info'],
 )
-def test_warnings_point_at_the_call(api: Api, call, message: str):
+def test_warnings_point_at_the_call(api: MetaBeta, call, message: str):
     _, caught = _warningsOf(lambda: call(api))
 
     (warning,) = [w for w in caught if message in str(w.message)]
     assert warning.filename == __file__
 
 
-def test_sample_returns_1000_refined_draws_by_default(api: Api):
+def test_sample_returns_1000_refined_draws_by_default(api: MetaBeta):
     result = api.sample(_sleepstudy(), formula=_FORMULA)
 
     assert result.proposal.n_samples == 1000
@@ -1200,14 +1204,14 @@ def test_sample_returns_1000_refined_draws_by_default(api: Api):
 @pytest.mark.parametrize(
     'warm',
     [
-        lambda path: Api(path, warmup=True),
-        lambda path: Api(path, warmup=False).warmup(
+        lambda path: MetaBeta(path, warmup=True),
+        lambda path: MetaBeta(path, warmup=False).warmup(
             formula='Reaction ~ Days + (1 + Days | Subject)'
         ),
     ],
     ids=['construction', 'formula'],
 )
-def test_warmup_emits_no_warnings(api: Api, warm):
+def test_warmup_emits_no_warnings(api: MetaBeta, warm):
     _, caught = _warningsOf(lambda: warm(api.joint_checkpoint))
 
     assert [str(w.message) for w in caught] == []
@@ -1219,7 +1223,7 @@ def test_warmup_from_a_formula_alone_works_on_every_family(tmp_path: Path, famil
     _write_tiny_approximator_checkpoint(
         path, max_d=4, max_q=2, likelihood_family=family, analytical_refinement='light'
     )
-    cold = Api(path, warmup=False)
+    cold = MetaBeta(path, warmup=False)
 
     _, caught = _warningsOf(lambda: cold.warmup(formula='y ~ a + b + (1 + a | g)'))
 
@@ -1227,24 +1231,24 @@ def test_warmup_from_a_formula_alone_works_on_every_family(tmp_path: Path, famil
 
 
 def test_from_pretrained_documents_every_argument():
-    doc = inspect.getdoc(Api.from_pretrained)
+    doc = inspect.getdoc(MetaBeta.from_pretrained)
 
-    for name in inspect.signature(Api.from_pretrained).parameters:
+    for name in inspect.signature(MetaBeta.from_pretrained).parameters:
         assert re.search(rf'^{name}:$', doc, re.MULTILINE), name
 
 
 def test_docstrings_name_only_methods_the_api_has():
-    module = inspect.getmodule(Api)
+    module = inspect.getmodule(MetaBeta)
     objects = [obj for _, obj in inspect.getmembers(module) if inspect.getmodule(obj) is module]
-    objects += [member for _, member in inspect.getmembers(Api)]
+    objects += [member for _, member in inspect.getmembers(MetaBeta)]
     docs = [inspect.getdoc(obj) or '' for obj in objects]
-    named = {name for doc in docs for name in re.findall(r'``(?:Api\.)?(\w+)\(\)``', doc)}
+    named = {name for doc in docs for name in re.findall(r'``(?:MetaBeta\.)?(\w+)\(\)``', doc)}
 
     assert 'sample' in named
-    assert named - set(dir(Api)) == set()
+    assert named - set(dir(MetaBeta)) == set()
 
 
-def test_categorical_reference_is_the_most_frequent_level(api: Api):
+def test_categorical_reference_is_the_most_frequent_level(api: MetaBeta):
     rng = np.random.default_rng(1)
     treatment = np.where(rng.random(120) < 0.3, 'ctrl', 'drug')  # 'drug' is the modal level
 
@@ -1262,7 +1266,7 @@ def _priorGrid(k: int) -> list[dict]:
     return [{'fixed': {'Days': {'tau': 0.5 + 0.5 * i}}} for i in range(k)]
 
 
-def test_chunked_call_matches_the_unchunked_call(api: Api):
+def test_chunked_call_matches_the_unchunked_call(api: MetaBeta):
     df = _sleepstudy()
     # the raw flow draws are i.i.d., so the means agree within their Monte Carlo error
     kwargs = dict(
@@ -1273,7 +1277,7 @@ def test_chunked_call_matches_the_unchunked_call(api: Api):
         evidence=True,
         loo=True,
     )
-    chunked = Api(api.joint_checkpoint, warmup=False, batch_size=2)
+    chunked = MetaBeta(api.joint_checkpoint, warmup=False, batch_size=2)
 
     torch.manual_seed(0)
     whole = api.sample(df, **kwargs)
@@ -1302,12 +1306,12 @@ def test_chunked_call_matches_the_unchunked_call(api: Api):
     sd = whole.proposal.ffx.std(dim=-2)
     assert ((mean_parts - mean_whole).abs() < 0.25 * sd + 1e-6).all()  # ≈ 5 standard errors
     assert 'pp' not in parts.diagnostics  # built on demand
-    y_rep = api.posteriorPredictive(parts, prior_id=4, seed=0)[1]
-    assert y_rep.shape == api.posteriorPredictive(whole, prior_id=4, seed=0)[1].shape
+    y_rep = api.posterior_predictive(parts, prior_id=4, seed=0)[1]
+    assert y_rep.shape == api.posterior_predictive(whole, prior_id=4, seed=0)[1].shape
 
 
-def test_warnings_fire_once_per_type_after_all_chunks(api: Api):
-    chunked = Api(api.joint_checkpoint, warmup=False, batch_size=2)
+def test_warnings_fire_once_per_type_after_all_chunks(api: MetaBeta):
+    chunked = MetaBeta(api.joint_checkpoint, warmup=False, batch_size=2)
     result, caught = _warningsOf(
         lambda: chunked.sample(
             _sleepstudy(),
@@ -1338,31 +1342,33 @@ _BAR_SHOWS = pytest.mark.skipif(os.environ.get('TQDM_DISABLE'), reason='TQDM_DIS
 
 
 @_BAR_SHOWS
-def test_progress_bar_shows_only_for_more_than_one_chunk(api: Api, capsys: pytest.CaptureFixture):
+def test_progress_bar_shows_only_for_more_than_one_chunk(
+    api: MetaBeta, capsys: pytest.CaptureFixture
+):
     df, kwargs = _sleepstudy(), dict(formula=_FORMULA, priors=_priorGrid(5), n_samples=8)
 
     api.sample(df, **kwargs)
     assert capsys.readouterr().err == ''
 
-    Api(api.joint_checkpoint, warmup=False, batch_size=2).sample(df, **kwargs)
+    MetaBeta(api.joint_checkpoint, warmup=False, batch_size=2).sample(df, **kwargs)
     err = capsys.readouterr().err
     assert '/5 [' in err and 'dataset/s' in err
 
 
-def test_chunks_stay_within_the_element_budget(api: Api, monkeypatch: pytest.MonkeyPatch):
+def test_chunks_stay_within_the_element_budget(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
     # the largest dataset's rows (12 groups of 10) fit two to a chunk, at the IMH pool of 164
     budget = 2 * 12 * 10 * 164
     monkeypatch.setattr(
         'metabeta.models.api.chunkRows', functools.partial(chunkRows, max_elements=budget)
     )
     passes = []
-    run = Api._runRouted
+    run = MetaBeta._runRouted
 
     def recording(self, batch, routes, *, n_samples, **kwargs):
         passes.append((*batch['mask_n'].shape, n_samples))
         return run(self, batch, routes, n_samples=n_samples, **kwargs)
 
-    monkeypatch.setattr(Api, '_runRouted', recording)
+    monkeypatch.setattr(MetaBeta, '_runRouted', recording)
     dfs = [_sleepstudy(m=12), _sleepstudy(m=8, n_i=6, seed=2), _sleepstudy(m=6, seed=3)]
 
     results = api.sample(dfs, formula=_FORMULA, priors=_priorGrid(3), n_samples=64)
@@ -1376,7 +1382,7 @@ def test_chunks_stay_within_the_element_budget(api: Api, monkeypatch: pytest.Mon
 
 
 @_BAR_SHOWS
-def test_default_chunk_is_64_rows(api: Api, capsys: pytest.CaptureFixture):
+def test_default_chunk_is_64_rows(api: MetaBeta, capsys: pytest.CaptureFixture):
     df, kwargs = _sleepstudy(), dict(formula=_FORMULA, n_samples=8)
 
     api.sample(df, priors=_priorGrid(64), **kwargs)
@@ -1387,7 +1393,7 @@ def test_default_chunk_is_64_rows(api: Api, capsys: pytest.CaptureFixture):
 
 
 def test_from_pretrained_says_batch_size_counts_rows():
-    doc = inspect.getdoc(Api.from_pretrained)
+    doc = inspect.getdoc(MetaBeta.from_pretrained)
     section = doc.split('batch_size:')[1].split('warmup:')[0]
 
     assert 'rows' in section and '64' in section and 'CUDA' in section
@@ -1405,7 +1411,7 @@ def _assertSameScaleInfo(a, b) -> None:
         np.testing.assert_array_equal(fields[key], other[key], err_msg=key)
 
 
-def test_a_list_or_dict_of_dataframes_returns_one_result_per_dataset(api: Api):
+def test_a_list_or_dict_of_dataframes_returns_one_result_per_dataset(api: MetaBeta):
     dfs = _twoStudies()
     kwargs = dict(formula=_FORMULA, n_samples=1000, refine=False, fit_preprocessor=True)
     separate = [api.sample(df, **kwargs) for df in dfs]
@@ -1433,14 +1439,14 @@ def test_a_list_or_dict_of_dataframes_returns_one_result_per_dataset(api: Api):
             assert torch.equal(result.batch['y'], alone.batch['y'])
             assert result.ns.shape == alone.ns.shape
             assert result.diagnostics['fit_label'] == 'R²'
-            y_rep = api.posteriorPredictive(result)[1]
-            assert y_rep.shape == api.posteriorPredictive(alone)[1].shape
+            y_rep = api.posterior_predictive(result)[1]
+            assert y_rep.shape == api.posterior_predictive(alone)[1].shape
             mean, mean_alone = result.proposal.ffx.mean(dim=-2), alone.proposal.ffx.mean(dim=-2)
             sd = alone.proposal.ffx.std(dim=-2)
             assert ((mean - mean_alone).abs() < 0.25 * sd + 1e-6).all()  # ≈ 5 standard errors
 
 
-def test_each_dataset_names_its_own_reference_level(api: Api):
+def test_each_dataset_names_its_own_reference_level(api: MetaBeta):
     rng = np.random.default_rng(1)
     mostly_drug = np.where(rng.random(120) < 0.3, 'ctrl', 'drug')
     mostly_ctrl = np.where(rng.random(120) < 0.3, 'drug', 'ctrl')
@@ -1453,12 +1459,12 @@ def test_each_dataset_names_its_own_reference_level(api: Api):
 
     assert results['drug'].param_names['ffx'] == ['Intercept', 'Days', 'Treatment_ctrl']
     assert results['ctrl'].param_names['ffx'] == ['Intercept', 'Days', 'Treatment_drug']
-    assert '| Treatment_ctrl ' in api.posteriorSummary(results['drug'])
-    assert '| Treatment_drug ' in api.posteriorSummary(results['ctrl'])
-    assert 'Treatment_drug' not in api.posteriorSummary(results['drug'])
+    assert '| Treatment_ctrl ' in api.posterior_summary(results['drug'])
+    assert '| Treatment_drug ' in api.posterior_summary(results['ctrl'])
+    assert 'Treatment_drug' not in api.posterior_summary(results['drug'])
 
 
-def test_a_dataset_outside_the_limits_is_skipped_and_the_others_fitted(api: Api):
+def test_a_dataset_outside_the_limits_is_skipped_and_the_others_fitted(api: MetaBeta):
     dfs = [_sleepstudy(seed=1), _sleepstudy(m=3), _sleepstudy(seed=2)]
 
     results, caught = _warningsOf(lambda: api.sample(dfs, formula=_FORMULA, n_samples=8))
@@ -1473,17 +1479,17 @@ def test_a_dataset_outside_the_limits_is_skipped_and_the_others_fitted(api: Api)
 
 
 def test_a_skipped_dataset_without_an_error_message_is_named_by_its_error_type(
-    api: Api, monkeypatch: pytest.MonkeyPatch
+    api: MetaBeta, monkeypatch: pytest.MonkeyPatch
 ):
     dfs = _twoStudies()
-    original = Api._prepare
+    original = MetaBeta._prepare
 
     def failing(self, data, **kwargs):
         if data is dfs[1]:
             raise ValueError()
         return original(self, data, **kwargs)
 
-    monkeypatch.setattr(Api, '_prepare', failing)
+    monkeypatch.setattr(MetaBeta, '_prepare', failing)
     results, caught = _warningsOf(lambda: api.sample(dfs, formula=_FORMULA, n_samples=8))
 
     assert results[1] is None
@@ -1491,7 +1497,7 @@ def test_a_skipped_dataset_without_an_error_message_is_named_by_its_error_type(
     assert str(skipped.message).endswith('\n  1: ValueError')
 
 
-def test_the_limits_error_of_one_dataset_names_no_row(api: Api):
+def test_the_limits_error_of_one_dataset_names_no_row(api: MetaBeta):
     priors = {'a': None, 'b': {'fixed': {'Days': {'tau': 0.5}}}}
 
     with pytest.raises(
@@ -1500,7 +1506,7 @@ def test_the_limits_error_of_one_dataset_names_no_row(api: Api):
         api.sample(_sleepstudy(m=3), formula=_FORMULA, priors=priors, n_samples=8)
 
 
-def test_every_dataset_failing_raises_the_first_error_naming_its_dataset(api: Api):
+def test_every_dataset_failing_raises_the_first_error_naming_its_dataset(api: MetaBeta):
     dfs = {'x': _sleepstudy(m=3), 'y': _sleepstudy(m=4)}
 
     with pytest.raises(ValueError, match='3 groups') as error:
@@ -1512,7 +1518,7 @@ def test_every_dataset_failing_raises_the_first_error_naming_its_dataset(api: Ap
     assert not hasattr(error.value, '__notes__')
 
 
-def test_unsupported_syntax_raises_at_once_for_a_container(api: Api):
+def test_unsupported_syntax_raises_at_once_for_a_container(api: MetaBeta):
     with pytest.raises(NotImplementedError, match=r'\(1 \| Subject/Site\)'):
         api.sample(_twoStudies(), formula='Reaction ~ Days + (1 | Subject/Site)', n_samples=8)
 
@@ -1527,7 +1533,7 @@ def test_unsupported_syntax_raises_at_once_for_a_container(api: Api):
     ],
     ids=['empty-list', 'empty-dict', 'list', 'dict'],
 )
-def test_empty_containers_and_non_dataframe_elements_raise(api: Api, data, error, match):
+def test_empty_containers_and_non_dataframe_elements_raise(api: MetaBeta, data, error, match):
     with pytest.raises(error, match=match):
         api.sample(data, formula=_FORMULA, n_samples=8)
 
@@ -1540,7 +1546,7 @@ def _binaryStudies() -> list[pd.DataFrame]:
     return dfs
 
 
-def test_preparation_warnings_fire_once_per_message_naming_the_datasets(api: Api):
+def test_preparation_warnings_fire_once_per_message_naming_the_datasets(api: MetaBeta):
     dfs = _binaryStudies()
 
     _, caught = _warningsOf(
@@ -1558,7 +1564,7 @@ def test_preparation_warnings_fire_once_per_message_naming_the_datasets(api: Api
     assert 'dataset(s)' not in str(hint.message)
 
 
-def test_a_message_filter_silences_a_preparation_warning(api: Api):
+def test_a_message_filter_silences_a_preparation_warning(api: MetaBeta):
     dfs = _binaryStudies()
 
     with warnings.catch_warnings(record=True) as caught:
@@ -1571,16 +1577,16 @@ def test_a_message_filter_silences_a_preparation_warning(api: Api):
 
 def _pandasWarns(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preparation raises a DeprecationWarning from pandas, as a pandas call would."""
-    original = Api._preprocessTabular
+    original = MetaBeta._preprocessTabular
 
     def noisy(self, *args, **kwargs):
         warnings.warn_explicit('pandas says', DeprecationWarning, pd.__file__, 1, 'pandas')
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(Api, '_preprocessTabular', noisy)
+    monkeypatch.setattr(MetaBeta, '_preprocessTabular', noisy)
 
 
-def test_a_library_warning_raised_while_preparing_keeps_its_origin(api: Api, monkeypatch):
+def test_a_library_warning_raised_while_preparing_keeps_its_origin(api: MetaBeta, monkeypatch):
     _pandasWarns(monkeypatch)
     _, caught = _warningsOf(lambda: api.sample(_twoStudies(), formula=_FORMULA, n_samples=8))
 
@@ -1589,7 +1595,9 @@ def test_a_library_warning_raised_while_preparing_keeps_its_origin(api: Api, mon
     assert all(w.filename == pd.__file__ and w.category is DeprecationWarning for w in noise)
 
 
-def test_a_module_filter_silences_a_library_warning_raised_while_preparing(api: Api, monkeypatch):
+def test_a_module_filter_silences_a_library_warning_raised_while_preparing(
+    api: MetaBeta, monkeypatch
+):
     _pandasWarns(monkeypatch)
 
     with warnings.catch_warnings(record=True) as caught:
@@ -1600,11 +1608,11 @@ def test_a_module_filter_silences_a_library_warning_raised_while_preparing(api: 
     assert not [w for w in caught if str(w.message) == 'pandas says']
 
 
-def test_prepareData_warns_at_the_call_and_returns_the_batch_alone(api: Api):
+def test_prepareData_warns_at_the_call_and_returns_the_batch_alone(api: MetaBeta):
     df = _binaryStudies()[0]
 
     batch, caught = _warningsOf(
-        lambda: api.prepareData(df, formula=_FORMULA, likelihood_family='normal')
+        lambda: api.prepare_data(df, formula=_FORMULA, likelihood_family='normal')
     )
 
     (hint,) = [w for w in caught if "'bernoulli'" in str(w.message)]
@@ -1622,7 +1630,7 @@ def _mapWarning(caught: list[warnings.WarningMessage]) -> str:
     return _theWarning(caught, 'MAP check')
 
 
-def test_safeguard_warnings_name_datasets_by_key_or_index(api: Api):
+def test_safeguard_warnings_name_datasets_by_key_or_index(api: MetaBeta):
     dfs = _twoStudies()
     kwargs = dict(formula=_FORMULA, n_samples=64, map_z_threshold=0.0)
 
@@ -1633,7 +1641,7 @@ def test_safeguard_warnings_name_datasets_by_key_or_index(api: Api):
     assert "MAP check failed for dataset(s) ['a', (2, 'b')]:" in _mapWarning(by_key)
 
 
-def test_safeguard_warnings_pair_dataset_and_prior_under_several_priors(api: Api):
+def test_safeguard_warnings_pair_dataset_and_prior_under_several_priors(api: MetaBeta):
     dfs = {'a': _sleepstudy(seed=1), 'b': _sleepstudy(seed=2)}
     priors = {'wide': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
     kwargs = dict(formula=_FORMULA, n_samples=64, map_z_threshold=0.0)
@@ -1647,7 +1655,7 @@ def test_safeguard_warnings_pair_dataset_and_prior_under_several_priors(api: Api
     assert "MAP check failed for dataset(s) ['wide', 'narrow']:" in _mapWarning(single)
 
 
-def test_safeguard_warnings_list_ten_rows_then_the_count(api: Api):
+def test_safeguard_warnings_list_ten_rows_then_the_count(api: MetaBeta):
     dfs = [_sleepstudy(seed=i) for i in range(12)]
 
     _, caught = _warningsOf(
@@ -1660,7 +1668,7 @@ def test_safeguard_warnings_list_ten_rows_then_the_count(api: Api):
     assert len(z_values.split(', ')) == 10
 
 
-def test_seed_reproduces_a_container_call(api: Api):
+def test_seed_reproduces_a_container_call(api: MetaBeta):
     dfs = dict(zip(['a', 'b'], _twoStudies()))
     kwargs = dict(formula=_FORMULA, n_samples=64, seed=0)
     # load the routed model first: its initialization draws from the seeded stream
@@ -1679,7 +1687,7 @@ def test_seed_reproduces_a_container_call(api: Api):
     assert not torch.equal(first['b'].proposal.samples_g, alone.proposal.samples_g)
 
 
-def test_validation_entries_carry_their_dataset_label(api: Api):
+def test_validation_entries_carry_their_dataset_label(api: MetaBeta):
     dfs = {'a': _sleepstudy(seed=1), (2, 'b'): _sleepstudy(seed=2)}
 
     results = api.sample(dfs, formula=_FORMULA, priors=_priorGrid(2), n_samples=8)
@@ -1693,7 +1701,7 @@ def test_validation_entries_carry_their_dataset_label(api: Api):
     assert alone.validation[0]['dataset'] == 0
 
 
-def test_reports_work_on_each_result_of_a_container(api: Api):
+def test_reports_work_on_each_result_of_a_container(api: MetaBeta):
     dfs = dict(zip(['a', 'b'], _twoStudies()))
     priors = {'wide': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
     kwargs = dict(n_samples=64, evidence=True)
@@ -1701,23 +1709,23 @@ def test_reports_work_on_each_result_of_a_container(api: Api):
     without = api.sample(dfs, formula='Reaction ~ 1 + (1 | Subject)', **kwargs)
 
     for key, df in dfs.items():
-        bf = api.bayesFactor(without[key], with_days[key])
+        bf = api.bayes_factor(without[key], with_days[key])
         assert list(bf.index) == ['wide', 'narrow']
-        draws = api.posteriorDraws(with_days[key], prior_id='narrow')
+        draws = api.posterior_draws(with_days[key], prior_id='narrow')
         assert list(draws.columns) == ['Intercept', 'Days', 'σ_Intercept', 'σ_Residual']
         assert len(draws) == 64
-        summary = api.posteriorSummary(with_days[key], prior_id='narrow')
+        summary = api.posterior_summary(with_days[key], prior_id='narrow')
         assert f'n = {len(df)}' in summary and f'm = {df["Subject"].nunique()}' in summary
-        rows, _ = _rfxRows(api.rfxSummary(with_days[key]), 'Intercept')
+        rows, _ = _rfxRows(api.rfx_summary(with_days[key]), 'Intercept')
         assert list(rows) == sorted(df['Subject'].unique())
     with pytest.raises(ValueError, match='same data'):
-        api.bayesFactor(without['a'], with_days['b'])
+        api.bayes_factor(without['a'], with_days['b'])
 
 
-def test_a_dataset_with_more_priors_than_the_chunk_keeps_all_its_rows(api: Api):
+def test_a_dataset_with_more_priors_than_the_chunk_keeps_all_its_rows(api: MetaBeta):
     dfs = [*_twoStudies(), _sleepstudy(m=6, seed=3)]
     kwargs = dict(formula=_FORMULA, n_samples=64, evidence=True, loo=True)
-    chunked = Api(api.joint_checkpoint, warmup=False, batch_size=3)
+    chunked = MetaBeta(api.joint_checkpoint, warmup=False, batch_size=3)
 
     grid = chunked.sample(dfs, priors=_priorGrid(5), **kwargs)
     one = chunked.sample(dfs, **kwargs)
@@ -1729,7 +1737,7 @@ def test_a_dataset_with_more_priors_than_the_chunk_keeps_all_its_rows(api: Api):
         assert result.evidence['log_evidence'].shape == (5,)
         assert result.diagnostics['fit_label'] == 'Mean R²'
         assert result.diagnostics['loo_nll_vals'].shape == (5,)
-        assert api.posteriorPredictive(result, prior_id=4)[1].shape[1] == 64
+        assert api.posterior_predictive(result, prior_id=4)[1].shape[1] == 64
     for result, df in zip(one, dfs):
         assert result.proposal.samples_g.shape[0] == 1
         assert result.diagnostics['fit_label'] == 'R²'
@@ -1740,7 +1748,7 @@ def test_datasets_routed_to_different_submodels_run_in_one_call(tmp_path: Path):
     path = tmp_path / 'joint.pt'
     torch.manual_seed(0)
     _write_two_submodel_checkpoint(path)
-    api = Api(path, warmup=False)
+    api = MetaBeta(path, warmup=False)
     rng = np.random.default_rng(1)
     two = rng.choice(['a', 'b'], 120)
     six = rng.choice(list('abcdef'), 120)
@@ -1762,7 +1770,7 @@ def test_datasets_routed_to_different_submodels_run_in_one_call(tmp_path: Path):
     for key, result in results.items():
         assert result.param_names['ffx'][:2] == ['Intercept', 'Days']
         assert all(name.startswith('Treatment_') for name in result.param_names['ffx'][2:])
-        assert len(api.posteriorDraws(result).columns) == len(result.param_names['ffx']) + 2
+        assert len(api.posterior_draws(result).columns) == len(result.param_names['ffx']) + 2
     assert all(w.filename == __file__ for w in caught)
 
 
@@ -1770,7 +1778,7 @@ def test_submodels_with_and_without_analytical_statistics_run_in_one_call(tmp_pa
     path = tmp_path / 'joint.pt'
     torch.manual_seed(0)
     _write_two_submodel_checkpoint(path, wide_refinement='none')  # tiny-8: no MAP check
-    api = Api(path, warmup=False)
+    api = MetaBeta(path, warmup=False)
     rng = np.random.default_rng(1)
     dfs = {
         'two': _sleepstudy(Treatment=rng.choice(['a', 'b'], 120)),
@@ -1786,12 +1794,12 @@ def test_submodels_with_and_without_analytical_statistics_run_in_one_call(tmp_pa
 
     assert np.isnan(results['six'].safeguards['map_z'][0])
     assert not results['six'].safeguards['map_z_flag'][0]
-    assert 'MAP z' not in _footer(api.posteriorSummary(results['six']))
-    assert 'MAP z' in _footer(api.posteriorSummary(results['two']))
+    assert 'MAP z' not in _footer(api.posterior_summary(results['six']))
+    assert 'MAP z' in _footer(api.posterior_summary(results['two']))
 
 
 def test_sample_documents_containers_the_skip_rule_and_seed():
-    doc = inspect.getdoc(Api.sample)
+    doc = inspect.getdoc(MetaBeta.sample)
 
     assert 'list' in doc and 'dict' in doc
     assert '``None``' in doc and 'skipped' in doc
@@ -1799,7 +1807,7 @@ def test_sample_documents_containers_the_skip_rule_and_seed():
 
 
 def test_sample_documents_interactions_and_their_reading():
-    doc = ' '.join(inspect.getdoc(Api.sample).split())  # independent of the line breaks
+    doc = ' '.join(inspect.getdoc(MetaBeta.sample).split())  # independent of the line breaks
 
     assert '``a:b``' in doc and '``a*b``' in doc and '``(a*b | g)``' in doc
     assert '``a`` is the slope at ``b = 0``' in doc and '``f_B:b``' in doc
@@ -1807,11 +1815,11 @@ def test_sample_documents_interactions_and_their_reading():
 
 
 # ----------------------------------------------------------------------------------------
-# Api.nuts
+# MetaBeta.nuts
 # ----------------------------------------------------------------------------------------
 
 
-def test_nuts_without_pymc_names_the_extra(api: Api, monkeypatch: pytest.MonkeyPatch):
+def test_nuts_without_pymc_names_the_extra(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
     result = api.sample(_sleepstudy(), formula=_FORMULA, n_samples=8, fit_preprocessor=True)
     monkeypatch.setitem(sys.modules, 'pymc', None)  # `import pymc` raises ImportError
 
@@ -1819,7 +1827,7 @@ def test_nuts_without_pymc_names_the_extra(api: Api, monkeypatch: pytest.MonkeyP
         api.nuts(result)
 
 
-def test_nuts_rejects_a_non_result_and_a_result_without_draws(api: Api):
+def test_nuts_rejects_a_non_result_and_a_result_without_draws(api: MetaBeta):
     pytest.importorskip('pymc')
     df = _sleepstudy()
 
@@ -1837,7 +1845,7 @@ _NUTS_PRIORS = {'default': None, 'noise': {'fixed': {'Noise': {'tau': 0.5}}}}
 
 
 @pytest.fixture(scope='module')
-def nuts_fit(api: Api) -> tuple[object, object, dict]:
+def nuts_fit(api: MetaBeta) -> tuple[object, object, dict]:
     """A sample result under two priors, its NUTS refit with small settings, and the result's
     draws and safeguards before the refit."""
     pytest.importorskip('pymc')
@@ -1846,21 +1854,21 @@ def nuts_fit(api: Api) -> tuple[object, object, dict]:
         df, formula=_NUTS_FORMULA, priors=_NUTS_PRIORS, n_samples=64, fit_preprocessor=True, seed=0
     )
     before = {
-        'draws': {prior: api.posteriorDraws(result, prior_id=prior) for prior in _NUTS_PRIORS},
+        'draws': {prior: api.posterior_draws(result, prior_id=prior) for prior in _NUTS_PRIORS},
         'safeguards': copy.deepcopy(result.safeguards),
     }
     return result, api.nuts(result, **_NUTS_SMALL), before
 
 
-def test_nuts_returns_chains_times_draws_per_prior_in_the_formula_order(api: Api, nuts_fit):
+def test_nuts_returns_chains_times_draws_per_prior_in_the_formula_order(api: MetaBeta, nuts_fit):
     result, nuts, _ = nuts_fit
 
     assert nuts.proposal.samples_g.shape[0] == 2
     for prior in _NUTS_PRIORS:
-        draws = api.posteriorDraws(nuts, prior_id=prior)
+        draws = api.posterior_draws(nuts, prior_id=prior)
         assert len(draws) == 2 * 50
-        assert list(draws.columns) == list(api.posteriorDraws(result, prior_id=prior).columns)
-    means = api.posteriorDraws(nuts).mean()
+        assert list(draws.columns) == list(api.posterior_draws(result, prior_id=prior).columns)
+    means = api.posterior_draws(nuts).mean()
     assert means['Days'] == pytest.approx(10, abs=5)  # _sleepstudy's slope
     assert means['Noise'] == pytest.approx(0, abs=5)
 
@@ -1875,7 +1883,7 @@ def test_nuts_safeguards_hold_the_nuts_diagnostics_in_place_of_the_checks(nuts_f
     assert 'loo_nll' not in nuts.diagnostics
 
 
-def test_nuts_recomputes_loo_and_drops_the_evidence(api: Api):
+def test_nuts_recomputes_loo_and_drops_the_evidence(api: MetaBeta):
     pytest.importorskip('pymc')
     result = api.sample(
         _sleepstudy(),
@@ -1894,23 +1902,23 @@ def test_nuts_recomputes_loo_and_drops_the_evidence(api: Api):
     assert nuts.diagnostics['loo_nll'] != result.diagnostics['loo_nll']
 
 
-def test_nuts_leaves_the_input_unchanged(api: Api, nuts_fit):
+def test_nuts_leaves_the_input_unchanged(api: MetaBeta, nuts_fit):
     result, _, before = nuts_fit
 
     for prior, draws in before['draws'].items():
-        assert api.posteriorDraws(result, prior_id=prior).equals(draws), prior
+        assert api.posterior_draws(result, prior_id=prior).equals(draws), prior
     assert set(result.safeguards) == set(before['safeguards'])
     for key, value in before['safeguards'].items():
         np.testing.assert_array_equal(result.safeguards[key], value, err_msg=key)
 
 
 def test_nuts_footer_prints_the_nuts_diagnostics_and_every_report_runs(
-    api: Api, nuts_fit, monkeypatch: pytest.MonkeyPatch
+    api: MetaBeta, nuts_fit, monkeypatch: pytest.MonkeyPatch
 ):
     _, nuts, _ = nuts_fit
     monkeypatch.setattr(plt, 'show', lambda: None)
 
-    footer = _footer(api.posteriorSummary(nuts, prior_id='noise'))
+    footer = _footer(api.posterior_summary(nuts, prior_id='noise'))
     assert list(footer) == ['draws', 'max R-hat', 'min ESS', 'divergences', 'R²']
     sg = nuts.safeguards
     assert footer['draws'] == '100'
@@ -1919,16 +1927,16 @@ def test_nuts_footer_prints_the_nuts_diagnostics_and_every_report_runs(
         footer['min ESS'] == f"{sg['ess_bulk_min'][1]:.0f} bulk, {sg['ess_tail_min'][1]:.0f} tail"
     )
     assert footer['divergences'] == str(sg['divergences'][1])
-    assert api.groupDraws(nuts).shape == (100, 12 * 2)
-    assert 'Days' in api.rfxSummary(nuts)
-    plt.close(api.plotParameters(nuts).figure)
-    api.plotPPD(nuts)
+    assert api.group_draws(nuts).shape == (100, 12 * 2)
+    assert 'Days' in api.rfx_summary(nuts)
+    plt.close(api.plot_parameters(nuts).figure)
+    api.plot_ppd(nuts)
     plt.close('all')
-    y, y_rep = api.posteriorPredictive(nuts, prior_id='noise')
+    y, y_rep = api.posterior_predictive(nuts, prior_id='noise')
     assert y_rep.shape == (len(y), 100)
 
 
-def test_nuts_with_one_seed_gives_the_same_draws(api: Api, nuts_fit):
+def test_nuts_with_one_seed_gives_the_same_draws(api: MetaBeta, nuts_fit):
     result, _, _ = nuts_fit
 
     # the fixture's call compiled the model, and on a cold PyTensor cache the compiling call
@@ -1938,18 +1946,18 @@ def test_nuts_with_one_seed_gives_the_same_draws(api: Api, nuts_fit):
     other = api.nuts(result, **(_NUTS_SMALL | {'seed': 1}))
 
     for prior in _NUTS_PRIORS:
-        draws = api.posteriorDraws(once, prior_id=prior)
-        assert api.posteriorDraws(again, prior_id=prior).equals(draws), prior
-        assert not api.posteriorDraws(other, prior_id=prior).equals(draws), prior
+        draws = api.posterior_draws(once, prior_id=prior)
+        assert api.posterior_draws(again, prior_id=prior).equals(draws), prior
+        assert not api.posterior_draws(other, prior_id=prior).equals(draws), prior
 
 
 def test_nuts_documents_the_extra_the_warm_start_and_the_remedies():
-    doc = inspect.getdoc(Api.nuts)
+    doc = inspect.getdoc(MetaBeta.nuts)
 
     assert 'pip install "metabeta[nuts]"' in doc and 'warm start' in doc
     assert 'CPU' in doc and 'compiling' in doc
     assert 'R-hat above 1.01' in doc and 'target_accept' in doc
-    assert '(``nuts``' in inspect.getdoc(Api.sample)
+    assert '(``nuts``' in inspect.getdoc(MetaBeta.sample)
 
 
 # ----------------------------------------------------------------------------------------
@@ -1973,7 +1981,7 @@ def _interactionStudy(seed: int = 1) -> pd.DataFrame:
 @pytest.mark.parametrize(
     'spelling', ['Days*Dose', 'Days + Dose + Days:Dose', 'Days + Days*Dose + Days:Dose']
 )
-def test_a_product_and_its_expansion_fit_the_same_model(api: Api, spelling: str):
+def test_a_product_and_its_expansion_fit_the_same_model(api: MetaBeta, spelling: str):
     df = _interactionStudy()
     kwargs = dict(n_samples=8, fit_preprocessor=True, seed=0)
 
@@ -1984,7 +1992,7 @@ def test_a_product_and_its_expansion_fit_the_same_model(api: Api, spelling: str)
     assert torch.equal(other.proposal.ffx, star.proposal.ffx)
 
 
-def test_main_effects_come_before_products(wide_api: Api):
+def test_main_effects_come_before_products(wide_api: MetaBeta):
     result = wide_api.sample(
         _interactionStudy(),
         formula='Reaction ~ Days*Dose + Noise + (1 | Subject)',
@@ -2023,7 +2031,7 @@ def _sortedPredictors(X: np.ndarray, draws: np.ndarray) -> np.ndarray:
     ],
 )
 def test_products_are_named_by_their_columns_in_the_written_order(
-    wide_api: Api, formula: str, names: list[str]
+    wide_api: MetaBeta, formula: str, names: list[str]
 ):
     result = wide_api.sample(
         _interactionStudy(),
@@ -2037,7 +2045,7 @@ def test_products_are_named_by_their_columns_in_the_written_order(
 
 @pytest.mark.parametrize('formula', ['Days*Dose', 'Drug*Dose', 'Dose*Diet'])
 def test_original_scale_draws_give_the_linear_predictor_of_the_model_draws(
-    wide_api: Api, formula: str
+    wide_api: MetaBeta, formula: str
 ):
     df = _interactionStudy()
     result = wide_api.sample(
@@ -2049,8 +2057,8 @@ def test_original_scale_draws_give_the_linear_predictor_of_the_model_draws(
     X_raw = np.column_stack([_rawColumn(df, name) for name in names])  # (n, d)
     mask = result.batch['mask_n'][0].numpy()  # (m, n_i)
     X_model = result.batch['X'][0].numpy()[mask][:, : len(names)]  # (n, d)
-    original = wide_api.posteriorDraws(result)[names].to_numpy(dtype=float)  # (S, d)
-    standardized = wide_api.posteriorDraws(result, x_scale='standardized')[names]
+    original = wide_api.posterior_draws(result)[names].to_numpy(dtype=float)  # (S, d)
+    standardized = wide_api.posterior_draws(result, x_scale='standardized')[names]
     standardized = standardized.to_numpy(dtype=float)
 
     np.testing.assert_allclose(
@@ -2090,7 +2098,7 @@ def test_original_scale_draws_give_the_linear_predictor_of_the_model_draws(
     ],
 )
 def test_an_interaction_without_its_main_effects_or_beyond_the_limit_raises(
-    api: Api, formula: str, message: str
+    api: MetaBeta, formula: str, message: str
 ):
     formula = f'Reaction ~ {formula}'
 
@@ -2101,7 +2109,7 @@ def test_an_interaction_without_its_main_effects_or_beyond_the_limit_raises(
 _PRODUCTS = 'Reaction ~ Diet*Dose + Days*Dose + (1 + Days*Dose | Subject)'
 
 
-def test_priors_address_a_product_by_the_name_the_summary_prints(wide_api: Api):
+def test_priors_address_a_product_by_the_name_the_summary_prints(wide_api: MetaBeta):
     priors = {
         'fixed': {
             'Days:Dose': {'tau': 0.11},
@@ -2158,7 +2166,7 @@ def _degenerate(df: pd.DataFrame, kind: str) -> pd.DataFrame:
     ],
 )
 def test_a_degenerate_product_raises_naming_it_and_the_reason(
-    api: Api, formula: str, kind: str, reason: str
+    api: MetaBeta, formula: str, kind: str, reason: str
 ):
     df = _degenerate(_interactionStudy(), kind)
 
@@ -2168,7 +2176,7 @@ def test_a_degenerate_product_raises_naming_it_and_the_reason(
         )
 
 
-def test_a_dataset_with_a_degenerate_product_is_skipped_and_the_others_fitted(api: Api):
+def test_a_dataset_with_a_degenerate_product_is_skipped_and_the_others_fitted(api: MetaBeta):
     dfs = [_interactionStudy(1), _degenerate(_interactionStudy(2), 'collinear')]
     formula = 'Reaction ~ Drug*Dose + (1 | Subject)'
 
@@ -2181,7 +2189,7 @@ def test_a_dataset_with_a_degenerate_product_is_skipped_and_the_others_fitted(ap
 
 @pytest.mark.parametrize('formula', ['Days*Dose', 'Drug*Dose'])
 def test_group_draws_give_each_groups_linear_predictor_of_the_model_draws(
-    wide_api: Api, formula: str
+    wide_api: MetaBeta, formula: str
 ):
     df = _interactionStudy()
     result = wide_api.sample(
@@ -2194,8 +2202,8 @@ def test_group_draws_give_each_groups_linear_predictor_of_the_model_draws(
     # every fixed effect has a random one, so the formula's order is the model's
     terms = result.param_names['sigma_rfx']
     assert terms == result.param_names['ffx']
-    original = wide_api.groupDraws(result)
-    standardized = wide_api.groupDraws(result, x_scale='standardized')
+    original = wide_api.group_draws(result)
+    standardized = wide_api.group_draws(result, x_scale='standardized')
     X = result.batch['X'][0].numpy()  # (m, n_i, d)
     mask = result.batch['mask_n'][0].numpy()  # (m, n_i)
     for g, group in enumerate(result.group_names):
@@ -2210,7 +2218,7 @@ def test_group_draws_give_each_groups_linear_predictor_of_the_model_draws(
         )
 
 
-def test_normal_prior_lines_are_the_pushforward_of_a_product(api: Api):
+def test_normal_prior_lines_are_the_pushforward_of_a_product(api: MetaBeta):
     df = _interactionStudy()
     result = api.sample(
         df,
@@ -2233,12 +2241,12 @@ def test_normal_prior_lines_are_the_pushforward_of_a_product(api: Api):
     )
     product = (sd_y * g * nu[3], sd_y * g * tau[3])
 
-    lines = api.posteriorSummary(result).splitlines()
+    lines = api.posterior_summary(result).splitlines()
     assert f'  Days ~ N({days[0]:.4g}, {days[1]:.4g})' in lines
     assert f'  Days:Dose ~ N({product[0]:.4g}, {product[1]:.4g})' in lines
 
 
-def test_prior_lines_without_closed_form_hold_at_mean_of_the_partner(wide_api: Api):
+def test_prior_lines_without_closed_form_hold_at_mean_of_the_partner(wide_api: MetaBeta):
     df = _interactionStudy()
     result = wide_api.sample(
         df,
@@ -2252,7 +2260,7 @@ def test_prior_lines_without_closed_form_hold_at_mean_of_the_partner(wide_api: A
     sd_y, s_b = df['Reaction'].std(ddof=0), df['Dose'].std(ddof=0)
     tau, tau_r = result.prior_params['tau_ffx'][0], result.prior_params['tau_rfx'][0] * sd_y
 
-    lines = wide_api.posteriorSummary(result).splitlines()
+    lines = wide_api.posterior_summary(result).splitlines()
     assert f'  Drug ~ t₅(0, {sd_y * tau[1]:.4g}) at mean Dose' in lines
     assert f'  Dose ~ t₅(0, {sd_y * tau[2] / s_b:.4g})' in lines
     assert f'  σ_Intercept ~ HN({tau_r[0]:.4g}) at mean Dose' in lines
@@ -2267,7 +2275,9 @@ def test_prior_lines_without_closed_form_hold_at_mean_of_the_partner(wide_api: A
 _RANDOM_PRODUCT = 'Reaction ~ Days*Dose + (1 + Days*Dose | Subject)'
 
 
-def test_every_report_runs_on_an_interaction_fit(wide_api: Api, monkeypatch: pytest.MonkeyPatch):
+def test_every_report_runs_on_an_interaction_fit(
+    wide_api: MetaBeta, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(plt, 'show', lambda: None)
     df = _interactionStudy()
     priors = {'wide': None, 'narrow': {'fixed': {'Days:Dose': {'tau': 0.5}}}}
@@ -2275,20 +2285,20 @@ def test_every_report_runs_on_an_interaction_fit(wide_api: Api, monkeypatch: pyt
     result = wide_api.sample(df, formula=_RANDOM_PRODUCT, priors=priors, **kwargs)
     without = wide_api.sample(df, formula='Reaction ~ Days + Dose + (1 | Subject)', **kwargs)
 
-    assert list(wide_api.bayesFactor(without, result).index) == ['wide', 'narrow']
-    y, y_rep = wide_api.posteriorPredictive(result, prior_id='narrow')
+    assert list(wide_api.bayes_factor(without, result).index) == ['wide', 'narrow']
+    y, y_rep = wide_api.posterior_predictive(result, prior_id='narrow')
     assert y_rep.shape == (len(df), 64)
-    assert '\nDays:Dose:\n' in wide_api.rfxSummary(result)
-    grid = wide_api.plotParameters(result)
+    assert '\nDays:Dose:\n' in wide_api.rfx_summary(result)
+    grid = wide_api.plot_parameters(result)
     grid.figure.canvas.draw()  # mathtext parses the labels on drawing
     labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
     plt.close(grid.figure)
     assert 'Days:Dose' in labels and r'$\sigma_{\mathrm{Days:Dose}}$' in labels
-    wide_api.plotPPD(result)
+    wide_api.plot_ppd(result)
     plt.close('all')
 
 
-def test_nuts_refits_an_interaction_fit(wide_api: Api):
+def test_nuts_refits_an_interaction_fit(wide_api: MetaBeta):
     pytest.importorskip('pymc')
     result = wide_api.sample(
         _interactionStudy(), formula=_RANDOM_PRODUCT, n_samples=64, fit_preprocessor=True, seed=0
@@ -2296,18 +2306,18 @@ def test_nuts_refits_an_interaction_fit(wide_api: Api):
 
     nuts = wide_api.nuts(result, **_NUTS_SMALL)
 
-    draws = wide_api.posteriorDraws(nuts)
+    draws = wide_api.posterior_draws(nuts)
     assert list(draws.columns[:4]) == ['Intercept', 'Days', 'Dose', 'Days:Dose']
     assert len(draws) == 100
 
 
-def test_warmup_from_an_interaction_formula_alone_runs(wide_api: Api):
+def test_warmup_from_an_interaction_formula_alone_runs(wide_api: MetaBeta):
     _, caught = _warningsOf(lambda: wide_api.warmup(formula='y ~ a*b + (a*b | g)'))
 
     assert [str(w.message) for w in caught] == []
 
 
-def test_a_saved_preprocessor_gives_the_fit_a_fresh_one_gives(api: Api, tmp_path: Path):
+def test_a_saved_preprocessor_gives_the_fit_a_fresh_one_gives(api: MetaBeta, tmp_path: Path):
     df = _interactionStudy()[['Reaction', 'Days', 'Dose', 'Subject']]
     path = tmp_path / 'preprocessor.joblib'
     DataPreprocessor(group_name='subject').fit(df.rename(columns={'Reaction': 'y'})).save(path)
@@ -2323,7 +2333,7 @@ def test_a_saved_preprocessor_gives_the_fit_a_fresh_one_gives(api: Api, tmp_path
 
 @pytest.mark.parametrize('interaction', ['a:b', 'a*b'])
 def test_product_of_two_dummies_raises_with_the_product_column_workaround(
-    api: Api, interaction: str
+    api: MetaBeta, interaction: str
 ):
     rng = np.random.default_rng(1)
     df = _sleepstudy(a=(rng.random(120) < 0.5) * 1.0, b=(rng.random(120) < 0.5) * 1.0)
@@ -2359,7 +2369,7 @@ def _priorParams(result, key: str, names: list[str] | None = None) -> np.ndarray
     return values[[order.index(name) for name in names]]
 
 
-def test_original_priors_reach_the_model_divided_by_the_data_units(api: Api):
+def test_original_priors_reach_the_model_divided_by_the_data_units(api: MetaBeta):
     df = _sleepstudy()
     priors = {
         'fixed': {'Days': {'nu': 5.0, 'tau': 2.0}},
@@ -2391,7 +2401,7 @@ def _z(column: pd.Series) -> np.ndarray:
     return ((column - column.mean()) / column.std(ddof=0)).to_numpy()
 
 
-def test_original_priors_on_a_product_a_dummy_and_an_exponential_sd(wide_api: Api):
+def test_original_priors_on_a_product_a_dummy_and_an_exponential_sd(wide_api: MetaBeta):
     df = _interactionStudy()
     priors = {
         'fixed': {'Days:Dose': {'tau': 4.0}, 'Diet_low': {'nu': 10.0, 'tau': 6.0}},
@@ -2419,7 +2429,7 @@ def test_original_priors_on_a_product_a_dummy_and_an_exponential_sd(wide_api: Ap
     assert int(result.prior_params['family_sigma_rfx'][0]) == 2  # exponential
 
 
-def test_original_priors_on_the_intercept_and_a_main_effect_apply_at_the_means(wide_api: Api):
+def test_original_priors_on_the_intercept_and_a_main_effect_apply_at_the_means(wide_api: MetaBeta):
     df = _interactionStudy()
     priors = {'fixed': {'Intercept': {'nu': 300.0, 'tau': 50.0}, 'Days': {'nu': 10.0, 'tau': 5.0}}}
     result = wide_api.sample(
@@ -2440,8 +2450,8 @@ def test_original_priors_on_the_intercept_and_a_main_effect_apply_at_the_means(w
 
 
 @pytest.mark.parametrize('stage', ['dataset', 'batch'])
-def test_original_priors_need_data_with_its_units(api: Api, stage: str):
-    prepared = api.prepareData(_sleepstudy(), formula=_FORMULA, stage=stage)
+def test_original_priors_need_data_with_its_units(api: MetaBeta, stage: str):
+    prepared = api.prepare_data(_sleepstudy(), formula=_FORMULA, stage=stage)
 
     with pytest.raises(ValueError, match="prior_scale='original' needs a DataFrame"):
         api.sample(prepared, prior_scale='original', n_samples=8)
@@ -2452,10 +2462,10 @@ def test_original_priors_need_data_with_its_units(api: Api, stage: str):
 _PRIOR_COLUMNS = ['prior', 'parameter', 'family', 'location', 'scale', 'df', 'eta', 'at']
 
 
-def test_prior_table_lists_every_default_in_the_data_units_before_a_fit(wide_api: Api):
+def test_prior_table_lists_every_default_in_the_data_units_before_a_fit(wide_api: MetaBeta):
     df = _interactionStudy()
 
-    table = wide_api.priorTable(df, formula='Reaction ~ Days*Dose + Diet + (Days | Subject)')
+    table = wide_api.prior_table(df, formula='Reaction ~ Days*Dose + Diet + (Days | Subject)')
 
     # the defaults are N(0, 2.5), HN(2.5), HT₅(1) and LKJ(1) on the standardized scale, each on
     # the model's parameter, so the intercept and the main effects of the product apply at the
@@ -2482,10 +2492,10 @@ def test_prior_table_lists_every_default_in_the_data_units_before_a_fit(wide_api
     pd.testing.assert_frame_equal(table, expected, check_dtype=False, rtol=1e-9)
 
 
-def test_prior_table_values_passed_back_give_the_model_the_same_priors(wide_api: Api):
+def test_prior_table_values_passed_back_give_the_model_the_same_priors(wide_api: MetaBeta):
     df = _interactionStudy()
     formula = 'Reaction ~ Days*Dose + Diet + (Days | Subject)'
-    table = wide_api.priorTable(df, formula=formula).set_index('parameter')
+    table = wide_api.prior_table(df, formula=formula).set_index('parameter')
 
     ffx = ['Intercept', 'Days', 'Dose', 'Diet_high', 'Diet_low', 'Days:Dose']
     priors = {
@@ -2494,17 +2504,17 @@ def test_prior_table_values_passed_back_give_the_model_the_same_priors(wide_api:
         'sigma_eps': {'tau': table.scale['σ_Residual']},
         'corr_rfx': {'eta': table.eta['Corr(Intercept, Days)']},
     }
-    passed = wide_api.prepareData(
+    passed = wide_api.prepare_data(
         df, formula=formula, priors=priors, prior_scale='original', stage='dataset'
     )
-    default = wide_api.prepareData(df, formula=formula, stage='dataset')
+    default = wide_api.prepare_data(df, formula=formula, stage='dataset')
 
     for key in ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps', 'eta_rfx'):
         np.testing.assert_allclose(passed[key], default[key], rtol=1e-12, atol=1e-12, err_msg=key)
 
 
 def _priorLine(row) -> str:
-    """The summary's prior line for one row of priorTable."""
+    """The summary's prior line for one row of prior_table."""
     note = f' at {row.at}' if row.at else ''
     if row.family == 'lkj':
         return f'  Corr ~ LKJ({row.eta:.2g}){note}'
@@ -2516,7 +2526,7 @@ def _priorLine(row) -> str:
 
 
 @pytest.mark.parametrize('family', ['student', 'normal'])
-def test_prior_table_agrees_with_the_summary_of_a_fit(wide_api: Api, family: str):
+def test_prior_table_agrees_with_the_summary_of_a_fit(wide_api: MetaBeta, family: str):
     df = _interactionStudy()
     kwargs = dict(
         formula='Reaction ~ Days*Dose + Diet + (Days | Subject)',
@@ -2524,8 +2534,8 @@ def test_prior_table_agrees_with_the_summary_of_a_fit(wide_api: Api, family: str
         prior_scale='original',
     )
 
-    table = wide_api.priorTable(df, **kwargs)
-    lines = wide_api.posteriorSummary(wide_api.sample(df, n_samples=8, **kwargs)).splitlines()
+    table = wide_api.prior_table(df, **kwargs)
+    lines = wide_api.posterior_summary(wide_api.sample(df, n_samples=8, **kwargs)).splitlines()
 
     # a normal prior on the intercept or a product's main effect is pushed to the predictors at 0
     # in the summary, so only the table states it at their means
@@ -2541,9 +2551,9 @@ def test_prior_table_agrees_with_the_summary_of_a_fit(wide_api: Api, family: str
 
 
 def test_sample_documents_priors_in_the_data_units_and_where_they_apply():
-    doc = ' '.join(inspect.getdoc(Api.sample).split())
+    doc = ' '.join(inspect.getdoc(MetaBeta.sample).split())
 
-    assert "``prior_scale='original'``" in doc and '``priorTable``' in doc
+    assert "``prior_scale='original'``" in doc and '``prior_table``' in doc
     assert 'the response at the means with dummies at 0' in doc
     assert 'the slope at the mean of ``b``' in doc
     assert "the random intercept's SD and the correlations hold at the means" in doc
@@ -2559,12 +2569,12 @@ def _shuffled(df: pd.DataFrame) -> pd.DataFrame:
     return df.sample(frac=1.0, random_state=0)
 
 
-def _originalPredictor(api: Api, result, df: pd.DataFrame, group: str) -> np.ndarray:
+def _originalPredictor(api: MetaBeta, result, df: pd.DataFrame, group: str) -> np.ndarray:
     """(S, n) linear predictors of df's rows from the raw columns and the draws in the data's
     units: the fixed effects plus, per row, its group's deviation on each random term."""
     names, terms = result.param_names['ffx'], result.param_names['sigma_rfx']
-    draws = api.posteriorDraws(result)
-    coef = api.groupDraws(result)
+    draws = api.posterior_draws(result)
+    coef = api.group_draws(result)
     X = np.column_stack([_rawColumn(df, name) for name in names])  # (n, d)
     Z = np.column_stack([_rawColumn(df, term) for term in terms])  # (n, q)
     linear = X @ draws[names].to_numpy(dtype=float).T  # (n, S)
@@ -2575,7 +2585,7 @@ def _originalPredictor(api: Api, result, df: pd.DataFrame, group: str) -> np.nda
     return linear.T
 
 
-def test_linear_predictor_is_the_raw_design_times_the_draws_plus_the_group_effects(api: Api):
+def test_linear_predictor_is_the_raw_design_times_the_draws_plus_the_group_effects(api: MetaBeta):
     df = _shuffled(_interactionStudy())
     # the random slope on Days puts it first in the model's layout, before Dose
     result = api.sample(df, formula='Reaction ~ Dose*Days + (1 + Days | Subject)', n_samples=64)
@@ -2589,13 +2599,13 @@ def test_linear_predictor_is_the_raw_design_times_the_draws_plus_the_group_effec
 
 
 @pytest.fixture(scope='module')
-def bernoulli_api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+def bernoulli_api(tmp_path_factory: pytest.TempPathFactory) -> MetaBeta:
     path: Path = tmp_path_factory.mktemp('api-bernoulli') / 'joint.pt'
     torch.manual_seed(0)
     _write_tiny_approximator_checkpoint(
         path, max_d=4, max_q=2, likelihood_family=1, analytical_refinement='light'
     )
-    return Api(path, warmup=False)
+    return MetaBeta(path, warmup=False)
 
 
 # each family's checkpoint and response, with a random slope
@@ -2606,7 +2616,9 @@ _FAMILY_FITS = {
 }
 
 
-def _familyFit(request: pytest.FixtureRequest, family: str) -> tuple[Api, object, pd.DataFrame]:
+def _familyFit(
+    request: pytest.FixtureRequest, family: str
+) -> tuple[MetaBeta, object, pd.DataFrame]:
     """A family's fit of sleepstudy with a binary Slow and a Count, rows out of group order."""
     df = _sleepstudy()
     rng = np.random.default_rng(1)
@@ -2645,7 +2657,7 @@ def test_response_draws_from_the_family_at_the_mean_under_the_seed(
     assert not response.equals(api.predict(result, seed=2))
     mean = api.predict(result, kind='mean').to_numpy()
     sd = {
-        'gaussian': lambda: api.posteriorDraws(result)[['σ_Residual']].to_numpy(),
+        'gaussian': lambda: api.posterior_draws(result)[['σ_Residual']].to_numpy(),
         'bernoulli': lambda: np.sqrt(mean * (1 - mean)),
         'poisson': lambda: np.sqrt(mean),
     }[family]()
@@ -2662,12 +2674,12 @@ def test_logLik_is_the_family_log_density_at_the_response_in_its_units(
     api, result, df = _familyFit(request, family)
     y = df[_FAMILY_FITS[family][1].split(' ~')[0]].to_numpy(dtype=float)  # (n,)
 
-    log_lik = api.logLik(result)
+    log_lik = api.log_lik(result)
 
     mean = api.predict(result, kind='mean').to_numpy()
     expected = {
         'gaussian': lambda: stats.norm.logpdf(
-            y, mean, api.posteriorDraws(result)[['σ_Residual']].to_numpy()
+            y, mean, api.posterior_draws(result)[['σ_Residual']].to_numpy()
         ),
         'bernoulli': lambda: stats.bernoulli.logpmf(y, mean),
         'poisson': lambda: stats.poisson.logpmf(y, mean),
@@ -2676,7 +2688,7 @@ def test_logLik_is_the_family_log_density_at_the_response_in_its_units(
     np.testing.assert_allclose(log_lik.to_numpy(), expected, rtol=1e-4, atol=1e-5)
 
 
-def test_new_rows_give_what_the_same_rows_give_within_the_fitted_data(wide_api: Api):
+def test_new_rows_give_what_the_same_rows_give_within_the_fitted_data(wide_api: MetaBeta):
     df = _shuffled(_interactionStudy())
     result = wide_api.sample(
         df, formula='Reaction ~ Dose*Days + Diet + (1 + Days | Subject)', n_samples=64
@@ -2684,14 +2696,14 @@ def test_new_rows_give_what_the_same_rows_give_within_the_fitted_data(wide_api: 
     # a subset in another order and without one subject, so its group codes are not the fit's
     new = df[df['Subject'] != 's0'].sample(n=30, random_state=1)
 
-    for call in (functools.partial(wide_api.predict, kind='linear'), wide_api.logLik):
+    for call in (functools.partial(wide_api.predict, kind='linear'), wide_api.log_lik):
         values = call(result, new)
 
         assert list(values.columns) == list(new.index)
         np.testing.assert_allclose(values.to_numpy(), call(result)[new.index].to_numpy(), rtol=1e-5)
 
 
-def test_a_new_group_draws_its_effects_and_random_false_drops_every_groups(api: Api):
+def test_a_new_group_draws_its_effects_and_random_false_drops_every_groups(api: MetaBeta):
     df = _shuffled(_sleepstudy())
     result = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', n_samples=256, seed=0)
     new = df[df['Subject'] == 's0'].assign(Subject='new')
@@ -2702,9 +2714,9 @@ def test_a_new_group_draws_its_effects_and_random_false_drops_every_groups(api: 
     # one draw of the new group's intercept per posterior draw, from N(0, σ²) of that draw
     effect = linear - fixed
     np.testing.assert_allclose(effect, effect[:, :1].repeat(effect.shape[1], 1), atol=1e-3)
-    z = effect[:, 0] / api.posteriorDraws(result)['σ_Intercept'].to_numpy()
+    z = effect[:, 0] / api.posterior_draws(result)['σ_Intercept'].to_numpy()
     assert abs(np.mean(z**2) - 1) < 0.35
-    draws = api.posteriorDraws(result)[['Intercept', 'Days']].to_numpy(dtype=float)
+    draws = api.posterior_draws(result)[['Intercept', 'Days']].to_numpy(dtype=float)
     np.testing.assert_allclose(
         api.predict(result, kind='linear', random=False).to_numpy(),
         draws @ np.column_stack([np.ones(len(df)), df['Days']]).T,
@@ -2712,7 +2724,7 @@ def test_a_new_group_draws_its_effects_and_random_false_drops_every_groups(api: 
     )
 
 
-def test_a_level_the_fit_did_not_see_raises_naming_it(wide_api: Api):
+def test_a_level_the_fit_did_not_see_raises_naming_it(wide_api: MetaBeta):
     df = _interactionStudy()
     result = wide_api.sample(df, formula='Reaction ~ Days + Diet + (1 | Subject)', n_samples=8)
 
@@ -2723,15 +2735,15 @@ def test_a_level_the_fit_did_not_see_raises_naming_it(wide_api: Api):
 @pytest.mark.parametrize(
     'drop', [lambda df: df.drop(columns='Reaction'), lambda df: df.assign(Reaction=np.nan)]
 )
-def test_logLik_without_the_response_raises(api: Api, drop):
+def test_logLik_without_the_response_raises(api: MetaBeta, drop):
     df = _sleepstudy()
     result = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', n_samples=8)
 
-    with pytest.raises(ValueError, match='logLik needs the response Reaction in every row'):
-        api.logLik(result, drop(df.head(5)))
+    with pytest.raises(ValueError, match='log_lik needs the response Reaction in every row'):
+        api.log_lik(result, drop(df.head(5)))
 
 
-def test_a_missing_value_in_new_rows_takes_its_groups_fitted_median(api: Api):
+def test_a_missing_value_in_new_rows_takes_its_groups_fitted_median(api: MetaBeta):
     df = _sleepstudy()
     df['Dose'] = df['Subject'].str[1:].astype(float) + np.random.default_rng(2).normal(0, 0.1, 120)
     df.loc[55, 'Dose'] = np.nan  # subject s5
@@ -2746,20 +2758,20 @@ def test_a_missing_value_in_new_rows_takes_its_groups_fitted_median(api: Api):
     )
 
 
-def test_a_result_of_a_batch_scores_its_own_rows_and_refuses_new_data(api: Api):
+def test_a_result_of_a_batch_scores_its_own_rows_and_refuses_new_data(api: MetaBeta):
     df = _sleepstudy()
-    batch = api.prepareData(df, formula='Reaction ~ Days + (1 | Subject)')
+    batch = api.prepare_data(df, formula='Reaction ~ Days + (1 | Subject)')
     result = api.sample(batch, n_samples=8)
 
     assert api.predict(result).shape == (8, len(df))
-    assert api.logLik(result).shape == (8, len(df))
+    assert api.log_lik(result).shape == (8, len(df))
     with pytest.raises(ValueError, match='new data need a result of a DataFrame call'):
         api.predict(result, df)
 
 
 def test_predict_and_logLik_document_the_kinds_new_groups_and_units():
-    predict = ' '.join(inspect.getdoc(Api.predict).split())
-    log_lik = ' '.join(inspect.getdoc(Api.logLik).split())
+    predict = ' '.join(inspect.getdoc(MetaBeta.predict).split())
+    log_lik = ' '.join(inspect.getdoc(MetaBeta.log_lik).split())
 
     assert all(f"``'{kind}'``" in predict for kind in ('linear', 'mean', 'response'))
     for doc in (predict, log_lik):

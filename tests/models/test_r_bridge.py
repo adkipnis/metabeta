@@ -1,5 +1,5 @@
 """The calls R-package/R/python.R makes into metabeta, so that a change that breaks the R package
-fails here first: brm() hands Api.sample a DataFrame with priors in the data's units, reads the
+fails here first: brm() hands MetaBeta.sample a DataFrame with priors in the data's units, reads the
 draws back by name, and lists the preprocessing audit and the prior table."""
 
 from pathlib import Path
@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import torch
 
-from metabeta.models.api import Api
+from metabeta.models.api import MetaBeta
 from metabeta.posthoc import metropolis
 from test_router import _write_tiny_approximator_checkpoint
 
@@ -26,13 +26,13 @@ N_SAMPLES = 200
 
 
 @pytest.fixture(scope='module')
-def api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+def api(tmp_path_factory: pytest.TempPathFactory) -> MetaBeta:
     path: Path = tmp_path_factory.mktemp('r-bridge') / 'joint.pt'
     torch.manual_seed(0)
     _write_tiny_approximator_checkpoint(
         path, max_d=8, max_q=2, likelihood_family=0, analytical_refinement='light'
     )
-    return Api(path, warmup=False)
+    return MetaBeta(path, warmup=False)
 
 
 def _study(m: int = 12, n_i: int = 10, seed: int = 0) -> pd.DataFrame:
@@ -53,7 +53,7 @@ def _study(m: int = 12, n_i: int = 10, seed: int = 0) -> pd.DataFrame:
 
 
 @pytest.fixture(scope='module')
-def fit(api: Api):
+def fit(api: MetaBeta):
     return api.sample(
         _study(),
         formula=FORMULA,
@@ -89,8 +89,8 @@ def test_sample_on_a_dataframe_returns_the_safeguards_and_evidence_the_r_bridge_
 
 
 @pytest.mark.filterwarnings('ignore::UserWarning')
-def test_posterior_draws_name_every_parameter_as_r_renames_it(api: Api, fit):
-    draws = api.posteriorDraws(fit)
+def test_posterior_draws_name_every_parameter_as_r_renames_it(api: MetaBeta, fit):
+    draws = api.posterior_draws(fit)
 
     # R respells these as b_*, sd_Subject__*, sigma and cor_Subject__*__*
     assert list(draws.columns) == [
@@ -109,8 +109,8 @@ def test_posterior_draws_name_every_parameter_as_r_renames_it(api: Api, fit):
 
 
 @pytest.mark.filterwarnings('ignore::UserWarning')
-def test_group_draws_hold_each_groups_coefficients_by_group_and_term(api: Api, fit):
-    groups = api.groupDraws(fit)
+def test_group_draws_hold_each_groups_coefficients_by_group_and_term(api: MetaBeta, fit):
+    groups = api.group_draws(fit)
 
     # R subtracts the fixed effect to get r_Subject[level,term]
     assert groups.columns.names == ['group', 'term']
@@ -124,7 +124,7 @@ def test_group_draws_hold_each_groups_coefficients_by_group_and_term(api: Api, f
 @pytest.mark.filterwarnings('ignore::UserWarning')
 @pytest.mark.parametrize('kind', ['linear', 'mean', 'response'])
 def test_predict_on_the_fitted_data_gives_each_draw_of_each_row_by_its_position(
-    api: Api, fit, kind: str
+    api: MetaBeta, fit, kind: str
 ):
     draws = api.predict(fit, None, kind=kind, random=True, seed=2)
 
@@ -134,13 +134,13 @@ def test_predict_on_the_fitted_data_gives_each_draw_of_each_row_by_its_position(
 
 
 @pytest.mark.filterwarnings('ignore::UserWarning')
-def test_predict_and_loglik_take_new_rows_with_a_new_subject_in_their_order(api: Api, fit):
+def test_predict_and_loglik_take_new_rows_with_a_new_subject_in_their_order(api: MetaBeta, fit):
     new = _study().iloc[[13, 2, 40]].reset_index(drop=True)  # R resets its row names
     new.loc[2, 'Subject'] = 'new'
     unseen = new.assign(Subject='new')
 
     epred = api.predict(fit, new, kind='mean', random=True, seed=2)
-    loglik = api.logLik(fit, new, random=True, seed=2)
+    loglik = api.log_lik(fit, new, random=True, seed=2)
     fixed = api.predict(fit, new, kind='linear', random=False, seed=2)
 
     assert list(epred.columns) == list(loglik.columns) == [0, 1, 2]
@@ -149,8 +149,8 @@ def test_predict_and_loglik_take_new_rows_with_a_new_subject_in_their_order(api:
     np.testing.assert_allclose(fixed, api.predict(fit, unseen, kind='linear', random=False, seed=2))
 
 
-def test_prior_table_lists_every_prior_in_the_data_units(api: Api):
-    table = api.priorTable(
+def test_prior_table_lists_every_prior_in_the_data_units(api: MetaBeta):
+    table = api.prior_table(
         _study(), formula=FORMULA, priors=PRIORS, prior_scale='original', likelihood_family=0
     )
 
@@ -180,13 +180,13 @@ def test_prior_table_lists_every_prior_in_the_data_units(api: Api):
     ]
 
 
-def test_the_dry_run_audit_names_the_columns_it_changes(api: Api):
+def test_the_dry_run_audit_names_the_columns_it_changes(api: MetaBeta):
     df = _study()
     df.loc[3, 'Dose'] = np.nan
     df.loc[5, 'Dose'] = 40.0  # far beyond the mean + 4 SD
     df['Cohort'] = [f'c{i % 12}' if i < 24 else 'c0' for i in range(len(df))]  # 12 levels
 
-    report = api.prepareData(
+    report = api.prepare_data(
         df,
         formula='Reaction ~ Days + Dose + Cohort + (1 | Subject)',
         likelihood_family=0,
@@ -215,6 +215,6 @@ def test_the_imh_constants_the_r_bridge_assumes():
     assert isinstance(metropolis.IMH_BURNIN, int)
 
 
-def test_a_dataframe_outside_the_limits_raises_the_message_the_r_bridge_parses(api: Api):
+def test_a_dataframe_outside_the_limits_raises_the_message_the_r_bridge_parses(api: MetaBeta):
     with pytest.raises(ValueError, match="outside the checkpoint's limits: "):
         api.sample(_study(m=2), formula=FORMULA, likelihood_family=0, n_samples=8)

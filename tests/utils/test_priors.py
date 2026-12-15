@@ -1,4 +1,4 @@
-"""Tests for the Api's default priors and the trained-range check (#53)."""
+"""Tests for MetaBeta's default priors and the trained-range check (#53)."""
 
 import numpy as np
 import pytest
