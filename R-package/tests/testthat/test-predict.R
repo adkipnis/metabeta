@@ -1,5 +1,5 @@
-# Predictions and the criteria built on them, with Python mocked: what R hands Api.predict and
-# Api.logLik, and what the user sees.
+# Predictions and the criteria built on them, with Python mocked: what R hands MetaBeta.predict and
+# MetaBeta.log_lik, and what the user sees.
 
 # 4 chain-major chains of 20 draws, every second kept
 fit_thinned <- function(formula = y ~ x + (1 | g), data = sim_data(), ...) {

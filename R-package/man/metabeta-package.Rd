@@ -36,7 +36,7 @@ Other models raise an error explaining why; fit them with \pkg{brms}.
 
 \section{How the posterior is computed}{
 
-\code{\link[=brm]{brm()}} hands \code{Api.sample()} of the Python package the data frame, the formula
+\code{\link[=brm]{brm()}} hands \code{MetaBeta.sample()} of the Python package the data frame, the formula
 with every function call evaluated into a column, and the priors in the data's
 units. Python preprocesses the data (it imputes missing values, winsorizes
 outliers and takes the most frequent level as reference), standardizes it and

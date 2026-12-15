@@ -189,7 +189,7 @@ add_draws <- function(x, chains, iter, warmup, thin) {
   x
 }
 
-# Api.sample on the fit's model, as brm() called it; the same seed gives the same draws.
+# MetaBeta.sample on the fit's model, as brm() called it; the same seed gives the same draws.
 sample_fit <- function(x, n_samples, evidence) {
   mb <- x$metabeta
   model <- mb$model
@@ -202,7 +202,7 @@ sample_fit <- function(x, n_samples, evidence) {
 }
 
 # The fit's Python result. A fit read back by readRDS() holds a null pointer, so its first
-# prediction reruns the fit's Api.sample call and keeps the result if its draws are the stored
+# prediction reruns the fit's MetaBeta.sample call and keeps the result if its draws are the stored
 # ones; the fit's copies share it.
 python_result <- function(x) {
   holder <- x$metabeta$python

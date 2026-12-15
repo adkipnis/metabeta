@@ -83,7 +83,7 @@ mock_sample <- function(data, formula, priors, family, n_samples, refine, random
   out
 }
 
-# Python's prior table (priorTable): N(100, 25) on the intercept, N(0, 2.5) on the slopes,
+# Python's prior table (prior_table): N(100, 25) on the intercept, N(0, 2.5) on the slopes,
 # HN(2.5) on the SDs, HT5(10) on sigma and LKJ(1), at the means of the slopes beside them.
 mock_prior_table <- function(data, formula, priors, family) {
   parts <- python_parts(formula)
@@ -115,8 +115,8 @@ mock_prior_table <- function(data, formula, priors, family) {
   out
 }
 
-# Api.predict and Api.logLik: one value per draw and row (data = NULL: the fitted rows), named by
-# the rows' 0-based positions; log-likelihoods are negative.
+# MetaBeta.predict and MetaBeta.log_lik: one value per draw and row (data = NULL: the fitted
+# rows), named by the rows' 0-based positions; log-likelihoods are negative.
 mock_predict <- function(result, data, kind, random, seed) {
   set.seed(seed)
   n <- if (is.null(data)) result$n else nrow(data)

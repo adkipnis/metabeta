@@ -1,6 +1,6 @@
 # Bridge to the metabeta Python package.
 #
-# R translates the brms model and hands `Api.sample()` the data frame, Python's formula and
+# R translates the brms model and hands `MetaBeta.sample()` the data frame, Python's formula and
 # the priors in the data's units; Python owns the rest. A fitted model holds R arrays of Python's
 # draws and, for the session, Python's result, from which its predictions come; a fit read back by
 # readRDS() rebuilds the result by refitting with its seed.
@@ -54,7 +54,7 @@ network <- function(likelihood) {
       "packages and downloads the network (about 135 MB), which takes a few minutes."
     )
     api <- import_api()
-    .metabeta[[likelihood]] <- without_python_warnings(api$Api$from_pretrained(
+    .metabeta[[likelihood]] <- without_python_warnings(api$MetaBeta$from_pretrained(
       likelihood,
       device = getOption("metabeta.device", "cpu"),
       warmup = FALSE,
@@ -121,10 +121,10 @@ IMH_CHAINS <- 4L
 
 LIKELIHOOD_CODES <- c(gaussian = 0L, bernoulli = 1L, poisson = 2L)
 
-# Fit a model with Api.sample on the data frame, with the priors in the data's units.
+# Fit a model with MetaBeta.sample on the data frame, with the priors in the data's units.
 #
-# Returns Python's output: draws (posteriorDraws, one column per global parameter under
-# Python's name), groups (groupDraws as values, S x (m q), with the group and term of each
+# Returns Python's output: draws (posterior_draws, one column per global parameter under
+# Python's name), groups (group_draws as values, S x (m q), with the group and term of each
 # column), method ("imh" or "flow"), burnin, safeguards, evidence (with `evidence = TRUE`) and
 # report (the dry-run audit of the preprocessing). The option `metabeta.sampler` can hold R
 # functions that stand in for Python (`sample`, with these arguments), for tests.
@@ -136,18 +136,18 @@ python_sample <- function(data, formula, priors, family, n_samples, refine, rand
   api <- network(family)
   code <- LIKELIHOOD_CODES[[family]]
   without_python_warnings({
-    report <- api$prepareData(data, formula = formula, likelihood_family = code, dry_run = TRUE)
+    report <- api$prepare_data(data, formula = formula, likelihood_family = code, dry_run = TRUE)
     result <- api$sample(
       data, formula = formula, priors = priors, prior_scale = "original",
       likelihood_family = code, n_samples = as.integer(n_samples), refine = refine,
       random_walk = random_walk && refine, evidence = evidence, seed = as.integer(seed)
     )
   })
-  groups <- reticulate::py_call(reticulate::py_get_attr(api, "groupDraws"), result)
+  groups <- reticulate::py_call(reticulate::py_get_attr(api, "group_draws"), result)
   columns <- groups$columns
   sg <- result$safeguards
   list(
-    draws = api$posteriorDraws(result),
+    draws = api$posterior_draws(result),
     groups = list(
       values = reticulate::py_to_r(groups$to_numpy()),
       group = unlist(reticulate::py_to_r(columns$get_level_values("group")$tolist())),
@@ -162,10 +162,10 @@ python_sample <- function(data, formula, priors, family, n_samples, refine, rand
   )
 }
 
-# Api.predict (kind "linear", "mean" or "response") or, for kind "loglik", Api.logLik of a fit's
-# Python result on `data` (NULL: the fitted rows), as a draws x rows matrix of all of Python's
-# draws; `mock$predict` and `mock$log_lik` stand in for them in tests. Python's seed comes from
-# R's random numbers, so set.seed() makes predictions reproducible.
+# MetaBeta.predict (kind "linear", "mean" or "response") or, for kind "loglik", MetaBeta.log_lik of
+# a fit's Python result on `data` (NULL: the fitted rows), as a draws x rows matrix of all of
+# Python's draws; `mock$predict` and `mock$log_lik` stand in for them in tests. Python's seed comes
+# from R's random numbers, so set.seed() makes predictions reproducible.
 python_predict <- function(x, data, kind, random) {
   result <- python_result(x)
   seed <- sample.int(.Machine$integer.max, 1)
@@ -175,7 +175,7 @@ python_predict <- function(x, data, kind, random) {
   } else {
     api <- network(x$metabeta$model$likelihood)
     without_python_warnings(if (kind == "loglik") {
-      api$logLik(result, data, random = random, seed = seed)
+      api$log_lik(result, data, random = random, seed = seed)
     } else {
       api$predict(result, data, kind = kind, random = random, seed = seed)
     })
@@ -183,13 +183,13 @@ python_predict <- function(x, data, kind, random) {
   unname(as.matrix(values))
 }
 
-# Python's prior table (Api.priorTable) of the model, with the priors in the data's units;
+# Python's prior table (MetaBeta.prior_table) of the model, with the priors in the data's units;
 # `mock$prior_table` stands in for it in tests.
 python_prior_table <- function(data, formula, priors, family) {
   mock <- getOption("metabeta.sampler")
   if (!is.null(mock)) return(mock$prior_table(data, formula, priors, family))
   api <- network(family)
-  without_python_warnings(api$priorTable(
+  without_python_warnings(api$prior_table(
     data, formula = formula, priors = priors, prior_scale = "original",
     likelihood_family = LIKELIHOOD_CODES[[family]]
   ))

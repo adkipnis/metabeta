@@ -1,6 +1,6 @@
 # Predictions: posterior_predict(), posterior_epred(), posterior_linpred(), log_lik(),
-# predict(), fitted() and residuals(). Python computes them from the fit's result (Api.predict and
-# Api.logLik), and R keeps the fit's draws among them.
+# predict(), fitted() and residuals(). Python computes them from the fit's result
+# (MetaBeta.predict and MetaBeta.log_lik), and R keeps the fit's draws among them.
 
 # The fit's draws among Python's: chain-major chains of iter - warmup draws, thinned.
 kept_draws <- function(x) {

@@ -307,7 +307,7 @@ prior_summary.metabetafit <- function(object, all = TRUE, ...) {
   if (all) object$prior else object$prior[nzchar(object$prior$prior), ]
 }
 
-# The prior of every parameter, from Python's prior table (Api.priorTable), as brms lists
+# The prior of every parameter, from Python's prior table (MetaBeta.prior_table), as brms lists
 # it: one row per class, group and coefficient, the user's statements marked as in brms.
 # Column `at` states where Python's prior applies at the predictors' means, not at 0.
 prior_table <- function(model, user_prior = NULL) {

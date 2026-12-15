@@ -1,6 +1,6 @@
 # End-to-end tests with the pretrained networks (downloaded from Hugging Face on first use).
 
-# Api.sample on what brm() hands it, written by hand: the result, its draws and each group's
+# MetaBeta.sample on what brm() hands it, written by hand: the result, its draws and each group's
 # coefficients.
 python_fit <- function(family, data, formula, priors, n_samples, seed, evidence = FALSE) {
   api <- network(family)
@@ -9,10 +9,10 @@ python_fit <- function(family, data, formula, priors, n_samples, seed, evidence 
     likelihood_family = LIKELIHOOD_CODES[[family]], n_samples = as.integer(n_samples),
     seed = as.integer(seed), evidence = evidence
   )
-  groups <- reticulate::py_call(reticulate::py_get_attr(api, "groupDraws"), result)
+  groups <- reticulate::py_call(reticulate::py_get_attr(api, "group_draws"), result)
   list(
     result = result,
-    draws = api$posteriorDraws(result),
+    draws = api$posterior_draws(result),
     groups = reticulate::py_to_r(groups$to_numpy()),
     group = unlist(reticulate::py_to_r(groups$columns$get_level_values("group")$tolist())),
     term = unlist(reticulate::py_to_r(groups$columns$get_level_values("term")$tolist()))
@@ -22,7 +22,7 @@ python_fit <- function(family, data, formula, priors, n_samples, seed, evidence 
 # r_<g>[level,term]: Python's group coefficient minus the fixed effect
 python_r <- function(py, level, term) py$groups[, py$group == level & py$term == term] - py$draws[[term]]
 
-test_that("brm() and Api.sample give equal draws and predictions of a Gaussian model with a product", {
+test_that("brm() and MetaBeta.sample give equal draws and predictions of a Gaussian model with a product", {
   skip_if_no_python()
   data <- sim_data(m = 20, n_i = 10, seed = 5)
   pr <- prior(normal(0, 2), class = b, coef = x) + prior(exponential(0.2), class = sd) +
@@ -47,10 +47,10 @@ test_that("brm() and Api.sample give equal draws and predictions of a Gaussian m
   expect_equal(unname(draws[, "r_g[s20,Intercept]"]), python_r(py, "s20", "Intercept"), tolerance = 1e-12)
   api <- network("gaussian")
   expect_equal(posterior_epred(fit), unname(as.matrix(api$predict(py$result, kind = "mean"))), tolerance = 1e-12)
-  expect_equal(log_lik(fit), unname(as.matrix(api$logLik(py$result))), tolerance = 1e-12)
+  expect_equal(log_lik(fit), unname(as.matrix(api$log_lik(py$result))), tolerance = 1e-12)
 })
 
-test_that("brm() and Api.sample give equal draws of a Bernoulli model with a factor", {
+test_that("brm() and MetaBeta.sample give equal draws of a Bernoulli model with a factor", {
   skip_if_no_python()
   data <- sim_data(m = 30, n_i = 10, seed = 4)
   data$f <- factor(rep(c("a", "a", "b c", "d-e"), length.out = nrow(data)))
@@ -90,7 +90,7 @@ test_that("loo(), waic() and kfold() run on Python's log-likelihood", {
   expect_true(all(is.finite(kf$pointwise[, "elpd_kfold"])))
 })
 
-test_that("bayes_factor() of two fits equals Python's bayesFactor", {
+test_that("bayes_factor() of two fits equals Python's bayes_factor", {
   skip_if_no_python()
   data <- sim_data(m = 20, n_i = 10, seed = 5)
   all_pars <- save_pars(all = TRUE)
@@ -98,15 +98,15 @@ test_that("bayes_factor() of two fits equals Python's bayesFactor", {
   b <- suppressWarnings(brm(y ~ x + z + (1 | g), data = data, iter = 300, warmup = 200, seed = 7, save_pars = all_pars))
   py_a <- python_fit("gaussian", data[c("y", "x", "g")], "y ~ x + (1 | g)", NULL, 400, 6, evidence = TRUE)
   py_b <- python_fit("gaussian", data[c("y", "x", "z", "g")], "y ~ x + z + (1 | g)", NULL, 400, 7, evidence = TRUE)
-  bf <- network("gaussian")$bayesFactor(py_a$result, py_b$result)
+  bf <- network("gaussian")$bayes_factor(py_a$result, py_b$result)
   expect_equal(bayes_factor(a, b, log = TRUE)$bf, bf[["log BF"]], tolerance = 1e-10)
 })
 
-test_that("get_prior() lists Api.priorTable's rows in brms' terms", {
+test_that("get_prior() lists MetaBeta.prior_table's rows in brms' terms", {
   skip_if_no_python()
   data <- sim_data(m = 20, n_i = 10, seed = 5)
   gp <- get_prior(y ~ x * z + (1 + x | g), data = data)
-  table <- network("gaussian")$priorTable(
+  table <- network("gaussian")$prior_table(
     data[c("y", "x", "z", "g")], formula = "y ~ x + z + x:z + (1 + x | g)", likelihood_family = 0L
   )
   rows <- gp[nzchar(gp$prior) & !(gp$class == "cor" & !nzchar(gp$group)), ]

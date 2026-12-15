@@ -1,4 +1,4 @@
-# brm() on the DataFrame path, with Python mocked: what R hands Api.sample, and the draws it
+# brm() on the DataFrame path, with Python mocked: what R hands MetaBeta.sample, and the draws it
 # reads back under brms' names.
 
 fit_mock <- function(formula, data = sim_data(), ...) {

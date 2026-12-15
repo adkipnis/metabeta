@@ -1,4 +1,4 @@
-# The translation of a brms model into the arguments of Python's Api.sample: the data frame
+# The translation of a brms model into the arguments of Python's MetaBeta.sample: the data frame
 # with the columns the model uses, Python's formula and the names that take Python's
 # coefficients back to brms'. Python owns everything else: missing values, coding,
 # standardization, products and priors' units.
