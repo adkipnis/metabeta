@@ -9,7 +9,7 @@ new_brmsprior <- function(df) {
     df[[col]] <- rep(if (col %in% c("lb", "ub")) NA_character_ else "", nrow(df))
   }
   df[] <- lapply(df, as.character)
-  df <- df[PRIOR_COLUMNS]
+  df <- df[c(PRIOR_COLUMNS, intersect("at", names(df)))]
   rownames(df) <- NULL
   class(df) <- c("brmsprior", "data.frame")
   df
@@ -94,7 +94,7 @@ is.brmsprior <- function(x) inherits(x, "brmsprior")
 c.brmsprior <- function(x, ..., replace = FALSE) {
   priors <- Filter(Negate(is.null), list(x, ...))
   if (!all(vapply(priors, is.brmsprior, TRUE))) stop2("All objects must be of class 'brmsprior'.")
-  out <- do.call(rbind, lapply(priors, as_plain_df))
+  out <- do.call(rbind, lapply(priors, function(p) as_plain_df(p)[PRIOR_COLUMNS]))
   key <- paste(out$class, out$coef, out$group, out$resp, out$dpar, out$nlpar)
   if (!replace && anyDuplicated(key)) stop2("Duplicated prior specifications are not allowed.")
   new_brmsprior(out[!duplicated(key, fromLast = TRUE), ])
@@ -121,104 +121,7 @@ prior_label <- function(x) {
   ifelse(nzchar(x$coef), paste0(label, ifelse(nzchar(x$group), "__", "_"), x$coef), label)
 }
 
-# Default priors ---------------------------------------------------------------------
-#
-# metabeta's defaults are defined on the network's scale (apiDefaultPriors() in
-# metabeta/utils/priors.py: Bambi's, with the scales outside the trained range lowered into it)
-# and shown here on the data scale.
-
-DEFAULT_SCALES <- list(
-  gaussian = list(Intercept = 2.5, b = 2.5, sd = 2.5, sigma = 1),
-  bernoulli = list(Intercept = 1.5, b = 1, sd = 1.5),
-  poisson = list(Intercept = 1, b = 1, sd = 0.75)
-)
-# The Poisson intercept is centered at log(mean(y)), clipped to the trained range of its location.
-POISSON_INTERCEPT_RANGE <- c(-3.71, 3.71)
-
-default_priors <- function(design) {
-  scales <- DEFAULT_SCALES[[design$likelihood]]
-  n <- function(x) signif(x, 4)
-  location <- design$y_mean
-  if (design$likelihood == "poisson") {
-    range <- POISSON_INTERCEPT_RANGE  # all-zero counts take the lower end
-    location <- min(max(log(mean(design$y)), range[1]), range[2])
-  }
-  intercept <- sprintf("normal(%s, %s)", n(location), n(scales$Intercept * design$y_sd))
-  row <- function(prior, class, coef = "", group = "", lb = "", source = "default") {
-    data.frame(prior = prior, class = class, coef = coef, group = group, lb = lb, ub = "", source = source)
-  }
-  rows <- list(row("", "b"))
-  for (k in design$b_names) {
-    if (k == "Intercept" && design$int_type == "centered") {
-      rows <- c(rows, list(row(intercept, "Intercept")))
-    } else if (k == "Intercept") {
-      rows <- c(rows, list(row(intercept, "b", k)))
-    } else {
-      rows <- c(rows, list(row(sprintf("normal(0, %s)", n(scales$b * design$y_sd / design$x_scales[[k]])), "b", k)))
-    }
-  }
-  if (design$correlated) {
-    rows <- c(rows, list(row("lkj(1)", "cor"), row("lkj(1)", "cor", group = design$group, source = "(vectorized)")))
-  }
-  rows <- c(rows, list(row("", "sd", lb = "0"), row("", "sd", group = design$group, lb = "0")))
-  for (k in design$re_names) {
-    prior <- sprintf("normal(0, %s)", n(scales$sd * design$y_sd / design$z_scales[[k]]))
-    rows <- c(rows, list(row(prior, "sd", k, design$group, lb = "0")))
-  }
-  if (design$likelihood == "gaussian") {
-    rows <- c(rows, list(row(sprintf("student_t(5, 0, %s)", n(scales$sigma * design$y_sd)), "sigma", lb = "0")))
-  }
-  out <- new_brmsprior(do.call(rbind, rows))
-  out[order(tolower(out$class), out$group, out$coef), ]
-}
-
-# Combining defaults and user priors -------------------------------------------------
-
-# The full prior table: defaults, overwritten by the user's priors. As in brms, a prior
-# on a class (or on a group) applies to all its coefficients that have no prior of their own.
-resolve_priors <- function(design, prior = NULL) {
-  table <- default_priors(design)
-  if (is.null(prior)) return(table)
-  if (!is.brmsprior(prior)) stop2("Argument 'prior' must be created by prior() or set_prior().")
-  prior$class[prior$class == "L"] <- "cor"
-  prior$prior <- sub("^lkj_corr_cholesky\\(", "lkj(", prior$prior)
-
-  for (i in seq_len(nrow(prior))) {
-    p <- prior[i, ]
-    row <- which(table$class == p$class & table$coef == p$coef & table$group == p$group &
-      !nzchar(p$resp) & !nzchar(p$dpar) & !nzchar(p$nlpar))
-    if (!length(row)) {
-      stop2(
-        "The following priors do not correspond to any model parameter: \n",
-        prior_label(p), " ~ ", p$prior, "\nFunction 'default_prior' might be helpful to you."
-      )
-    }
-    if (!is.na(p$ub) || (!is.na(p$lb) && !(p$class %in% c("sd", "sigma") && p$lb == "0"))) {
-      stop2("Bounded priors are not supported by metabeta (class '", p$class, "').")
-    }
-    table$prior[row] <- p$prior
-    table$source[row] <- "user"
-  }
-
-  # Rows are sorted class, group, coef, so a class-wide row comes before group rows.
-  for (i in which(table$source == "user" & !nzchar(table$coef))) {
-    same_class <- table$class == table$class[i]
-    covered <- if (nzchar(table$group[i])) {
-      same_class & table$group == table$group[i] & nzchar(table$coef)
-    } else {
-      same_class & (nzchar(table$coef) | nzchar(table$group))
-    }
-    covered <- covered & table$source != "user"
-    table$prior[covered] <- table$prior[i]
-    table$source[covered] <- "(vectorized)"
-  }
-  table
-}
-
-# The prior string of one parameter.
-prior_of <- function(table, class, coef = "", group = "") {
-  table$prior[table$class == class & table$coef == coef & table$group == group]
-}
+# Priors for Python ------------------------------------------------------------------
 
 # Parse a prior string such as "student_t(5, 0, 2.5)" into list(dist, args).
 parse_prior <- function(string) {
@@ -238,7 +141,8 @@ parse_prior <- function(string) {
 
 # The distribution of a prior, checked against those the network was trained on.
 # Location priors (b, Intercept): normal or student_t(5). Scale priors (sd, sigma):
-# half-normal, half-student_t(5) or exponential. Returns family code, location and scale.
+# half-normal, half-student_t(5) or exponential. Returns Python's family name, location and
+# scale.
 prior_family <- function(string, parameter, kind = c("location", "scale")) {
   kind <- match.arg(kind)
   p <- parse_prior(string)
@@ -253,71 +157,107 @@ prior_family <- function(string, parameter, kind = c("location", "scale")) {
   if (kind == "scale" && p$dist != "exponential" && p$args$mu != 0) {
     stop2("Priors of standard deviations must be centered at zero (parameter '", parameter, "' has '", string, "').")
   }
+  half <- if (kind == "scale") "half" else ""
   switch(p$dist,
-    normal = list(family = 0L, location = p$args$mu, scale = p$args$sigma),
-    student_t = list(family = 1L, location = p$args$mu, scale = p$args$sigma),
-    exponential = list(family = 2L, location = 0, scale = 1 / p$args$lambda)
+    normal = list(family = paste0(half, "normal"), location = p$args$mu, scale = p$args$sigma),
+    student_t = list(family = paste0(half, "student"), location = p$args$mu, scale = p$args$sigma),
+    exponential = list(family = "exponential", location = 0, scale = 1 / p$args$lambda)
   )
 }
 
-# Prior hyperparameters on the network's scale, the prior keys of metabeta's coercePriors().
-#
-# Every prior is a location-scale family, so the linear maps of design.R carry over
-# exactly: a slope b_k = b*_k * y_sd / x_scale_k, the intercept = b*_0 * y_sd + y_mean,
-# a standard deviation sd_k = sd*_k * y_sd / z_scale_k and sigma = sigma* * y_sd.
-model_hyper <- function(design, table) {
-  ffx <- lapply(design$b_names, function(k) {
-    if (k == "Intercept") {
-      class <- if (design$int_type == "centered") "Intercept" else "b"
-      p <- prior_family(prior_of(table, class, if (class == "b") k else ""), k, "location")
-      p$location <- (p$location - design$y_mean) / design$y_sd
-      p$scale <- p$scale / design$y_sd
-    } else {
-      p <- prior_family(prior_of(table, "b", k), paste0("b_", k), "location")
-      p$location <- p$location * design$x_scales[[k]] / design$y_sd
-      p$scale <- p$scale * design$x_scales[[k]] / design$y_sd
+# The user's brms priors as Python's prior dictionary (fixed, random_sd, sigma_eps, corr_rfx)
+# in the data's units, so every default is Python's. As in brms, a prior on a class or a
+# group covers the coefficients without a prior of their own: Python reads the entries in
+# order, so a coefficient's own prior replaces the class's or comes after it.
+python_priors <- function(prior, model) {
+  if (is.null(prior)) return(NULL)
+  if (!is.brmsprior(prior)) stop2("Argument 'prior' must be created by prior() or set_prior().")
+  prior$class[prior$class == "L"] <- "cor"
+  prior$prior <- sub("^lkj_corr_cholesky\\(", "lkj(", prior$prior)
+  prior <- prior[order(nzchar(prior$coef), nzchar(prior$group)), ]
+  fixed <- list()
+  random_sd <- list()
+  out <- list()
+  for (i in seq_len(nrow(prior))) {
+    p <- prior[i, ]
+    if (!is.na(p$ub) || (!is.na(p$lb) && !(p$class %in% c("sd", "sigma") && p$lb == "0"))) {
+      stop2("Bounded priors are not supported by metabeta (class '", p$class, "').")
     }
-    p
-  })
-  sds <- lapply(design$re_names, function(k) {
-    p <- prior_family(prior_of(table, "sd", k, design$group), paste0("sd_", design$group, "__", k), "scale")
-    p$scale <- p$scale * design$z_scales[[k]] / design$y_sd
-    p
-  })
-  if (length(unique(sapply(ffx, `[[`, "family"))) > 1) {
+    keys <- prior_keys(p, model)
+    if (!length(keys) || nzchar(p$resp) || nzchar(p$dpar) || nzchar(p$nlpar)) {
+      stop2(
+        "The following priors do not correspond to any model parameter: \n",
+        prior_label(p), " ~ ", p$prior, "\nFunction 'default_prior' might be helpful to you."
+      )
+    }
+    if (p$class %in% c("b", "Intercept")) {
+      f <- prior_family(p$prior, prior_label(p), "location")
+      fixed$family <- c(fixed$family, f$family)
+      for (k in keys) fixed[[k]] <- list(nu = f$location, tau = f$scale)
+    } else if (p$class == "sd") {
+      f <- prior_family(p$prior, prior_label(p), "scale")
+      random_sd$family <- c(random_sd$family, f$family)
+      for (k in keys) random_sd[[k]] <- list(tau = f$scale)
+    } else if (p$class == "sigma") {
+      f <- prior_family(p$prior, "sigma", "scale")
+      out$sigma_eps <- list(family = f$family, tau = f$scale)
+    } else {
+      eta <- parse_prior(p$prior)
+      if (eta$dist != "lkj") stop2("The prior of the correlations must be lkj(eta) (got '", p$prior, "').")
+      out$corr_rfx <- list(eta = eta$args$eta)
+    }
+  }
+  if (length(unique(fixed$family)) > 1) {
     stop2("metabeta requires all population-level priors (classes 'b' and 'Intercept') to come from the same family.")
   }
-  if (length(unique(sapply(sds, `[[`, "family"))) > 1) {
+  if (length(unique(random_sd$family)) > 1) {
     stop2("metabeta requires the priors of all group-level standard deviations (class 'sd') to come from the same family.")
   }
+  if (length(fixed)) fixed$family <- fixed$family[1]
+  if (length(random_sd)) random_sd$family <- random_sd$family[1]
+  c(if (length(fixed)) list(fixed = fixed), if (length(random_sd)) list(random_sd = random_sd), out)
+}
 
-  hyper <- list(
-    nu_ffx = sapply(ffx, `[[`, "location")[design$perm],
-    tau_ffx = sapply(ffx, `[[`, "scale")[design$perm],
-    family_ffx = ffx[[1]]$family,
-    tau_rfx = sapply(sds, `[[`, "scale"),
-    family_sigma_rfx = sds[[1]]$family,
-    eta_rfx = 0  # 0 means uncorrelated group-level effects
+# Python's names of the parameters a prior row covers: Python's terms for a class or a group
+# (a categorical column stands for its dummies), its coefficient's name otherwise.
+prior_keys <- function(p, model) {
+  group_ok <- !nzchar(p$group) || p$group == model$group
+  switch(p$class,
+    b = if (!nzchar(p$group)) {
+      if (nzchar(p$coef)) python_coef(p$coef, model$fixed_terms, model) else model$fixed_terms
+    },
+    Intercept = if (!nzchar(p$group) && !nzchar(p$coef) && model$intercept) "Intercept",
+    sd = if (group_ok) {
+      if (nzchar(p$coef)) python_coef(p$coef, model$random_terms, model) else model$random_terms
+    },
+    sigma = if (!nzchar(p$group) && !nzchar(p$coef) && model$likelihood == "gaussian") "sigma",
+    cor = if (group_ok && !nzchar(p$coef) && model$correlated && length(model$random_terms) > 1) "cor"
   )
-  if (design$correlated) {
-    p <- parse_prior(prior_of(table, "cor", group = design$group))
-    if (p$dist != "lkj") stop2("The prior of the correlations must be lkj(eta) (got '", p$string, "').")
-    hyper$eta_rfx <- p$args$eta
-  }
-  if (design$likelihood == "gaussian") {
-    p <- prior_family(prior_of(table, "sigma"), "sigma", "scale")
-    hyper$tau_eps <- p$scale / design$y_sd
-    hyper$family_sigma_eps <- p$family
-  }
-  hyper
+}
+
+# Python's name of the coefficient brms calls `coef` among the coefficients of `terms`.
+python_coef <- function(coef, terms, model) {
+  candidates <- unlist(lapply(terms, function(term) {
+    out <- ""
+    for (part in strsplit(term, ":", fixed = TRUE)[[1]]) {
+      own <- if (part %in% model$categorical) paste0(part, "_", unique(as.character(model$data[[part]]))) else part
+      out <- as.vector(outer(out, own, function(a, b) ifelse(nzchar(a), paste0(a, ":", b), b)))
+    }
+    out
+  }))
+  candidates[vapply(candidates, brms_coef, "", categorical = model$categorical) == coef]
 }
 
 # User interface ---------------------------------------------------------------------
 
 #' Default priors of metabeta models
 #'
-#' The priors metabeta uses by default, in the format of \pkg{brms}: weakly
-#' informative normal priors scaled to the data (flat priors are not supported).
+#' The priors metabeta uses by default, in the format of \pkg{brms} and in the
+#' data's units: Python's weakly informative priors scaled to the data (flat
+#' priors are not supported). Column `at` names the predictors at whose means a
+#' prior applies where \pkg{brms} would apply it at 0: the intercept, a main
+#' effect of a product, and beside random slopes the random intercept's SD and
+#' the correlations.
 #'
 #' @param object,formula A model formula (or `brmsformula`), or a fitted model.
 #' @param data A data frame containing all model variables.
@@ -334,12 +274,12 @@ default_prior <- function(object, ...) UseMethod("default_prior")
 default_prior.default <- function(object, data, family = gaussian(), autocor = NULL,
                                   data2 = NULL, knots = NULL, drop_unused_levels = TRUE,
                                   sparse = NULL, ...) {
-  default_priors(prepare_model(object, data, family, drop_unused_levels)$design)
+  prior_table(translate_model(object, data, family))
 }
 
 #' @rdname default_prior
 #' @export
-default_prior.metabetafit <- function(object, ...) default_priors(object$metabeta$design)
+default_prior.metabetafit <- function(object, ...) prior_table(object$metabeta$model)
 
 #' @rdname default_prior
 #' @export
@@ -357,14 +297,76 @@ get_prior <- function(formula, ...) default_prior(formula, ...)
 #' @export
 validate_prior <- function(prior, formula, data, family = gaussian(), sample_prior = "no",
                            data2 = NULL, knots = NULL, drop_unused_levels = TRUE, ...) {
-  design <- prepare_model(formula, data, family, drop_unused_levels)$design
-  table <- resolve_priors(design, prior)
-  model_hyper(design, table)  # checks that metabeta supports the priors
-  table
+  model <- translate_model(formula, data, family)
+  model$priors <- python_priors(prior, model)
+  prior_table(model, prior)
 }
 
 #' @export
 prior_summary.metabetafit <- function(object, all = TRUE, ...) {
-  # like brms, the short form lists the prior statements, not every parameter they cover
-  if (all) object$prior else object$prior[nzchar(object$prior$prior) & object$prior$source != "(vectorized)", ]
+  if (all) object$prior else object$prior[nzchar(object$prior$prior), ]
+}
+
+# The prior of every parameter, from Python's prior table (Api.priorTable), as brms lists
+# it: one row per class, group and coefficient, the user's statements marked as in brms.
+# Column `at` states where Python's prior applies at the predictors' means, not at 0.
+prior_table <- function(model, user_prior = NULL) {
+  table <- tryCatch(
+    python_prior_table(model$data, model$python_formula, model$priors, model$likelihood),
+    error = explain_python_error
+  )
+  g <- model$group
+  n <- function(x) signif(x, 4)
+  row <- function(prior, class, coef = "", group = "", lb = "", at = "") {
+    data.frame(prior = prior, class = class, coef = coef, group = group, lb = lb, ub = "", source = "default", at = at)
+  }
+  rows <- list(row("", "sd", lb = "0"), row("", "sd", group = g, lb = "0"))
+  for (i in seq_len(nrow(table))) {
+    r <- table[i, ]
+    p <- r$parameter
+    prior <- switch(r$family,
+      normal = sprintf("normal(%s, %s)", n(r$location), n(r$scale)),
+      student = sprintf("student_t(%s, %s, %s)", r$df, n(r$location), n(r$scale)),
+      halfnormal = sprintf("normal(0, %s)", n(r$scale)),
+      halfstudent = sprintf("student_t(%s, 0, %s)", r$df, n(r$scale)),
+      exponential = sprintf("exponential(%s)", n(1 / r$scale)),
+      lkj = sprintf("lkj(%s)", n(r$eta))
+    )
+    rows <- c(rows, if (p == "Intercept") {
+      list(row(prior, "Intercept", at = r$at))
+    } else if (p == "\u03c3_Residual") {
+      list(row(prior, "sigma", lb = "0"))
+    } else if (startsWith(p, "\u03c3_")) {
+      list(row(prior, "sd", brms_coef(substring(p, 3), model$categorical), g, lb = "0", at = r$at))
+    } else if (startsWith(p, "Corr(")) {
+      # one LKJ prior on all correlations
+      if (!any(vapply(rows, function(x) x$class == "cor", TRUE))) list(row(prior, "cor", at = r$at), row(prior, "cor", group = g, at = r$at))
+    } else {
+      list(row(prior, "b", brms_coef(p, model$categorical), at = r$at))
+    })
+  }
+  if (any(vapply(rows, function(x) x$class == "b", TRUE))) rows <- c(list(row("", "b")), rows)
+  out <- do.call(rbind, rows)
+  out <- out[order(tolower(out$class), nzchar(out$group), nzchar(out$coef), seq_len(nrow(out))), ]
+  new_brmsprior(mark_user_priors(out, user_prior))
+}
+
+# Mark the rows the user's priors set as brms does: "user" on the row a statement names,
+# "(vectorized)" on the rows a class or group statement covers.
+mark_user_priors <- function(table, prior) {
+  if (is.null(prior)) return(table)
+  prior$class[prior$class == "L"] <- "cor"
+  prior <- prior[order(nzchar(prior$coef), nzchar(prior$group)), ]
+  for (i in seq_len(nrow(prior))) {
+    p <- prior[i, ]
+    named <- table$class == p$class & table$coef == p$coef & table$group == p$group
+    table$prior[named] <- p$prior
+    table$source[named] <- "user"
+    if (!nzchar(p$coef)) {
+      covered <- table$class == p$class & (nzchar(table$coef) | nzchar(table$group)) & table$source != "user"
+      if (nzchar(p$group)) covered <- covered & table$group == p$group
+      table$source[covered] <- "(vectorized)"
+    }
+  }
+  table
 }

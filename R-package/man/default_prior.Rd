@@ -42,6 +42,10 @@ get_prior(formula, ...)
 An object of class \code{brmsprior}.
 }
 \description{
-The priors metabeta uses by default, in the format of \pkg{brms}: weakly
-informative normal priors scaled to the data (flat priors are not supported).
+The priors metabeta uses by default, in the format of \pkg{brms} and in the
+data's units: Python's weakly informative priors scaled to the data (flat
+priors are not supported). Column \code{at} names the predictors at whose means a
+prior applies where \pkg{brms} would apply it at 0: the intercept, a main
+effect of a product, and beside random slopes the random intercept's SD and
+the correlations.
 }
