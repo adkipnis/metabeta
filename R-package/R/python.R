@@ -1,8 +1,9 @@
 # Bridge to the metabeta Python package.
 #
 # R translates the brms model and hands `Api.sample()` the data frame, Python's formula and
-# the priors in the data's units; Python owns the rest. A fitted model holds plain R arrays of
-# Python's draws, so it can be saved with saveRDS().
+# the priors in the data's units; Python owns the rest. A fitted model holds R arrays of Python's
+# draws and, for the session, Python's result, from which its predictions come; a fit read back by
+# readRDS() rebuilds the result by refitting with its seed.
 
 .metabeta <- new.env(parent = emptyenv())
 
@@ -156,8 +157,30 @@ python_sample <- function(data, formula, priors, family, n_samples, refine, rand
     burnin = reticulate::import("metabeta.posthoc.metropolis")$IMH_BURNIN,
     safeguards = first_values(sg[setdiff(names(sg), "ess")]),
     evidence = if (evidence) first_values(result$evidence),
-    report = report
+    report = report,
+    result = result
   )
+}
+
+# Api.predict (kind "linear", "mean" or "response") or, for kind "loglik", Api.logLik of a fit's
+# Python result on `data` (NULL: the fitted rows), as a draws x rows matrix of all of Python's
+# draws; `mock$predict` and `mock$log_lik` stand in for them in tests. Python's seed comes from
+# R's random numbers, so set.seed() makes predictions reproducible.
+python_predict <- function(x, data, kind, random) {
+  result <- python_result(x)
+  seed <- sample.int(.Machine$integer.max, 1)
+  mock <- getOption("metabeta.sampler")
+  values <- if (!is.null(mock)) {
+    if (kind == "loglik") mock$log_lik(result, data, random, seed) else mock$predict(result, data, kind, random, seed)
+  } else {
+    api <- network(x$metabeta$model$likelihood)
+    without_python_warnings(if (kind == "loglik") {
+      api$logLik(result, data, random = random, seed = seed)
+    } else {
+      api$predict(result, data, kind = kind, random = random, seed = seed)
+    })
+  }
+  unname(as.matrix(values))
 }
 
 # Python's prior table (Api.priorTable) of the model, with the priors in the data's units;
