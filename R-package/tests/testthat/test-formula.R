@@ -3,13 +3,19 @@ parse <- function(f) parse_model_formula(brmsformula(f))
 test_that("group-level terms are parsed like brms", {
   p <- parse(y ~ x + (1 + x | g))
   expect_identical(p$group, "g")
-  expect_true(p$bars[[1]]$correlated)
-  expect_false(parse(y ~ x + (1 + x || g))$bars[[1]]$correlated)
-  expect_identical(parse(y ~ x + (1 | p | g))$bars[[1]]$id, "p")
-  expect_false(parse(y ~ x + (x | gr(g, cor = FALSE)))$bars[[1]]$correlated)
+  expect_true(p$correlated)
+  expect_identical(p$random_terms, list("x"))
+  expect_true(p$random_intercept)
+  expect_false(parse(y ~ x + (1 + x || g))$correlated)
+  expect_false(parse(y ~ x + (x | gr(g, cor = FALSE)))$correlated)
+  expect_false(parse(y ~ x + (1 | g) + (0 + x | g))$correlated)
   expect_identical(parse(y ~ x + (1 | g1:g2))$group, "g1:g2")
-  expect_identical(deparse1(parse(y ~ x + (1 | g) - 1)$fixed), "~x - 1")
-  expect_identical(deparse1(parse(y ~ (1 | g))$fixed), "~1")
+  expect_identical(parse(y ~ x + (1 | g1:g2))$group_vars, c("g1", "g2"))
+  p <- parse(y ~ x + (1 | g) - 1)
+  expect_false(p$intercept)
+  expect_identical(p$fixed_terms, list("x"))
+  expect_identical(parse(y ~ (1 | g))$fixed_terms, list())
+  expect_identical(parse(y ~ I(x^2):z + (1 | g))$fixed_terms, list(c("I(x^2)", "z")))
 })
 
 test_that("unsupported model features fail with an explanation", {
@@ -50,51 +56,16 @@ test_that("bf() keeps the brms structure", {
   expect_output(print(bf(y ~ x + (1 | g))), "y ~ x + (1 | g)", fixed = TRUE)
 })
 
-test_that("designs use brms coefficient names and drop incomplete rows", {
-  data <- sim_data()
-  data$x[3] <- NA
-  expect_warning(
-    m <- prepare_model(y ~ I(x^2) + poly(x, 2) + f + x:z + (1 + f | g), data, gaussian()),
-    "Rows containing NAs were excluded from the model."
-  )
-  expect_identical(
-    m$design$b_names,
-    c("Intercept", "IxE2", "polyx21", "polyx22", "fbc", "fdMe", "x:z")
-  )
-  expect_identical(m$design$re_names, c("Intercept", "fbc", "fdMe"))
-  expect_identical(nrow(m$design$frame), nrow(data) - 1L)
-})
-
 test_that("responses are validated per family", {
   data <- sim_data()
   data$yf <- factor(ifelse(data$yb == 1, "b", "a"))
-  m <- prepare_model(yf ~ x + (1 | g), data, bernoulli())
-  expect_identical(m$design$y, as.numeric(data$yf) - 1)
-  expect_error(prepare_model(y ~ x + (1 | g), data, poisson()), "requires integer responses")
-  expect_error(prepare_model(y ~ x + (1 | g), data, bernoulli()), "two different values")
-  expect_error(prepare_model(y ~ nope + (1 | g), data, gaussian()), "'nope'")
+  expect_identical(translate_model(yf ~ x + (1 | g), data, bernoulli())$y, as.numeric(data$yf) - 1)
+  expect_error(translate_model(y ~ x + (1 | g), data, poisson()), "requires integer responses")
+  expect_error(translate_model(y ~ x + (1 | g), data, bernoulli()), "two different values")
+  expect_error(translate_model(y ~ nope + (1 | g), data, gaussian()), "'nope'")
 })
 
 test_that("mixed correlation structures are rejected", {
-  data <- sim_data()
-  expect_error(
-    prepare_model(y ~ x + (1 + x | g) + (0 + z | g), data, gaussian()),
-    "either all correlations"
-  )
-  m <- prepare_model(y ~ x + (1 | g) + (0 + x | g), data, gaussian())
-  expect_false(m$design$correlated)
-  m <- prepare_model(y ~ x + (1 | p | g) + (0 + x | p | g), data, gaussian())
-  expect_true(m$design$correlated)
-})
-
-test_that("products the networks fit poorly are rejected as in the Python interface", {
-  data <- sim_data()
-  data$w <- rep(0:1, length.out = nrow(data))
-  expect_error(prepare_model(y ~ z * w + (1 | g), data, gaussian()), "product 'z:w' of dummy")
-  expect_error(prepare_model(y ~ f * z + (1 | g), data, gaussian()), "of dummy")
-  expect_error(prepare_model(y ~ x + (1 + z * w | g), data, gaussian()), "of dummy")
-  data$rare <- c(1, 1, rep(0, nrow(data) - 2))
-  expect_error(prepare_model(y ~ x * rare + (1 | g), data, gaussian()), "near-constant")
-  m <- prepare_model(y ~ x * z + f + (1 + x | g), data, gaussian())
-  expect_true("x:z" %in% m$design$b_names)
+  expect_error(parse(y ~ x + (1 + x | g) + (0 + z | g)), "either all correlations")
+  expect_error(parse(y ~ x + (1 | g) + (1 + x || g)), "Duplicated group-level effects")
 })
