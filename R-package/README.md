@@ -20,10 +20,10 @@ fit <- mb(Reaction ~ Days + (Days | Subject), data = sleepstudy)
 summary(fit)
 ```
 
-The [demo notebook](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb)
+The [demo notebook](https://github.com/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
 continues this example with priors, a comparison with brms, predictions and Bayes factors.
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
 
 ## Installation
 
