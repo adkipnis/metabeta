@@ -180,6 +180,12 @@ print(mb.posteriorSummary(refit))
 
 </details>
 
+<details>
+<summary><b>Why is the logo a fish?</b></summary>
+
+The fish in our logo is a [betta](https://en.wikipedia.org/wiki/Siamese_fighting_fish). A meta-betta. Pretty clever, eh?
+
+</details>
 
 
 
