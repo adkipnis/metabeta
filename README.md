@@ -192,13 +192,13 @@ fit <- brm(Reaction ~ Days + (Days | Subject), data = lme4::sleepstudy)
 summary(fit)
 ```
 
-The first fit installs Python, the `metabeta` Python package and the network by itself (a few
-minutes, once). See the
-[R package's README](https://github.com/adkipnis/metabeta/blob/main/R-package/README.md) for the
-supported models, how they map onto brms and what to pay attention to. Its
-[validation](https://github.com/adkipnis/metabeta/tree/main/R-package/validation) folder holds a
-notebook that reruns the paper's metabeta results from R, and a comparison with the reported
-results of eleven published brms analyses run with metabeta instead.
+- **First fit:** installs Python, the `metabeta` Python package and the network by itself, once.
+- **Guide:** the [R package's README](https://github.com/adkipnis/metabeta/blob/main/R-package/README.md)
+  lists the supported models, how they map onto brms and what to watch.
+- **Validation:** [a notebook](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/reproduce-paper)
+  reruns the paper's metabeta results from R, and
+  [eleven published brms analyses](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/brms-projects)
+  rerun with metabeta in place of brms.
 
 ## Contributing
 
