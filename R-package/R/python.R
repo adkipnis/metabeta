@@ -11,7 +11,7 @@
   # Declare the Python dependency, so that reticulate installs Python and metabeta by
   # itself the first time they are needed. This has no effect when the user chose an
   # interpreter (RETICULATE_PYTHON, use_python(), ...).
-  requirement <- getOption("metabeta.python_requirement", "metabeta>=0.6.0")
+  requirement <- getOption("metabeta.python_requirement", "metabeta>=0.9.0")
   try(reticulate::py_require(requirement, python_version = ">=3.12"), silent = TRUE)
 }
 
@@ -84,10 +84,10 @@ import_api <- function() {
   })
   api <- imported$module
   version <- imported$version
-  if (utils::compareVersion(version, "0.6.0") < 0) {
+  if (utils::compareVersion(version, "0.9.0") < 0) {
     stop2(
       "The 'metabeta' Python package in ", reticulate::py_config()$python, " is version ",
-      version, "; the R interface needs version 0.6.0 or later: pip install -U metabeta"
+      version, "; the R interface needs version 0.9.0 or later: pip install -U metabeta"
     )
   }
   api
@@ -115,15 +115,9 @@ def import_installed(name):
   list(module = reticulate::import(module), version = version)
 }
 
-# metabeta runs a fixed number of independent Metropolis-Hastings chains, the module
-# constant IMH_N_CHAINS; brm()'s `chains` sets it for the duration of one call.
-with_imh_chains <- function(chains, code) {
-  module <- reticulate::import("metabeta.models.api")
-  old <- module$IMH_N_CHAINS
-  reticulate::py_set_attr(module, "IMH_N_CHAINS", as.integer(chains))
-  on.exit(reticulate::py_set_attr(module, "IMH_N_CHAINS", old))
-  code
-}
+# metabeta runs IMH_N_CHAINS (metabeta/posthoc/metropolis.py) independent Metropolis-Hastings
+# chains and returns their draws chain-major.
+IMH_CHAINS <- 4L
 
 # The design as a model dataset of metabeta's Api, padded to the dimensions of the
 # submodel it is routed to. Rows are ordered by group, as the collator expects.
@@ -163,22 +157,22 @@ LIKELIHOOD_CODES <- c(gaussian = 0L, bernoulli = 1L, poisson = 2L)
 # ffx (S x d), sigma_rfx (S x q), corr_rfx (S x q x q), rfx (m x S x q), sigma_eps (S,
 # gaussian only), method ("imh" or "flow"), burnin, safeguards and, with
 # `evidence = TRUE`, evidence (log marginal likelihood of the standardized outcomes).
-sample_network <- function(design, hyper, likelihood, n_samples, chains, refine, seed,
+sample_network <- function(design, hyper, likelihood, n_samples, refine, seed,
                            evidence = FALSE, random_walk = FALSE) {
   # Tests can replace the network with an R function of the same arguments.
   sampler <- getOption("metabeta.sampler")
   if (is.function(sampler)) {
-    return(sampler(design, hyper, likelihood, n_samples, chains, refine, seed, evidence, random_walk))
+    return(sampler(design, hyper, likelihood, n_samples, refine, seed, evidence, random_walk))
   }
   api <- network(likelihood)
-  result <- without_python_warnings(with_imh_chains(chains, api$sample(
+  result <- without_python_warnings(api$sample(
     model_dataset(api, design, hyper, likelihood),
     n_samples = as.integer(n_samples),
     refine = refine,
     random_walk = random_walk && refine,
     evidence = evidence,
     seed = as.integer(seed)
-  )))
+  ))
   d <- ncol(design$X)
   q <- ncol(design$Z)
   m <- max(design$groups) + 1L
@@ -190,7 +184,7 @@ sample_network <- function(design, hyper, likelihood, n_samples, chains, refine,
     sigma_rfx = matrix(draws(p$sigma_rfx)[1, , seq_len(q)], nrow = n_samples),
     rfx = array(draws(p$rfx)[1, seq_len(m), , seq_len(q)], dim = c(m, n_samples, q)),
     method = if (!is.null(sg$accept_rate)) "imh" else "flow",
-    burnin = reticulate::import("metabeta.models.api")$IMH_BURNIN,
+    burnin = reticulate::import("metabeta.posthoc.metropolis")$IMH_BURNIN,
     safeguards = first_values(sg[setdiff(names(sg), "ess")])
   )
   # eta_rfx = 0 encodes uncorrelated effects, whose correlation dimensions carry no posterior
@@ -218,7 +212,7 @@ report_safeguards <- function(out, n_samples) {
       sprintf("The Metropolis-Hastings acceptance rate is low (%.2f): ", sg$accept_rate),
       "the network's proposal fits this posterior poorly and the draws may be under-dispersed. ",
       sprintf("Consider at least %d post-warmup draws ", as.integer(sg$suggested_n_samples)),
-      "(increase 'iter' or 'chains'), or fit the model with brms instead."
+      "(increase 'iter'), or fit the model with brms instead."
     )
   }
   if (out$method == "imh" && isTRUE(sg$ess_flag) && !moved) {
@@ -242,12 +236,37 @@ report_safeguards <- function(out, n_samples) {
       "caution or fit the model with brms instead."
     )
   }
+  if (isTRUE(sg$prior_flag)) {
+    warning2(
+      "Priors outside the range metabeta's networks were trained on (on the standardized ",
+      "scale): ", prior_terms(sg$prior_outside), ". The network extrapolates there, so the ",
+      "posterior can be off. Check the results with brms, or choose priors inside that range."
+    )
+  }
+  if (isTRUE(sg$size_flag)) {
+    warning2(
+      "The data are larger than metabeta's networks were trained on: ", sg$size_outside,
+      " (m: groups, n_i: observations per group, n: observations). The network extrapolates ",
+      "there, so the posterior can be off. Check the results with brms."
+    )
+  }
   if (out$method == "flow" && n_samples < 64) {
     message(
       "Fewer than 64 draws were requested, so the network posterior was returned without ",
       "Metropolis-Hastings refinement."
     )
   }
+}
+
+# The brms prior each hyperparameter of metabeta's priors belongs to.
+PRIOR_TERMS <- c(
+  nu_ffx = "location of b or Intercept", tau_ffx = "scale of b or Intercept",
+  tau_rfx = "scale of sd", tau_eps = "scale of sigma", eta_rfx = "eta of cor"
+)
+
+prior_terms <- function(outside) {
+  for (key in names(PRIOR_TERMS)) outside <- gsub(key, PRIOR_TERMS[[key]], outside, fixed = TRUE)
+  outside
 }
 
 # Translate the router's "outside the checkpoint's limits" error into a readable message.
@@ -259,6 +278,6 @@ explain_python_error <- function(e) {
   stop2(
     "The data lie outside the range metabeta's networks were trained on: ", misfit,
     "\n(d: population-level coefficients, q: group-level coefficients, m: groups, ",
-    "n_i: observations per group). Use brms::brm() for this model."
+    "n_i: observations per group, n: observations). Use brms::brm() for this model."
   )
 }
