@@ -67,9 +67,7 @@ well, \code{"only"} to draw from the prior only.}
 
 \item{sparse, knots, save_ranef, save_mevars, init, inits, cores, threads, opencl, normalize, backend, future, silent, save_model, stan_model_args, rename}{Ignored.}
 
-\item{drop_unused_levels}{Drop unused factor levels? Group-level effects of
-unused levels of the grouping factor are drawn from their population
-distribution.}
+\item{drop_unused_levels}{Ignored: metabeta always drops unused factor levels.}
 
 \item{fit}{A previous fit whose formula, data, family and priors are reused.}
 

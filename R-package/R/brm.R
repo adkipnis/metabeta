@@ -26,9 +26,7 @@
 #'   defaults listed by [get_prior()].
 #' @param sample_prior `"yes"` to store prior draws as variables `prior_*` as
 #'   well, `"only"` to draw from the prior only.
-#' @param drop_unused_levels Drop unused factor levels? Group-level effects of
-#'   unused levels of the grouping factor are drawn from their population
-#'   distribution.
+#' @param drop_unused_levels Ignored: metabeta always drops unused factor levels.
 #' @param fit A previous fit whose formula, data, family and priors are reused.
 #' @param chains,iter,warmup,thin The model yields
 #'   `chains * ceiling((iter - warmup) / thin)` draws. With
@@ -98,7 +96,10 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   if (chains < 1 || thin < 1 || warmup < 0 || iter <= warmup) {
     stop2("Arguments 'chains' and 'thin' must be positive and 'iter' larger than 'warmup'.")
   }
-  if (algorithm == "sampling" && sample_prior != "only" && chains != IMH_CHAINS) {
+  if (sample_prior == "only") {
+    stop2("metabeta cannot draw from the prior alone (sample_prior = 'only'). Use brms::brm() for prior predictive checks.")
+  }
+  if (algorithm == "sampling" && chains != IMH_CHAINS) {
     warning2("metabeta runs ", IMH_CHAINS, " Metropolis-Hastings chains, so 'chains = ", chains, "' is ignored.")
     chains <- IMH_CHAINS
   }
@@ -112,13 +113,12 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   }
 
   # the model
-  model <- prepare_model(formula, data, family, drop_unused_levels, family_given)
-  prior_table <- resolve_priors(model$design, prior)
-  hyper <- model_hyper(model$design, prior_table)
-  if (!is.null(cached) && !needs_refit(cached, model, prior_table)) return(cached)
+  model <- translate_model(formula, data, family, family_given)
+  model$priors <- python_priors(prior, model)
+  if (!is.null(cached) && !needs_refit(cached, model, prior)) return(cached)
 
-  out <- new_metabetafit(model, prior_table, prior, data_name, algorithm, file)
-  out$metabeta$hyper <- hyper
+  out <- new_metabetafit(model, prior, data_name, algorithm, file)
+  out$prior <- prior_table(model, prior)
   out$metabeta$sample_prior <- sample_prior
   out$metabeta$random_walk <- isTRUE(control$random_walk %||% getOption("metabeta.random_walk", FALSE))
   out$metabeta$compute_evidence <- isTRUE(save_pars$all) || isTRUE(save_all_pars)
@@ -129,71 +129,55 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   out
 }
 
-# Parse formula and family, and build the design.
-prepare_model <- function(formula, data, family, drop_unused_levels = TRUE, family_given = TRUE) {
-  bform <- brmsformula(formula)
-  # as in brms, a family set in bf() is used unless brm() was given one explicitly
-  if (is.null(bform$family) || family_given) bform$family <- validate_family(family)
-  spec <- parse_model_formula(bform)
-  design <- build_design(spec, data, bform$family, environment(bform$formula), drop_unused_levels)
-  list(formula = bform, family = bform$family, design = design)
-}
-
-needs_refit <- function(cached, model, prior_table) {
+needs_refit <- function(cached, model, prior) {
   !identical(deparse1(cached$formula$formula), deparse1(model$formula$formula)) ||
     !identical(cached$family$family, model$family$family) ||
-    !identical(as_plain_df(cached$prior), as_plain_df(prior_table)) ||
-    !isTRUE(all.equal(cached$data, model$design$frame, check.attributes = FALSE))
+    !identical(cached$metabeta$user_prior, prior) ||
+    !isTRUE(all.equal(cached$data, model$frame, check.attributes = FALSE))
 }
 
 # A fitted model without draws, with the elements of a brmsfit object.
-new_metabetafit <- function(model, prior_table, user_prior, data_name, algorithm, file) {
-  design <- model$design
-  data <- design$frame
+new_metabetafit <- function(model, user_prior, data_name, algorithm, file) {
+  data <- model$frame
   attr(data, "data_name") <- data_name
-  # description of the group-level effects, as in brms
-  ranef <- data.frame(
-    id = 1, group = design$group, gn = 1L, coef = design$re_names, cn = seq_along(design$re_names),
-    resp = "", dpar = "", nlpar = "", cor = design$correlated, type = "", by = "", cov = "",
-    dist = "gaussian"
-  )
-  attr(ranef, "levels") <- stats::setNames(list(design$levels), design$group)
   structure(
     list(
-      formula = model$formula, data = data, prior = prior_table, data2 = list(),
+      formula = model$formula, data = data, prior = empty_prior(), data2 = list(),
       model = "", algorithm = algorithm, backend = "metabeta", stan_args = list(),
-      fit = NULL, criteria = list(), file = file, family = model$family, ranef = ranef,
+      fit = NULL, criteria = list(), file = file, family = model$family, ranef = NULL,
       data.name = data_name,
       version = list(brms = package_version("2.23.0"), metabeta = utils::packageVersion("metabeta")),
-      metabeta = list(design = design, user_prior = user_prior)
+      metabeta = list(model = model, user_prior = user_prior)
     ),
     class = c("metabetafit", "brmsfit")
   )
 }
 
-# Sample with the network (or from the prior) and store the draws in x$fit.
+# Sample with Python and store the draws, under brms' names, in x$fit.
 add_draws <- function(x, chains, iter, warmup, thin) {
   mb <- x$metabeta
-  design <- mb$design
+  model <- mb$model
   n_iter <- iter - warmup
   n_samples <- chains * n_iter
-  if (mb$sample_prior == "only") {
-    draws <- draws_from_prior(design, x$prior, n_samples)
-    out <- list(method = "prior", burnin = 0, safeguards = list())
-  } else {
-    out <- tryCatch(
-      sample_network(design$model, mb$hyper, design$likelihood, n_samples,
-        refine = x$algorithm == "sampling", seed = mb$seed,
-        evidence = isTRUE(mb$compute_evidence) && n_samples >= 64, random_walk = isTRUE(mb$random_walk)),
-      error = explain_python_error
-    )
-    report_safeguards(out, n_samples)
-    draws <- back_transform(design, out)
-  }
+  out <- tryCatch(
+    python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
+      refine = x$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
+      evidence = isTRUE(mb$compute_evidence) && n_samples >= 64, seed = mb$seed),
+    error = explain_python_error
+  )
+  report_data_changes(out$report, names(model$data))
+  report_safeguards(out, n_samples)
+  variables <- brms_variables(model, out)
+  if (mb$sample_prior == "yes") variables <- c(variables, prior_variables(model, x$prior, n_samples))
 
-  variables <- brms_variables(design, draws)
-  if (mb$sample_prior == "yes") variables <- c(variables, prior_variables(design, x$prior, n_samples))
-  variables$lprior <- log_prior(design, x$prior, draws)
+  # the group-level effects, described as in brms
+  prefix <- paste0("sd_", model$group, "__")
+  re <- substring(names(variables)[startsWith(names(variables), prefix)], nchar(prefix) + 1)
+  x$ranef <- data.frame(
+    id = 1, group = model$group, gn = 1L, coef = re, cn = seq_along(re), resp = "", dpar = "",
+    nlpar = "", cor = model$correlated && length(re) > 1, type = "", by = "", cov = "", dist = "gaussian"
+  )
+  attr(x$ranef, "levels") <- stats::setNames(list(model$levels), model$group)
 
   # The draws are chain-major: chain c holds draws (c - 1) * n_iter + 1:n_iter.
   M <- do.call(cbind, variables)
@@ -207,76 +191,48 @@ add_draws <- function(x, chains, iter, warmup, thin) {
   x
 }
 
-# From the network's draws to brms' draws -------------------------------------------
+# From Python's draws to brms' --------------------------------------------------------
 
-# Undo the linear maps of design.R draw by draw. Returns b (S x d), Intercept (the
-# intercept at the predictor means, S), sd and cor of the group-level effects (and,
-# for the priors, sd_c and cor_c before uncentering), sigma (S) and r (levels x S x q).
-back_transform <- function(design, out) {
-  y_sd <- design$y_sd
-  b <- matrix(NA_real_, nrow(out$ffx), length(design$b_names), dimnames = list(NULL, design$b_names))
-  b[, design$perm] <- out$ffx
-  b <- sweep(b, 2, y_sd / design$x_scales, "*")
-  intercept <- NULL
-  if (design$int_type != "none") {
-    # intercept = b*_0 * y_sd + y_mean, at the predictor means when the design is centered
-    intercept <- b[, "Intercept"] + design$y_mean
-    b[, "Intercept"] <- intercept - b[, colnames(b) != "Intercept", drop = FALSE] %*% design$x_means[colnames(b) != "Intercept"]
+# Named list of draws in brms' variable order: b_*, sd_*, cor_*, sigma, r_*. A group's
+# effect r is Python's group coefficient minus the fixed effect.
+brms_variables <- function(model, out) {
+  g <- model$group
+  draws <- out$draws
+  names <- names(draws)
+  random <- startsWith(names, "\u03c3_") & names != "\u03c3_Residual"
+  correlation <- startsWith(names, "Corr(")
+  coef <- function(k) brms_coef(k, model$categorical)
+  out_vars <- list()
+  for (k in names[!random & !correlation & names != "\u03c3_Residual"]) out_vars[[paste0("b_", coef(k))]] <- draws[[k]]
+  terms <- substring(names[random], 3)
+  for (k in terms) out_vars[[paste0("sd_", g, "__", coef(k))]] <- draws[[paste0("\u03c3_", k)]]
+  # brms has no correlations of uncorrelated effects; Python's are those at the predictors' zero
+  for (k in names[correlation & model$correlated]) {
+    pair <- strsplit(sub("^Corr\\((.*)\\)$", "\\1", k), ", ", fixed = TRUE)[[1]]
+    out_vars[[paste0("cor_", g, "__", coef(pair[1]), "__", coef(pair[2]))]] <- draws[[k]]
   }
-
-  sd_c <- sweep(out$sigma_rfx, 2, y_sd / design$z_scales, "*")
-  r_c <- out$rfx
-  for (k in seq_along(design$re_names)) r_c[, , k] <- r_c[, , k] * y_sd / design$z_scales[[k]]
-  # r = B r_c; the covariance of r is B Sigma_c B'
-  r <- array(matrix(r_c, ncol = dim(r_c)[3]) %*% t(design$B), dim = dim(r_c))
-  uncentered <- uncenter_cov(sd_c, out$corr_rfx, design$B)
-
-  draws <- list(
-    b = b, Intercept = if (design$int_type == "centered") intercept,
-    sd = uncentered$sd, cor = uncentered$cor, sd_c = sd_c, cor_c = out$corr_rfx,
-    sigma = if (!is.null(out$sigma_eps)) out$sigma_eps * y_sd,
-    r = r
-  )
-  # levels without data: their effects come from the population distribution
-  unobserved <- setdiff(seq_along(design$levels), design$observed)
-  if (length(unobserved)) {
-    all_levels <- array(0, dim = c(length(design$levels), dim(r)[2:3]))
-    all_levels[design$observed, , ] <- r
-    for (l in unobserved) all_levels[l, , ] <- draw_mvn(draws$sd, draws$cor)
-    draws$r <- all_levels
-  }
-  draws
-}
-
-# Standard deviations and correlations of Sigma = B Sigma_c B', draw by draw.
-uncenter_cov <- function(sd_c, cor_c, B) {
-  sd <- sd_c
-  cor <- cor_c
-  for (s in seq_len(nrow(sd_c))) {
-    Sigma <- B %*% (outer(sd_c[s, ], sd_c[s, ]) * cor_c[s, , ]) %*% t(B)
-    sd[s, ] <- sqrt(diag(Sigma))
-    cor[s, , ] <- stats::cov2cor(Sigma)
-  }
-  list(sd = sd, cor = cor)
-}
-
-# Named list of draws in brms' variable order: b_*, sd_*, cor_*, sigma, Intercept, r_*.
-brms_variables <- function(design, draws) {
-  g <- design$group
-  re <- design$re_names
-  out <- list()
-  for (k in design$b_names) out[[paste0("b_", k)]] <- draws$b[, k]
-  for (k in seq_along(re)) out[[paste0("sd_", g, "__", re[k])]] <- draws$sd[, k]
-  if (design$correlated) {
-    for (p in cor_pairs(length(re))) {
-      out[[paste0("cor_", g, "__", re[p[1]], "__", re[p[2]])]] <- draws$cor[, p[1], p[2]]
+  out_vars$sigma <- draws[["\u03c3_Residual"]]
+  groups <- out$groups
+  levels <- gsub("[ \t\r\n]", ".", model$levels)  # as in brms
+  for (k in terms) {
+    for (l in seq_along(levels)) {
+      column <- groups$group == model$levels[l] & groups$term == k
+      out_vars[[paste0("r_", g, "[", levels[l], ",", coef(k), "]")]] <- groups$values[, column] - draws[[k]]
     }
   }
-  out$sigma <- draws$sigma
-  out$Intercept <- draws$Intercept
-  levels <- gsub("[ \t\r\n]", ".", design$levels)  # as in brms
-  for (k in seq_along(re)) {
-    for (l in seq_along(levels)) out[[paste0("r_", g, "[", levels[l], ",", re[k], "]")]] <- draws$r[l, , k]
+  out_vars
+}
+
+# brms' name of a Python coefficient: Python's dummy '<column>_<level>' is brms'
+# '<column><level>', in a product too ('f_b c:x' -> 'fbc:x').
+brms_coef <- function(name, categorical) {
+  parts <- strsplit(name, ":", fixed = TRUE)[[1]]
+  for (i in seq_along(parts)) {
+    column <- categorical[startsWith(parts[i], paste0(categorical, "_"))]
+    if (length(column)) {
+      column <- column[which.max(nchar(column))]
+      parts[i] <- paste0(column, substring(parts[i], nchar(column) + 2))
+    }
   }
-  out
+  rename_coef(paste(parts, collapse = ":"))
 }
