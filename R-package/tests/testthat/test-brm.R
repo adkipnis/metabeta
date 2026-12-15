@@ -275,3 +275,7 @@ test_that("summaries of the draws work without a design", {
   expect_output(suppressWarnings(print(fit)), "Regression Coefficients:")
   expect_s3_class(hypothesis(fit, "x > 0"), "brmshypothesis")
 })
+
+test_that("mb() is brm() under metabeta's own name", {
+  expect_identical(mb, brm)
+})

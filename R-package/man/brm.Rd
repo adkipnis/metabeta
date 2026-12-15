@@ -2,9 +2,55 @@
 % Please edit documentation in R/brm.R
 \name{brm}
 \alias{brm}
+\alias{mb}
 \title{Fit Bayesian generalized linear multilevel models with metabeta}
 \usage{
 brm(
+  formula,
+  data,
+  family = gaussian(),
+  prior = NULL,
+  autocor = NULL,
+  data2 = NULL,
+  cov_ranef = NULL,
+  sample_prior = "no",
+  sparse = NULL,
+  knots = NULL,
+  drop_unused_levels = TRUE,
+  stanvars = NULL,
+  stan_funs = NULL,
+  fit = NA,
+  save_pars = getOption("brms.save_pars", NULL),
+  save_ranef = NULL,
+  save_mevars = NULL,
+  save_all_pars = NULL,
+  init = NULL,
+  inits = NULL,
+  chains = 4,
+  iter = getOption("brms.iter", 2000),
+  warmup = floor(iter/2),
+  thin = 1,
+  cores = getOption("mc.cores", 1),
+  threads = getOption("brms.threads", NULL),
+  opencl = getOption("brms.opencl", NULL),
+  normalize = getOption("brms.normalize", TRUE),
+  control = NULL,
+  algorithm = getOption("brms.algorithm", "sampling"),
+  backend = getOption("brms.backend", "rstan"),
+  future = getOption("future", FALSE),
+  silent = 1,
+  seed = NA,
+  save_model = NULL,
+  stan_model_args = list(),
+  file = NULL,
+  file_compress = TRUE,
+  file_refit = getOption("brms.file_refit", "never"),
+  empty = FALSE,
+  rename = TRUE,
+  ...
+)
+
+mb(
   formula,
   data,
   family = gaussian(),
@@ -112,7 +158,8 @@ An object of class \code{c("metabetafit", "brmsfit")}.
 Fits a generalized linear mixed model with the pretrained amortized posterior
 estimator \code{metabeta}, with the interface of \code{brms::brm()}. Arguments that only
 tune Stan (\code{cores}, \code{backend}, \code{init}, ...) are ignored; arguments requesting
-features metabeta cannot provide raise an error.
+features metabeta cannot provide raise an error. \code{mb()} is the same function
+under metabeta's own name.
 }
 \details{
 With \code{algorithm = "sampling"} (the default), 4 Metropolis-Hastings chains

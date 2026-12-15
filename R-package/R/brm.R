@@ -5,7 +5,8 @@
 #' Fits a generalized linear mixed model with the pretrained amortized posterior
 #' estimator `metabeta`, with the interface of `brms::brm()`. Arguments that only
 #' tune Stan (`cores`, `backend`, `init`, ...) are ignored; arguments requesting
-#' features metabeta cannot provide raise an error.
+#' features metabeta cannot provide raise an error. `mb()` is the same function
+#' under metabeta's own name.
 #'
 #' With `algorithm = "sampling"` (the default), 4 Metropolis-Hastings chains
 #' that use the network's posterior as proposal run `iter - warmup` iterations
@@ -129,6 +130,10 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   if (!is.null(file)) saveRDS(out, file = file, compress = file_compress)
   out
 }
+
+#' @rdname brm
+#' @export
+mb <- brm
 
 needs_refit <- function(cached, model, prior) {
   !identical(deparse1(cached$formula$formula), deparse1(model$formula$formula)) ||
