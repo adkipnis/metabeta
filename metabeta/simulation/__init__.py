@@ -1,7 +1,7 @@
 __all__ = [
     'Prior',
     'hypersample',
-    'bambiDefaultPriors',
+    'bambi_default_priors',
     'Synthesizer',
     'Scammer',
     'Emulator',
@@ -13,7 +13,7 @@ __all__ = [
 
 # submodule -> names it exports; loaded lazily on first attribute access
 _LAZY: dict[str, tuple[str, ...]] = {
-    '.prior': ('Prior', 'hypersample', 'bambiDefaultPriors'),
+    '.prior': ('Prior', 'hypersample', 'bambi_default_priors'),
     '.synthesizer': ('Synthesizer', 'Scammer'),
     '.emulator': ('Emulator', 'Subsampler'),
     '.simulator': ('Simulator', 'simulate'),

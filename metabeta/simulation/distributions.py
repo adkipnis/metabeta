@@ -8,11 +8,11 @@ logger = logging.getLogger(__name__)
 class ParametricDistribution:
     def __init__(self, rng: np.random.Generator, truncate: bool = True):
         self.rng = rng
-        self.params = self.initParams()
+        self.params = self.init_params()
         self.dist = self.base(**self.params)
         self.truncate = truncate and self.is_continuous
         if self.truncate:
-            self.borders = self.initBorders()
+            self.borders = self.init_borders()
 
     @property
     def base(self):
@@ -31,10 +31,10 @@ class ParametricDistribution:
     def __repr__(self) -> str:
         raise NotImplementedError
 
-    def initParams(self) -> dict[str, float | int]:
+    def init_params(self) -> dict[str, float | int]:
         raise NotImplementedError
 
-    def initBorders(self) -> tuple[float, float]:
+    def init_borders(self) -> tuple[float, float]:
         lower, upper = -np.inf, np.inf
         p_use = self.rng.uniform(size=2)
         use = p_use < 0.25
@@ -99,7 +99,7 @@ class Normal(ParametricDistribution):
         scale = self.params['scale']
         return f'Normal(loc={loc:.3f}, scale={scale:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         loc = self.rng.uniform(-100, 100)
         scale = self.rng.uniform(0.1, 100)
         return dict(loc=loc, scale=scale)
@@ -116,7 +116,7 @@ class Student(ParametricDistribution):
         scale = self.params['scale']
         return f't(df={df}, loc={loc:.3f}, scale={scale:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         df = int(self.rng.integers(3, 50))
         loc = self.rng.uniform(-100, 100)
         scale = self.rng.uniform(0.1, 100)
@@ -133,7 +133,7 @@ class LogNormal(ParametricDistribution):
         scale = self.params['scale']
         return f'LogNormal(s={s:.3f}, scale={scale:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         s = self.rng.uniform(0.1, 3)
         scale = self.rng.uniform(1, 100)
         return dict(s=s, scale=scale)
@@ -148,7 +148,7 @@ class Uniform(ParametricDistribution):
         lb, ub = self.dist.support()
         return f'U(lb={lb:.3f}, ub={ub:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         ab = self.rng.uniform(-100, 100, size=2)
         a = ab.min() - 0.5
         b = ab.max() + 0.5
@@ -167,7 +167,7 @@ class ScaledBeta(ParametricDistribution):
         scale = self.params['scale']
         return f'Beta(a={a:.3f}, b={b:.3f}, scale={scale:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         ab = self.rng.uniform(1e-3, 10, size=2)
         scale = self.rng.uniform(0.5, 100)
         return dict(a=ab[0], b=ab[1], scale=scale)
@@ -187,7 +187,7 @@ class Bernoulli(ParametricDistribution):
         p = self.params['p']
         return f'Bernoulli(p={p:.3f})'
 
-    def initParams(self) -> dict[str, float]:
+    def init_params(self) -> dict[str, float]:
         p = self.rng.uniform(0.05, 0.95)
         return dict(p=p)
 
@@ -206,7 +206,7 @@ class NegativeBinomial(ParametricDistribution):
         p = self.params['p']
         return f'NegBinom(n={n}, p={p:.3f})'
 
-    def initParams(self):
+    def init_params(self):
         n = int(self.rng.integers(1, 100))
         p = self.rng.uniform(0.05, 0.95)
         return dict(n=n, p=p)

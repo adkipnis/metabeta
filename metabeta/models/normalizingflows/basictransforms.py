@@ -21,7 +21,7 @@ class Transform(nn.Module):
     def inverse(self, x, context=None, mask=None):
         return self(x, context, mask, inverse=True)
 
-    def _forwardMask(self, mask: torch.Tensor):
+    def _forward_mask(self, mask: torch.Tensor):
         return mask
 
 
@@ -92,7 +92,7 @@ class Permute(Transform):
         log_det = torch.zeros(x.shape[:-1], device=x.device)
         return x, log_det, mask
 
-    def _forwardMask(self, mask):
+    def _forward_mask(self, mask):
         mask = mask[..., self.perm]  # type: ignore
         return mask
 
@@ -139,7 +139,7 @@ class LU(Transform):
     def upper_diag(self):
         return F.softplus(self.unconstrained_upper_diag) + self.eps
 
-    def _getLU(self, mask: torch.Tensor | None, b: int, d: int):
+    def _get_lu(self, mask: torch.Tensor | None, b: int, d: int):
         device = self.bias.device
         dtype = self.bias.dtype
 
@@ -174,7 +174,7 @@ class LU(Transform):
                 mask = mask.reshape(-1, d)
 
         # multiply x with invertible matrix
-        lower, upper, bias = self._getLU(mask, *x.shape)
+        lower, upper, bias = self._get_lu(mask, *x.shape)
         log_det = upper.diagonal(dim1=-2, dim2=-1).log().sum(-1)
         if inverse:
             x = (x - bias).unsqueeze(-1)

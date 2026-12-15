@@ -6,18 +6,18 @@ import torch
 
 from metabeta.analytical.constants import _NORMAL_FULL_MIN_EM
 from metabeta.analytical.linalg import (
-    _adaptiveRidge,
-    _adaptiveRidgeBm,
-    _eighWithJitter,
-    _gramRank,
-    _groupZDiagnostics,
-    _keepRows,
-    _maskedMean,
-    _maskedMedian,
-    _psdClampEigenvalues,
-    _psdProject,
-    _safeSolve,
-    _shrinkOffDiagonal,
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _eigh_with_jitter,
+    _gram_rank,
+    _group_z_diagnostics,
+    _keep_rows,
+    _masked_mean,
+    _masked_median,
+    _psd_clamp_eigenvalues,
+    _psd_project,
+    _safe_solve,
+    _shrink_off_diagonal,
 )
 
 
@@ -33,13 +33,13 @@ class _NormalGlsResult:
     blup_var: torch.Tensor
 
 
-def _forceDiagonalPsi(Psi: torch.Tensor, uncorr: torch.Tensor | None) -> torch.Tensor:
+def _force_diagonal_psi(Psi: torch.Tensor, uncorr: torch.Tensor | None) -> torch.Tensor:
     if uncorr is None:
         return Psi
     return torch.where(uncorr[:, None, None], torch.diag_embed(Psi.diagonal(dim1=-2, dim2=-1)), Psi)
 
 
-def _estimateWithinGroupVariance(
+def _estimate_within_group_variance(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     mask_n: torch.Tensor,
@@ -59,16 +59,16 @@ def _estimateWithinGroupVariance(
 
     MXtMX = torch.einsum('bmnd,bmnk->bdk', MX, MX)
     MXtMy = torch.einsum('bmnd,bmn->bd', MX, My)
-    beta_wg = _safeSolve(MXtMX + _adaptiveRidge(MXtMX), MXtMy)
+    beta_wg = _safe_solve(MXtMX + _adaptive_ridge(MXtMX), MXtMy)
 
     resid_M = My - torch.einsum('bmnd,bd->bmn', MX, beta_wg)
-    mx_rank = _gramRank(MXtMX)
+    mx_rank = _gram_rank(MXtMX)
     df_w = (n_total.float() - z_rank.sum(dim=1) - mx_rank).clamp(min=1.0)
     sigma_eps_sq = (resid_M.square().sum(dim=(1, 2)) / df_w).clamp(min=0.0)
     return beta_wg, sigma_eps_sq, mx_rank
 
 
-def _componentwisePsiDiagSignal(
+def _componentwise_psi_diag_signal(
     Zm: torch.Tensor,
     resid: torch.Tensor,
     mask_m: torch.Tensor,
@@ -95,19 +95,19 @@ def _componentwisePsiDiagSignal(
     component_count = component_mask.sum(dim=1)
 
     bhat = ztr / z2.clamp(min=1e-8)
-    bhat_mean = _maskedMean(bhat, component_mask, dim=1)
+    bhat_mean = _masked_mean(bhat, component_mask, dim=1)
     bhat_centered = bhat - bhat_mean[:, None, :]
     bhat_noise = sigma_eps_sq[:, None, None] / z2.clamp(min=1e-8)
     bhat_signal = (bhat_centered.square() - bhat_noise).clamp(min=0.0)
-    signal_mean = _maskedMean(bhat_signal, component_mask, dim=1)
+    signal_mean = _masked_mean(bhat_signal, component_mask, dim=1)
     signal_cap = (6.0 * signal_mean).clamp(min=sigma_eps_sq[:, None] * 1e-6)
     signal_winsor = torch.minimum(bhat_signal, signal_cap[:, None, :])
-    signal_mean = _maskedMean(signal_winsor, component_mask, dim=1)
-    signal_median = _maskedMedian(signal_winsor, component_mask, dim=1)
+    signal_mean = _masked_mean(signal_winsor, component_mask, dim=1)
+    signal_median = _masked_median(signal_winsor, component_mask, dim=1)
     return torch.minimum(signal_mean, 2.0 * signal_median) * active_q, component_count
 
 
-def _initialPsiMom(
+def _initial_psi_mom(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -129,7 +129,7 @@ def _initialPsiMom(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Initial method-of-moments estimate for Psi and group OLS effects."""
     B, q = Xm.shape[0], Zm.shape[-1]
-    beta_ols = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+    beta_ols = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
     resid_full = (ym - torch.einsum('bmnd,bd->bmn', Xm, beta_ols)) * mask_n
     Ztr = torch.einsum('bmnq,bmn->bmq', Zm, resid_full)
     bhat = torch.einsum('bmqr,bmr->bmq', ZtZ_inv, Ztr) * mask_m[:, :, None]
@@ -141,27 +141,27 @@ def _initialPsiMom(
     sum_ZtZ_bhat = (ZtZ_bhat * mom4).sum(dim=1)
 
     rhs_mom = sum_ZtZ_bhat - sigma_eps_sq[:, None, None] * G_mom[:, None, None] * eye_q
-    Psi_raw = _safeSolve(sum_ZtZ + _adaptiveRidge(sum_ZtZ), rhs_mom)
+    Psi_raw = _safe_solve(sum_ZtZ + _adaptive_ridge(sum_ZtZ), rhs_mom)
 
-    bhat_mean = _maskedMean(bhat, mom_mask[:, :, None], dim=1)
+    bhat_mean = _masked_mean(bhat, mom_mask[:, :, None], dim=1)
     bhat_centered = bhat - bhat_mean[:, None, :]
     bhat_signal = (
         bhat_centered.square() - sigma_eps_sq[:, None, None] * ZtZ_inv.diagonal(dim1=-2, dim2=-1)
     ).clamp(min=0.0)
-    signal_mean = _maskedMean(bhat_signal, mom_mask[:, :, None], dim=1)
+    signal_mean = _masked_mean(bhat_signal, mom_mask[:, :, None], dim=1)
     signal_cap = (6.0 * signal_mean).clamp(min=sigma_eps_sq[:, None] * 1e-6)
     signal_winsor = torch.minimum(bhat_signal, signal_cap[:, None, :])
-    signal_mean = _maskedMean(signal_winsor, mom_mask[:, :, None], dim=1)
-    signal_median = _maskedMedian(signal_winsor, mom_mask[:, :, None], dim=1)
+    signal_mean = _masked_mean(signal_winsor, mom_mask[:, :, None], dim=1)
+    signal_median = _masked_median(signal_winsor, mom_mask[:, :, None], dim=1)
     psi_diag_signal = torch.minimum(signal_mean, 2.0 * signal_median)
-    component_diag_signal, component_count = _componentwisePsiDiagSignal(
+    component_diag_signal, component_count = _componentwise_psi_diag_signal(
         Zm, resid_full, mask_m, ns, sigma_eps_sq, active_q
     )
     has_joint_mom = mom_mask.sum(dim=1) > 0
     reliable_component = component_count >= 5.0
     use_component_diag = reliable_component & ~has_joint_mom[:, None]
 
-    active_ns_mean = _maskedMean(ns, mask_m, dim=1).clamp(min=1.0)
+    active_ns_mean = _masked_mean(ns, mask_m, dim=1).clamp(min=1.0)
     fallback_diag = (sigma_eps_sq / active_ns_mean).clamp(min=1e-10)[:, None].expand(B, q)
     fallback_diag = fallback_diag * active_q
     diag_floor_signal = torch.where(
@@ -193,11 +193,11 @@ def _initialPsiMom(
     Psi_raw = 0.5 * (Psi_raw + Psi_raw.mT)
     Psi_raw = Psi_raw * active_qq
     Psi_raw = torch.where(enough_full_mom[:, None, None], Psi_raw, torch.diag_embed(psi_diag_floor))
-    Psi = _psdClampEigenvalues(_psdProject(Psi_raw), psi_eig_cap)
+    Psi = _psd_clamp_eigenvalues(_psd_project(Psi_raw), psi_eig_cap)
     return beta_ols, bhat, Psi, psi_diag_floor, psi_eig_cap
 
 
-def _normalGlsAndBlups(
+def _normal_gls_and_blups(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -217,11 +217,11 @@ def _normalGlsAndBlups(
     beta_mask: torch.Tensor | None = None,
 ) -> _NormalGlsResult:
     """One Gaussian GLS/BLUP step for fixed Psi and residual variance."""
-    vals, vecs = _eighWithJitter(Psi + se2[:, None, None] * 1e-4 * eye_q)
+    vals, vecs = _eigh_with_jitter(Psi + se2[:, None, None] * 1e-4 * eye_q)
     Psi_inv = vecs @ torch.diag_embed(1.0 / vals.clamp(min=1e-30)) @ vecs.mT
 
     inner = se2[:, None, None, None] * Psi_inv[:, None] + ZtZ_safe
-    W_g = _safeSolve(inner + _adaptiveRidgeBm(inner), eye_q_bm) * mask4
+    W_g = _safe_solve(inner + _adaptive_ridge_bm(inner), eye_q_bm) * mask4
 
     W_ZtX = torch.einsum('bmqp,bmpd->bmqd', W_g, ZtX)
     correction_XX = torch.einsum('bmdq,bmqk->bdk', XtZ, W_ZtX)
@@ -231,8 +231,8 @@ def _normalGlsAndBlups(
     inv_se2 = 1.0 / se2
     A_gls = inv_se2[:, None, None] * (XtX - correction_XX)
     b_gls = inv_se2[:, None] * (Xty - correction_Xy)
-    A_reg = A_gls + _adaptiveRidge(A_gls)
-    beta_gls = _safeSolve(A_reg, b_gls).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
+    A_reg = A_gls + _adaptive_ridge(A_gls)
+    beta_gls = _safe_solve(A_reg, b_gls).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
 
     if beta_mask is None:
         xtx_max_diag = XtX.diagonal(dim1=-1, dim2=-2).amax(dim=-1).clamp(min=1.0)
@@ -261,7 +261,7 @@ def _normalGlsAndBlups(
     )
 
 
-def _remlNewtonStep(
+def _reml_newton_step(
     Zm: torch.Tensor,
     gls: _NormalGlsResult,
     ZtZ_safe: torch.Tensor,
@@ -304,13 +304,13 @@ def _remlNewtonStep(
     psi_diag = Psi.diagonal(dim1=-2, dim2=-1).clamp(min=psi_diag_floor)
     psi_diag_new = (psi_diag + 0.5 * S / F).clamp(min=psi_diag_floor)
 
-    return _psdClampEigenvalues(
-        _forceDiagonalPsi(torch.diag_embed(psi_diag_new) * active_qq, uncorr),
+    return _psd_clamp_eigenvalues(
+        _force_diagonal_psi(torch.diag_embed(psi_diag_new) * active_qq, uncorr),
         psi_eig_cap,
     )
 
 
-def _emRefineNormal(
+def _em_refine_normal(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -375,13 +375,15 @@ def _emRefineNormal(
         trim_mask = mom_mask_1d & (blup_norm <= outlier_thresh)  # (B, m) True = included
         trim_count = trim_mask.float().sum(dim=1).clamp(min=1.0)  # (B,)
         trim_mask_4d = trim_mask[:, :, None, None]
-        Psi_em = _psdProject(
+        Psi_em = _psd_project(
             ((blup_outer + post_cov) * trim_mask_4d).sum(dim=1) / trim_count[:, None, None]
         )
         psi_diag_em = Psi_em.diagonal(dim1=-2, dim2=-1).clamp(min=psi_diag_floor)
         Psi_em = torch.where(enough_full_mom[:, None, None], Psi_em, torch.diag_embed(psi_diag_em))
-        Psi = _psdClampEigenvalues(_psdProject((0.5 * Psi + 0.5 * Psi_em) * active_qq), psi_eig_cap)
-        Psi = _forceDiagonalPsi(Psi, uncorr)
+        Psi = _psd_clamp_eigenvalues(
+            _psd_project((0.5 * Psi + 0.5 * Psi_em) * active_qq), psi_eig_cap
+        )
+        Psi = _force_diagonal_psi(Psi, uncorr)
 
         resid_em = (
             ym
@@ -398,7 +400,7 @@ def _emRefineNormal(
         # already be visible in the projection estimate, so cap EM growth relative to it.
         se2 = torch.minimum(se2_next, (100.0 * se2_anchor).clamp(min=1e-12))
 
-        gls = _normalGlsAndBlups(
+        gls = _normal_gls_and_blups(
             Xm,
             ym,
             Zm,
@@ -419,12 +421,12 @@ def _emRefineNormal(
         )
 
         if n_done > 0:
-            Psi = _keepRows(done, psi_prev, Psi)
-            se2 = _keepRows(done, se2_prev, se2)
+            Psi = _keep_rows(done, psi_prev, Psi)
+            se2 = _keep_rows(done, se2_prev, se2)
             gls = replace(
                 gls,
                 **{
-                    f.name: _keepRows(done, getattr(gls_prev, f.name), getattr(gls, f.name))
+                    f.name: _keep_rows(done, getattr(gls_prev, f.name), getattr(gls, f.name))
                     for f in fields(gls)
                 },
             )
@@ -439,7 +441,7 @@ def _emRefineNormal(
     return Psi, se2, gls
 
 
-def _lmmNormalFull(
+def _lmm_normal_full(
     Xm: torch.Tensor,  # (B, m, n, d)
     ym: torch.Tensor,  # (B, m, n)
     Zm: torch.Tensor,  # (B, m, n, q)
@@ -476,7 +478,7 @@ def _lmmNormalFull(
 
     ZtZ = torch.einsum('bmnq,bmnr->bmqr', Zm, Zm)                # (B, m, q, q)
     ZtZ_safe = torch.where(active[:, :, None, None], ZtZ, eye_q)  # (B, m, q, q)
-    mom_mask, z_rank, _, active_components, active_count = _groupZDiagnostics(ZtZ, mask_m, ns, q)
+    mom_mask, z_rank, _, active_components, active_count = _group_z_diagnostics(ZtZ, mask_m, ns, q)
     G_mom_raw = mom_mask.sum(dim=1)                               # (B,)
     G_mom = G_mom_raw.clamp(min=1.0)                              # (B,)
     mom4 = mom_mask[:, :, None, None]                              # (B, m, 1, 1)
@@ -487,18 +489,18 @@ def _lmmNormalFull(
     active_q = active_components.to(Zm.dtype)
     active_qq = active_q[:, :, None] * active_q[:, None, :]
 
-    ZtZ_inv = _safeSolve(
-        ZtZ_safe + _adaptiveRidgeBm(ZtZ_safe), eye_q_bm
+    ZtZ_inv = _safe_solve(
+        ZtZ_safe + _adaptive_ridge_bm(ZtZ_safe), eye_q_bm
     )                                                              # (B, m, q, q)
     Zty = torch.einsum('bmnq,bmn->bmq', Zm, ym)                  # (B, m, q)
     ZtX = torch.einsum('bmnq,bmnd->bmqd', Zm, Xm)                # (B, m, q, d)
 
-    beta_wg, sigma_eps_sq, mx_rank = _estimateWithinGroupVariance(
+    beta_wg, sigma_eps_sq, mx_rank = _estimate_within_group_variance(
         Xm, ym, mask_n, n_total, Zm, ZtZ_inv, ZtX, z_rank
     )
     XtX = torch.einsum('bmnd,bmnk->bdk', Xm, Xm)                 # (B, d, d)
     Xty = torch.einsum('bmnd,bmn->bd', Xm, ym)                   # (B, d)
-    beta_ols, bhat, Psi, psi_diag_floor, psi_eig_cap = _initialPsiMom(
+    beta_ols, bhat, Psi, psi_diag_floor, psi_eig_cap = _initial_psi_mom(
         Xm,
         ym,
         Zm,
@@ -518,11 +520,11 @@ def _lmmNormalFull(
         active_qq,
         eye_q,
     )
-    Psi = _forceDiagonalPsi(Psi, uncorr).nan_to_num(nan=0.0, posinf=0.0)
+    Psi = _force_diagonal_psi(Psi, uncorr).nan_to_num(nan=0.0, posinf=0.0)
     se2 = sigma_eps_sq.clamp(min=1e-12)
     XtZ = torch.einsum('bmnd,bmnq->bmdq', Xm, Zm)                  # (B, m, d, q)
     beta_gls_fallback = torch.where(mx_rank[:, None] > 0, beta_wg, beta_ols)
-    gls = _normalGlsAndBlups(
+    gls = _normal_gls_and_blups(
         Xm,
         ym,
         Zm,
@@ -548,7 +550,7 @@ def _lmmNormalFull(
     )
     beta_rank = mx_rank.clamp(min=1.0, max=float(d))
 
-    Psi, se2, gls = _emRefineNormal(
+    Psi, se2, gls = _em_refine_normal(
         Xm,
         ym,
         Zm,
@@ -584,7 +586,7 @@ def _lmmNormalFull(
     # scale estimate on generated high-dimensional rows; anchor final outputs to
     # the within-group projection estimate and recompute GLS/BLUP consistently.
     se2 = sigma_eps_sq.clamp(min=1e-12)
-    gls = _normalGlsAndBlups(
+    gls = _normal_gls_and_blups(
         Xm,
         ym,
         Zm,
@@ -668,7 +670,7 @@ def _lmmNormalFull(
     blup_var = blup_var + blup_var_psi_floor
 
     corr_alpha = G / (G + 5.0)
-    Psi = _shrinkOffDiagonal(Psi, corr_alpha)
+    Psi = _shrink_off_diagonal(Psi, corr_alpha)
 
     psi_diag = Psi.diagonal(dim1=-2, dim2=-1).clamp(min=0.0)                 # (B, q)
     floor_tol = torch.maximum(psi_diag_floor.abs() * 1e-3, psi_diag_floor.new_full((), 1e-10))
@@ -709,7 +711,7 @@ def _lmmNormalFull(
     }
 
 
-def olsNormal(
+def ols_normal(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     mask: torch.Tensor,
@@ -719,7 +721,7 @@ def olsNormal(
     d = Xm.shape[-1]
     XtX = torch.einsum('bmnd,bmnk->bdk', Xm, Xm)
     Xty = torch.einsum('bmnd,bmn->bd', Xm, ym)
-    beta = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+    beta = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
 
     yhat = torch.einsum('bmnd,bd->bmn', Xm, beta)
     resid = ym - yhat * mask
@@ -729,7 +731,7 @@ def olsNormal(
     return beta, sigma_eps_ols
 
 
-def lmmNormal(
+def lmm_normal(
     Xm: torch.Tensor,  # (B, m, n, d)
     ym: torch.Tensor,  # (B, m, n)
     Zm: torch.Tensor,  # (B, m, n, q)
@@ -744,7 +746,7 @@ def lmmNormal(
     beta_alpha_high: float = 0.75,
 ) -> dict[str, torch.Tensor]:
     """Closed-form GLS for the Gaussian LMM."""
-    return _lmmNormalFull(
+    return _lmm_normal_full(
         Xm,
         ym,
         Zm,

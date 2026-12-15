@@ -17,7 +17,7 @@ VECTOR_RASTER_DPI = 100
 # tab20's ordering kept verbatim, then extended: tab20 stops at 20 but the largest models label 27
 # series, so it used to wrap and repeat colours. Additions sit at tab20's pastel lightness (L* 78)
 # so none reads darker than its neighbours. Used by warmfit and as a fallback; parameter panels use
-# paramColors below.
+# param_colors below.
 PALETTE = [
     '#1f77b4',
     '#ff7f0e',
@@ -102,7 +102,7 @@ def _lab2rgb(lab: np.ndarray) -> np.ndarray:
     )
 
 
-def _maxChroma(lightness: float, hue_deg: float) -> float:
+def _max_chroma(lightness: float, hue_deg: float) -> float:
     """Largest in-gamut C* at this lightness and hue."""
     rad = np.deg2rad(hue_deg)
     lo, hi = 0.0, 150.0
@@ -122,7 +122,7 @@ def _lch2hex(lightness: float, chroma: float, hue_deg: float) -> str:
     return mcolors.to_hex(np.clip(rgb, 0.0, 1.0))
 
 
-def _huePosition(index: int) -> float:
+def _hue_position(index: int) -> float:
     """Bit-reversed position in [0, 1): every prefix stays well spread, so the first q hues are
     far apart whatever q is, while the full run of d lands on an even spacing."""
     fraction, denominator, n = 0.0, 1.0, index
@@ -134,12 +134,12 @@ def _huePosition(index: int) -> float:
 
 
 def _hue(index: int) -> float:
-    return 360.0 * _huePosition(index)
+    return 360.0 * _hue_position(index)
 
 
-def _hueRank(index: int) -> int:
+def _hue_rank(index: int) -> int:
     """Position of this hue around the circle."""
-    return int(round(_huePosition(index) * _HUE_SLOTS))
+    return int(round(_hue_position(index) * _HUE_SLOTS))
 
 
 _BETA_RE = re.compile(r'\\beta_\{(\d+)\}')
@@ -149,19 +149,21 @@ _RHO_RE = re.compile(r'\\rho_\{(\d)(\d)\}')
 _SIGMA_EPS = r'\\sigma_\\epsilon'
 
 
-def paramColor(name: str, fallback: int = 0) -> str:
+def param_color(name: str, fallback: int = 0) -> str:
     """Colour for a parameter, derived from its name, so every panel agrees without bookkeeping."""
     if re.search(_SIGMA_EPS, name):
         lightness, fraction = _SIGMA_EPS_STYLE
-        return _lch2hex(lightness, fraction * _maxChroma(lightness, _SIGMA_EPS_HUE), _SIGMA_EPS_HUE)
+        return _lch2hex(
+            lightness, fraction * _max_chroma(lightness, _SIGMA_EPS_HUE), _SIGMA_EPS_HUE
+        )
     for regex, role in ((_BETA_RE, 'ffx'), (_SIGMA_RE, 'sigmas'), (_ALPHA_RE, 'rfx')):
         match = regex.search(name)
         if match:
             index = int(match.group(1))
             lightness, full, alternate = _ROLE_STYLE[role]
             hue = _hue(index)
-            fraction = full if _hueRank(index) % 2 == 0 else alternate
-            return _lch2hex(lightness, fraction * _maxChroma(lightness, hue), hue)
+            fraction = full if _hue_rank(index) % 2 == 0 else alternate
+            return _lch2hex(lightness, fraction * _max_chroma(lightness, hue), hue)
     match = _RHO_RE.search(name)
     if match:
         first, second = _hue(int(match.group(1))), _hue(int(match.group(2)))
@@ -175,20 +177,20 @@ def paramColor(name: str, fallback: int = 0) -> str:
             % 360.0
         )
         lightness, full, _ = _ROLE_STYLE['corr']
-        return _lch2hex(lightness, full * _maxChroma(lightness, mid), mid)
+        return _lch2hex(lightness, full * _max_chroma(lightness, mid), mid)
     return PALETTE[fallback % len(PALETTE)]
 
 
-def paramColors(names: list[str]) -> list[str]:
+def param_colors(names: list[str]) -> list[str]:
     """Colours for a list of parameter names, in order."""
-    return [paramColor(name, fallback=i) for i, name in enumerate(names)]
+    return [param_color(name, fallback=i) for i, name in enumerate(names)]
 
 
 # fallback marker size (points) when a handle carries no size of its own
 _PROXY_MS = 10.0
 
 
-def legendProxy(handle, label: str):
+def legend_proxy(handle, label: str):
     """Opaque stand-in for a plotted artist, or the artist itself if not applicable.
 
     Series are drawn translucent, and the legend inherits that alpha and washes the swatch out.
@@ -291,7 +293,7 @@ def niceify(ax: Axes, info: dict[str, float | str | int]) -> None:
         ms = info['legend_ms']
         loc = info['legend_loc']
         handles, labels = ax.get_legend_handles_labels()
-        proxies = [legendProxy(handle, label) for handle, label in zip(handles, labels)]
+        proxies = [legend_proxy(handle, label) for handle, label in zip(handles, labels)]
         ax.legend(proxies, labels, fontsize=fs, markerscale=ms, loc=loc)
 
     # stats
@@ -322,7 +324,7 @@ def niceify(ax: Axes, info: dict[str, float | str | int]) -> None:
         )
 
 
-def savePlot(
+def save_plot(
     plot_dir: Path,
     title: str,
     epoch: int | None = None,

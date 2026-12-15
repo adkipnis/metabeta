@@ -5,12 +5,12 @@ import torch
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 
-from metabeta.evaluation.correlation import evaluateCorrelation
-from metabeta.utils.plot import DPI, niceify, savePlot
+from metabeta.evaluation.correlation import evaluate_correlation
+from metabeta.utils.plot import DPI, niceify, save_plot
 from metabeta.utils.results import Proposal
 
 
-def plotCorrelation(
+def plot_correlation(
     x: np.ndarray | pd.DataFrame,
     names: list[str] | None = None,
 ) -> None:
@@ -43,11 +43,11 @@ def plotCorrelation(
     plt.show()
 
 
-def _flattenPairs(x: torch.Tensor) -> np.ndarray:
+def _flatten_pairs(x: torch.Tensor) -> np.ndarray:
     return x.detach().cpu().reshape(-1).numpy()
 
 
-def _sizeEncoding(
+def _size_encoding(
     m_pairs: np.ndarray,
     size_range: tuple[float, float],
 ) -> tuple[np.ndarray, list[tuple[int, float]]]:
@@ -64,7 +64,7 @@ def _sizeEncoding(
     return sizes, size_labels
 
 
-def _plotRecoveryWithBounds(
+def _plot_recovery_with_bounds(
     ax: Axes,
     results: dict[str, torch.Tensor],
     show_title: bool,
@@ -72,14 +72,14 @@ def _plotRecoveryWithBounds(
     ylabel: str,
     size_range: tuple[float, float] = (20.0, 140.0),
 ) -> None:
-    corr_true = _flattenPairs(results['corr_true'])
-    corr_mean = _flattenPairs(results['corr_mean'])
-    q025 = _flattenPairs(results['corr_q025'])
-    q975 = _flattenPairs(results['corr_q975'])
-    post_q025 = _flattenPairs(results['post_q025'])
-    post_q975 = _flattenPairs(results['post_q975'])
-    eta_pairs = _flattenPairs(results['eta_rfx_pairs'])
-    m_pairs = _flattenPairs(results['m_pairs'])
+    corr_true = _flatten_pairs(results['corr_true'])
+    corr_mean = _flatten_pairs(results['corr_mean'])
+    q025 = _flatten_pairs(results['corr_q025'])
+    q975 = _flatten_pairs(results['corr_q975'])
+    post_q025 = _flatten_pairs(results['post_q025'])
+    post_q975 = _flatten_pairs(results['post_q975'])
+    eta_pairs = _flatten_pairs(results['eta_rfx_pairs'])
+    m_pairs = _flatten_pairs(results['m_pairs'])
 
     order = np.argsort(corr_true)
     corr_true = corr_true[order]
@@ -91,7 +91,7 @@ def _plotRecoveryWithBounds(
     eta_pairs = eta_pairs[order]
     m_pairs = m_pairs[order]
 
-    sizes, size_labels = _sizeEncoding(m_pairs, size_range)
+    sizes, size_labels = _size_encoding(m_pairs, size_range)
 
     outside = (corr_true < post_q025) | (corr_true > post_q975)
     out_pct = 100.0 * float(outside.mean())
@@ -171,7 +171,7 @@ def _plotRecoveryWithBounds(
             )
 
 
-def _plotSampleVsPosterior(
+def _plot_sample_vs_posterior(
     ax: Axes,
     results: dict[str, torch.Tensor],
     show_title: bool,
@@ -179,10 +179,10 @@ def _plotSampleVsPosterior(
     ylabel: str,
     size_range: tuple[float, float] = (20.0, 140.0),
 ) -> None:
-    corr_sample = _flattenPairs(results['corr_sample'])
-    corr_mean = _flattenPairs(results['corr_mean'])
-    eta_pairs = _flattenPairs(results['eta_rfx_pairs'])
-    m_pairs = _flattenPairs(results['m_pairs'])
+    corr_sample = _flatten_pairs(results['corr_sample'])
+    corr_mean = _flatten_pairs(results['corr_mean'])
+    eta_pairs = _flatten_pairs(results['eta_rfx_pairs'])
+    m_pairs = _flatten_pairs(results['m_pairs'])
 
     order = np.argsort(corr_sample)
     corr_sample = corr_sample[order]
@@ -190,7 +190,7 @@ def _plotSampleVsPosterior(
     eta_pairs = eta_pairs[order]
     m_pairs = m_pairs[order]
 
-    sizes, _ = _sizeEncoding(m_pairs, size_range)
+    sizes, _ = _size_encoding(m_pairs, size_range)
 
     mae = float(np.abs(corr_mean - corr_sample).mean())
 
@@ -241,7 +241,7 @@ def _plotSampleVsPosterior(
         ax.legend(handles, labels, loc='upper left', fontsize=18)
 
 
-def plotRfxCorrelationFromResults(
+def plot_rfx_correlation_from_results(
     results_list: list[dict],
     labels: list[str] | None = None,
     plot_dir: Path | None = None,
@@ -250,7 +250,7 @@ def plotRfxCorrelationFromResults(
 ) -> Path | None:
     """Plot sample-vs-posterior rfx correlation from pre-computed results dicts.
 
-    Accepts output of evaluateCorrelation (or mergeCorrelationResults), so callers
+    Accepts output of evaluate_correlation (or merge_correlation_results), so callers
     can aggregate results across multiple configs before plotting.
     """
     if labels is None:
@@ -259,7 +259,7 @@ def plotRfxCorrelationFromResults(
     fig, axs = plt.subplots(nrows, 1, figsize=(11, 6 * nrows), dpi=DPI, squeeze=False)
 
     for i, (results, label) in enumerate(zip(results_list, labels)):
-        _plotRecoveryWithBounds(
+        _plot_recovery_with_bounds(
             axs[i, 0],
             results,
             show_title=(i == 0),
@@ -271,14 +271,14 @@ def plotRfxCorrelationFromResults(
 
     saved_path = None
     if plot_dir is not None:
-        saved_path = savePlot(plot_dir, 'rfx_correlation_recovery', epoch=epoch)
+        saved_path = save_plot(plot_dir, 'rfx_correlation_recovery', epoch=epoch)
     if show:
         plt.show()
     plt.close(fig)
     return saved_path
 
 
-def plotRfxCorrelationRecovery(
+def plot_rfx_correlation_recovery(
     proposals: Proposal | list[Proposal],
     data: dict[str, torch.Tensor],
     labels: list[str] | None = None,
@@ -290,7 +290,7 @@ def plotRfxCorrelationRecovery(
     """Evaluate and plot sample-vs-posterior rfx correlation recovery."""
     if not isinstance(proposals, list):
         proposals = [proposals]
-    results_list = [evaluateCorrelation(p.rfx, data, n_sim=n_sim) for p in proposals]
-    return plotRfxCorrelationFromResults(
+    results_list = [evaluate_correlation(p.rfx, data, n_sim=n_sim) for p in proposals]
+    return plot_rfx_correlation_from_results(
         results_list, labels=labels, plot_dir=plot_dir, epoch=epoch, show=show
     )

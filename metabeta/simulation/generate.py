@@ -10,7 +10,7 @@ import numpy as np
 
 from metabeta.simulation import (
     hypersample,
-    bambiDefaultPriors,
+    bambi_default_priors,
     Prior,
     Synthesizer,
     Scammer,
@@ -18,11 +18,11 @@ from metabeta.simulation import (
     Simulator,
 )
 from metabeta.simulation.emulator import Subsampler
-from metabeta.utils.constants import hasSigmaEps, LIKELIHOOD_FAMILIES
-from metabeta.utils.names import datasetFilename
-from metabeta.utils.sampling import truncLogUni
+from metabeta.utils.constants import has_sigma_eps, LIKELIHOOD_FAMILIES
+from metabeta.utils.names import dataset_filename
+from metabeta.utils.sampling import trunc_log_uni
 from metabeta.utils.padding import aggregate
-from metabeta.utils.templates import setupConfigParser, generateSimulationConfig
+from metabeta.utils.templates import setup_config_parser, generate_simulation_config
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ _PARTITION_SEEDS: dict[str, int] = {'valid': 10_000, 'test': 20_000}
 _TRAIN_SEED_EXTENSION_OFFSET = 20_000
 
 
-def _generationSeed(partition: str, epoch: int = 0) -> int:
+def _generation_seed(partition: str, epoch: int = 0) -> int:
     if partition == 'train':
         # Keep legacy train/valid/test seeds fixed; shift only new high epochs away from
         # the already-generated valid/test seed values.
@@ -96,7 +96,7 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--sgld', action='store_true', help='Use SGLD sampler when ds_type=sampled (default = False)')
     parser.add_argument('--loop', action='store_true', help='Generate datasets sequentially instead of in parallel with joblib (default = False)')
 
-    return setupConfigParser(parser, generateSimulationConfig, 'Generate hierarchical datasets.')
+    return setup_config_parser(parser, generate_simulation_config, 'Generate hierarchical datasets.')
 # fmt: on
 
 
@@ -130,7 +130,7 @@ class Generator:
                 min_n=self.cfg.min_n,
                 max_n=self.cfg.max_n,
             )
-            self.max_d_feasible = min(self.cfg.max_d, subsampler.maxCompatibleD())
+            self.max_d_feasible = min(self.cfg.max_d, subsampler.max_compatible_d())
             min_d = getattr(self.cfg, 'min_d', 2)
             if self.max_d_feasible < min_d:
                 raise ValueError(
@@ -140,7 +140,7 @@ class Generator:
             self.cfg.max_d = self.max_d_feasible
 
     @staticmethod
-    def _sampleSkewedBetaInt(
+    def _sample_skewed_beta_int(
         rng: np.random.Generator,
         low: np.ndarray,
         max_val: int,
@@ -166,7 +166,7 @@ class Generator:
         return np.floor(low + (high - low) * rng.beta(a, b)).astype(int).clip(low, max_val)
 
     @staticmethod
-    def _sampleWideM(
+    def _sample_wide_m(
         rng: np.random.Generator,
         low: np.ndarray,
         max_val: int,
@@ -181,7 +181,7 @@ class Generator:
             draw[~fixed] = rng.integers(wide_low[~fixed], max_val + 1)
         return draw
 
-    def _sampleMeanGroupN(
+    def _sample_mean_group_n(
         self,
         rng: np.random.Generator,
         m: np.ndarray,
@@ -212,7 +212,7 @@ class Generator:
         mean_n = np.round(np.exp(np.clip(log_mean_n, log_low, log_high))).astype(int)
         return mean_n.clip(self.cfg.min_n, self.cfg.max_n)
 
-    def _genDims(
+    def _gen_dims(
         self,
         rng: np.random.Generator,
         n_datasets: int,
@@ -238,7 +238,7 @@ class Generator:
         # test/valid regime exercises a clearly distinct slice of problem space.
         min_q = getattr(self.cfg, 'min_q', 1) if partition != 'train' else 1
         q_max_i = np.minimum(self.cfg.max_q, d_uniq).astype(float)  # (n_mini,) upper bound
-        q_uniq = truncLogUni(rng, low=float(min_q), high=q_max_i + 1.0, round=True)
+        q_uniq = trunc_log_uni(rng, low=float(min_q), high=q_max_i + 1.0, round=True)
         q_uniq = q_uniq.clip(min_q, np.minimum(self.cfg.max_q, d_uniq))
         q = np.repeat(q_uniq, mini_batch_size)
 
@@ -249,7 +249,7 @@ class Generator:
         #       m > q(q+1)/2 so there are enough group-level observations to
         #       identify Ψ regardless of likelihood family.
         # m_low = max(d, q(q+1)/2) + min_bg_df satisfies both simultaneously.
-        # m is drawn from skewedBeta(m_low, max_m, mode=m_low+min(0.08*excess,20), c=8)
+        # m is drawn from skewed_beta(m_low, max_m, mode=m_low+min(0.08*excess,20), c=8)
         # The absolute mode cap of 20 keeps the mode near real-data cluster regardless
         # of max_m (real test-set: p50≈19, p75≈71).  c=8 concentrates mass to the
         # left of the mode so the bulk of draws stay near small m even for huge presets.
@@ -259,14 +259,14 @@ class Generator:
             np.maximum(self.cfg.min_m, np.maximum(d_uniq, psi_df) + min_bg_df),
             self.max_m_feasible,
         )
-        m = self._sampleSkewedBetaInt(
+        m = self._sample_skewed_beta_int(
             rng, m_low, self.max_m_feasible, mode_frac=0.08, mode_cap=20.0, concentration=8
         )
         m_wide_prob = getattr(self.cfg, 'm_wide_prob', 0.0)
         if m_wide_prob > 0:
             wide = rng.random(n_mini) < m_wide_prob
             if np.any(wide):
-                m[wide] = self._sampleWideM(
+                m[wide] = self._sample_wide_m(
                     rng,
                     m_low[wide],
                     self.max_m_feasible,
@@ -287,7 +287,7 @@ class Generator:
     _ALPHA_LOW = 8.0
     _ALPHA_HIGH = 40.0
 
-    def _genNs(
+    def _gen_ns(
         self,
         rng: np.random.Generator,
         n_datasets: int,
@@ -311,7 +311,7 @@ class Generator:
         # Mean n per dataset: used as fixed n for balanced panels and as the
         # total-budget basis for variable panels.  It is sampled conditionally
         # on m so total n grows with group count within the memory envelope.
-        mean_n = self._sampleMeanGroupN(rng, m).astype(float)
+        mean_n = self._sample_mean_group_n(rng, m).astype(float)
 
         # Active-group mask: (n_datasets, max_m)
         active = np.arange(self.cfg.max_m)[None, :] < m[:, None]
@@ -345,7 +345,7 @@ class Generator:
             ns = np.maximum(ns, min_ng[:, None])
 
         effective_min_n = self.cfg.min_n if min_ng is None else int(np.max(min_ng))
-        return self._maskAndCapNs(
+        return self._mask_and_cap_ns(
             ns=ns,
             m=m,
             max_m=self.cfg.max_m,
@@ -355,7 +355,7 @@ class Generator:
         )
 
     @staticmethod
-    def _maskAndCapNs(
+    def _mask_and_cap_ns(
         ns: np.ndarray,
         m: np.ndarray,
         max_m: int,
@@ -404,7 +404,7 @@ class Generator:
 
         return ns
 
-    def _genNsSlices(
+    def _gen_ns_slices(
         self,
         rng: np.random.Generator,
         n_datasets: int,
@@ -428,9 +428,9 @@ class Generator:
             # only req_m = len(ns_i) and req_n = sum(ns_i) survive as loose hints.
             # Draw req_n the same way the flat/scm path does: sample a per-group n
             # conditional on m and multiply by m.  This aligns the req_n scale with
-            # what _genNs produces, so the Emulator receives a similar total-n
+            # what _gen_ns produces, so the Emulator receives a similar total-n
             # budget regardless of which sub-type mixed resolves to.
-            n_hint_pg = np.maximum(self._sampleMeanGroupN(rng, m), min_ng)
+            n_hint_pg = np.maximum(self._sample_mean_group_n(rng, m), min_ng)
             n_hint = np.clip(
                 n_hint_pg * m,
                 m * min_ng,
@@ -453,7 +453,7 @@ class Generator:
             # Mirrors min_bg_df (between-group floor) but applied within each group.
             min_within_df = getattr(self.cfg, 'min_within_df', 0)
             min_ng = np.maximum(self.cfg.min_n, q + min_within_df) if min_within_df else None
-            ns = self._genNs(rng, n_datasets, m, min_ng=min_ng)
+            ns = self._gen_ns(rng, n_datasets, m, min_ng=min_ng)
             ns_slices = [ns[i][: m[i]] for i in range(n_datasets)]
             min_n_effs = (
                 [int(min_ng[i]) for i in range(n_datasets)]
@@ -463,7 +463,7 @@ class Generator:
             return ns_slices, min_n_effs
 
     @staticmethod
-    def _genDataset(
+    def _gen_dataset(
         cfg: argparse.Namespace,
         seedseq: np.random.SeedSequence,
         d: int,
@@ -497,7 +497,7 @@ class Generator:
             # bambi-default hyperparameters
             m = len(obs['ns'])
             n = len(obs['y'])
-            hyperparams = bambiDefaultPriors(d, q, likelihood_family)
+            hyperparams = bambi_default_priors(d, q, likelihood_family)
 
             # NaN placeholders for ground-truth parameters
             out = {
@@ -517,7 +517,7 @@ class Generator:
                 'sd_y': obs['sd_y'],
                 'source': obs['source'],
             }
-            if hasSigmaEps(likelihood_family):
+            if has_sigma_eps(likelihood_family):
                 out['sigma_eps'] = np.array(np.nan)
                 out['r_squared'] = np.array(np.nan)
             return out
@@ -545,7 +545,7 @@ class Generator:
         sim = Simulator(rng, prior, design, ns)
         return sim.sample()
 
-    def _genBatch(
+    def _gen_batch(
         self,
         n_datasets: int,
         mini_batch_size: int,
@@ -553,13 +553,13 @@ class Generator:
         epoch: int = 0,
     ) -> list[dict[str, np.ndarray]]:
         """Generate list of n_datasets keeping m, d, q constant per mini-batch."""
-        main_seed = _generationSeed(partition, epoch)
+        main_seed = _generation_seed(partition, epoch)
         rng = np.random.default_rng(main_seed)
         seedseqs = np.random.SeedSequence(main_seed).spawn(n_datasets)
         desc = f'{epoch:02d}/{self.cfg.epochs:02d}' if partition == 'train' else ''
 
-        d, q, m = self._genDims(rng, n_datasets, mini_batch_size, partition=partition)
-        ns_slices, min_n_effs = self._genNsSlices(rng, n_datasets, d, q, m)
+        d, q, m = self._gen_dims(rng, n_datasets, mini_batch_size, partition=partition)
+        ns_slices, min_n_effs = self._gen_ns_slices(rng, n_datasets, d, q, m)
 
         min_bg_df = getattr(self.cfg, 'min_bg_df', 0)
         _max_retries = 20
@@ -573,7 +573,7 @@ class Generator:
                 retry_seeds = seedseqs[i].spawn(_max_retries)
                 for attempt in range(_max_retries + 1):
                     seed = seedseqs[i] if attempt == 0 else retry_seeds[attempt - 1]
-                    dataset = self._genDataset(
+                    dataset = self._gen_dataset(
                         self.cfg,
                         seed,
                         d[i],
@@ -588,7 +588,7 @@ class Generator:
                 datasets.append(dataset)
         else:
             datasets = Parallel(n_jobs=-1, backend='loky', batch_size='auto')(
-                delayed(Generator._genDataset)(
+                delayed(Generator._gen_dataset)(
                     self.cfg,
                     seedseqs[i],
                     d[i],
@@ -604,12 +604,12 @@ class Generator:
         # Enforce min_bg_df for q (trimming q is safe: rfx are zero-mean latents
         # that don't create Y-X mismatch the way dropping X columns would).
         if min_bg_df > 0:
-            datasets = [Generator._clampQ(ds, min_bg_df) for ds in datasets]
+            datasets = [Generator._clamp_q(ds, min_bg_df) for ds in datasets]
 
         return datasets
 
     @staticmethod
-    def _clampQ(ds: dict[str, np.ndarray], min_bg_df: int) -> dict[str, np.ndarray]:
+    def _clamp_q(ds: dict[str, np.ndarray], min_bg_df: int) -> dict[str, np.ndarray]:
         """Reduce q so that q(q+1)/2 + min_bg_df <= m (Ψ identifiability).
 
         Handles cases where the Emulator returned fewer groups than requested,
@@ -638,7 +638,7 @@ class Generator:
         return ds
 
     @staticmethod
-    def _castCompactTypes(batch: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    def _cast_compact_types(batch: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         out: dict[str, np.ndarray] = {}
         for key, value in batch.items():
             if (
@@ -663,7 +663,7 @@ class Generator:
                 out[key] = value
         return out
 
-    def saveConfig(self):
+    def save_config(self):
         """Save generation config to dataset directory for reproducibility."""
         dataset_dir = self.outdir / self.cfg.data_id
         dataset_dir.mkdir(parents=True, exist_ok=True)
@@ -679,33 +679,33 @@ class Generator:
             yaml.dump(cfg_dict, f, sort_keys=False, default_flow_style=False)
         logger.info(f'Saved config to {config_path}')
 
-    def _saveBatch(
+    def _save_batch(
         self, partition: str, n_datasets: int, mini_batch_size: int, epoch: int = 0
     ) -> None:
         """Generate one batch, aggregate, compact-cast, and save to disk."""
-        datasets = self._genBatch(
+        datasets = self._gen_batch(
             n_datasets=n_datasets,
             mini_batch_size=mini_batch_size,
             partition=partition,
             epoch=epoch,
         )
         datasets = aggregate(datasets)
-        datasets = self._castCompactTypes(datasets)
+        datasets = self._cast_compact_types(datasets)
         dataset_dir = self.outdir / self.cfg.data_id
         dataset_dir.mkdir(parents=True, exist_ok=True)
-        fn = dataset_dir / datasetFilename(partition, epoch)
+        fn = dataset_dir / dataset_filename(partition, epoch)
         np.savez_compressed(fn, **datasets, allow_pickle=True)
         logger.info(f'Saved {partition} set to {fn}')
 
-    def genTest(self):
+    def gen_test(self):
         logger.info('Generating test set...')
-        self._saveBatch('test', self.cfg.bs_test, mini_batch_size=1)
+        self._save_batch('test', self.cfg.bs_test, mini_batch_size=1)
 
-    def genValid(self):
+    def gen_valid(self):
         logger.info('Generating validation set...')
-        self._saveBatch('valid', self.cfg.bs_valid, mini_batch_size=1)
+        self._save_batch('valid', self.cfg.bs_valid, mini_batch_size=1)
 
-    def genTrain(self):
+    def gen_train(self):
         if self.cfg.begin <= 0:
             raise ValueError('starting training partition must be a positive integer')
         if self.cfg.begin > self.cfg.epochs:
@@ -714,7 +714,7 @@ class Generator:
             f'Generating {self.cfg.epochs} training partitions of {self.cfg.bs_train} datasets each...'
         )
         for epoch in range(self.cfg.begin, self.cfg.epochs + 1):
-            self._saveBatch('train', self.cfg.bs_train, self.cfg.bs_mini, epoch=epoch)
+            self._save_batch('train', self.cfg.bs_train, self.cfg.bs_mini, epoch=epoch)
 
     @property
     def info(self) -> str:
@@ -738,21 +738,21 @@ bs_test:    {cfg.bs_test}
 ===================="""
 
     def go(self):
-        self.saveConfig()
+        self.save_config()
         partition = self.cfg.partition
         if partition == 'test':
-            self.genTest()
+            self.gen_test()
         elif partition == 'valid':
-            self.genValid()
+            self.gen_valid()
         elif partition == 'train':
-            self.genTrain()
+            self.gen_train()
         elif partition == 'eval':
-            self.genValid()
-            self.genTest()
+            self.gen_valid()
+            self.gen_test()
         elif partition == 'all':
-            self.genValid()
-            self.genTest()
-            self.genTrain()
+            self.gen_valid()
+            self.gen_test()
+            self.gen_train()
         else:
             raise NotImplementedError(
                 f'the partition type must be in [train, valid, test], but is {partition}'

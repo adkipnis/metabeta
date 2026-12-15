@@ -15,12 +15,12 @@ from metabeta.utils.constants import (
     LIKELIHOOD_FAMILIES,
     LIKELIHOOD_HAS_SIGMA_EPS,
     LIKELIHOOD_BAMBI_FAMILY,
-    hasSigmaEps,
-    bambiFamilyName,
+    has_sigma_eps,
+    bambi_family_name,
 )
-from metabeta.utils.linalg import choleskySolve
+from metabeta.utils.linalg import chol_solve
 from metabeta.utils.preprocessing import standardize
-from metabeta.utils.regularization import unconstrainedToCholesky
+from metabeta.utils.regularization import unconstrained_to_cholesky
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ CLIP_WARN_MAX_MESSAGES = 10
 _CLIP_WARN_COUNTS: dict[str, int] = {}
 
 
-def _warnIfFrequentClipping(name: str, frac_clipped: float) -> None:
+def _warn_if_frequent_clipping(name: str, frac_clipped: float) -> None:
     if frac_clipped < CLIP_WARN_FRACTION:
         return
     count = _CLIP_WARN_COUNTS.get(name, 0)
@@ -64,41 +64,41 @@ def _warnIfFrequentClipping(name: str, frac_clipped: float) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _sampleNormalNp(
+def _sample_normal_np(
     rng: np.random.Generator, loc: np.ndarray, scale: np.ndarray, size: tuple[int, ...]
 ) -> np.ndarray:
     return norm(loc, scale).rvs(size=size, random_state=rng)
 
 
-def _sampleStudentNp(
+def _sample_student_np(
     rng: np.random.Generator, loc: np.ndarray, scale: np.ndarray, size: tuple[int, ...]
 ) -> np.ndarray:
     return t(df=STUDENT_DF, loc=loc, scale=scale).rvs(size=size, random_state=rng)
 
 
-def _sampleHalfNormalNp(
+def _sample_half_normal_np(
     rng: np.random.Generator, scale: np.ndarray, size: tuple[int, ...]
 ) -> np.ndarray:
     return np.abs(norm(0, scale).rvs(size=size, random_state=rng))
 
 
-def _sampleHalfStudentNp(
+def _sample_half_student_np(
     rng: np.random.Generator, scale: np.ndarray, size: tuple[int, ...]
 ) -> np.ndarray:
     return np.abs(t(df=STUDENT_DF, loc=0, scale=scale).rvs(size=size, random_state=rng))
 
 
-def _sampleExponentialNp(
+def _sample_exponential_np(
     rng: np.random.Generator, scale: np.ndarray, size: tuple[int, ...]
 ) -> np.ndarray:
     return expon(scale=scale).rvs(size=size, random_state=rng)
 
 
-_FFX_SAMPLE_NP = (_sampleNormalNp, _sampleStudentNp)
-_SIGMA_SAMPLE_NP = (_sampleHalfNormalNp, _sampleHalfStudentNp, _sampleExponentialNp)
+_FFX_SAMPLE_NP = (_sample_normal_np, _sample_student_np)
+_SIGMA_SAMPLE_NP = (_sample_half_normal_np, _sample_half_student_np, _sample_exponential_np)
 
 
-def sampleFfxNp(
+def sample_ffx_np(
     family: int,
     loc: np.ndarray,
     scale: np.ndarray,
@@ -109,7 +109,7 @@ def sampleFfxNp(
     return sample_fn(rng, loc, scale, size)
 
 
-def sampleSigmaNp(
+def sample_sigma_np(
     family: int,
     scale: np.ndarray,
     rng: np.random.Generator,
@@ -124,32 +124,32 @@ def sampleSigmaNp(
 # ---------------------------------------------------------------------------
 
 
-def _logProbNormal(x: torch.Tensor, loc: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def _log_prob_normal(x: torch.Tensor, loc: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return D.Normal(loc, scale).log_prob(x)
 
 
-def _logProbStudent(x: torch.Tensor, loc: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def _log_prob_student(x: torch.Tensor, loc: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return D.StudentT(df=STUDENT_DF, loc=loc, scale=scale).log_prob(x)
 
 
-def _logProbHalfNormal(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def _log_prob_half_normal(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return D.HalfNormal(scale=scale).log_prob(x)
 
 
-def _logProbHalfStudent(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def _log_prob_half_student(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return D.StudentT(df=STUDENT_DF, loc=0, scale=scale).log_prob(x) + math.log(2.0)
 
 
-def _logProbExponential(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+def _log_prob_exponential(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     rate = 1.0 / (scale + 1e-12)
     return D.Exponential(rate=rate).log_prob(x)
 
 
-_FFX_LOG_PROB = (_logProbNormal, _logProbStudent)
-_SIGMA_LOG_PROB = (_logProbHalfNormal, _logProbHalfStudent, _logProbExponential)
+_FFX_LOG_PROB = (_log_prob_normal, _log_prob_student)
+_SIGMA_LOG_PROB = (_log_prob_half_normal, _log_prob_half_student, _log_prob_exponential)
 
 
-def logProbFfx(
+def log_prob_ffx(
     x: torch.Tensor,  # (b, s, d)
     loc: torch.Tensor,  # (b, 1, d)
     scale: torch.Tensor,  # (b, 1, d)
@@ -170,7 +170,7 @@ def logProbFfx(
     return out
 
 
-def logProbSigma(
+def log_prob_sigma(
     x: torch.Tensor,  # (b, s, q) or (b, s)
     scale: torch.Tensor,  # (b, 1, q) or (b, 1)
     family: torch.Tensor,  # (b,)
@@ -197,40 +197,40 @@ def logProbSigma(
 # ---------------------------------------------------------------------------
 
 
-def _sampleNormalTorch(
+def _sample_normal_torch(
     loc: torch.Tensor, scale: torch.Tensor, shape: tuple[int, ...]
 ) -> torch.Tensor:
     return D.Normal(loc, scale).sample(shape)
 
 
-def _sampleStudentTorch(
+def _sample_student_torch(
     loc: torch.Tensor, scale: torch.Tensor, shape: tuple[int, ...]
 ) -> torch.Tensor:
     return D.StudentT(df=STUDENT_DF, loc=loc, scale=scale).sample(shape)
 
 
-def _sampleHalfNormalTorch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
+def _sample_half_normal_torch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
     return D.HalfNormal(scale=scale).sample(shape)  # type: ignore
 
 
-def _sampleHalfStudentTorch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
+def _sample_half_student_torch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
     return D.StudentT(df=STUDENT_DF, scale=scale).sample(shape).abs()
 
 
-def _sampleExponentialTorch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
+def _sample_exponential_torch(scale: torch.Tensor, shape: tuple[int, ...]) -> torch.Tensor:
     rate = 1.0 / (scale + 1e-12)
     return D.Exponential(rate=rate).sample(shape)
 
 
-_FFX_SAMPLE_TORCH = (_sampleNormalTorch, _sampleStudentTorch)
+_FFX_SAMPLE_TORCH = (_sample_normal_torch, _sample_student_torch)
 _SIGMA_SAMPLE_TORCH = (
-    _sampleHalfNormalTorch,
-    _sampleHalfStudentTorch,
-    _sampleExponentialTorch,
+    _sample_half_normal_torch,
+    _sample_half_student_torch,
+    _sample_exponential_torch,
 )
 
 
-def sampleFfxTorch(
+def sample_ffx_torch(
     loc: torch.Tensor,  # (b, d)
     scale: torch.Tensor,  # (b, d)
     family: torch.Tensor,  # (b,)
@@ -246,7 +246,7 @@ def sampleFfxTorch(
     return out
 
 
-def sampleSigmaTorch(
+def sample_sigma_torch(
     scale: torch.Tensor,  # (b, q) or (b,)
     family: torch.Tensor,  # (b,)
     shape: tuple[int, ...],
@@ -273,11 +273,11 @@ def _expit(x: np.ndarray) -> np.ndarray:
     lo, hi = -BERNOULLI_LOGIT_CLIP_ABS, BERNOULLI_LOGIT_CLIP_ABS
     clipped = np.clip(x, lo, hi)
     frac = float(np.mean((x < lo) | (x > hi)))
-    _warnIfFrequentClipping('bernoulli_logits_np', frac)
+    _warn_if_frequent_clipping('bernoulli_logits_np', frac)
     return 1.0 / (1.0 + np.exp(-clipped))
 
 
-def simulateNormalNp(
+def simulate_normal_np(
     rng: np.random.Generator,
     eta: np.ndarray,
     sigma_eps: float,
@@ -285,7 +285,7 @@ def simulateNormalNp(
     return rng.normal(loc=eta, scale=sigma_eps).astype(eta.dtype)
 
 
-def simulateBernoulliNp(
+def simulate_bernoulli_np(
     rng: np.random.Generator,
     eta: np.ndarray,
     sigma_eps: float = 0.0,  # stand-in
@@ -294,21 +294,21 @@ def simulateBernoulliNp(
     return rng.binomial(1, p).astype(eta.dtype)
 
 
-def simulatePoissonNp(
+def simulate_poisson_np(
     rng: np.random.Generator,
     eta: np.ndarray,
     sigma_eps: float = 0.0,
 ) -> np.ndarray:
     frac = float(np.mean(eta > POISSON_ETA_CLIP_MAX))
-    _warnIfFrequentClipping('poisson_eta_np', frac)
+    _warn_if_frequent_clipping('poisson_eta_np', frac)
     rate = np.exp(np.clip(eta, max=POISSON_ETA_CLIP_MAX))
     return rng.poisson(rate).astype(eta.dtype)
 
 
-_LIKELIHOOD_SIMULATE_NP = (simulateNormalNp, simulateBernoulliNp, simulatePoissonNp)
+_LIKELIHOOD_SIMULATE_NP = (simulate_normal_np, simulate_bernoulli_np, simulate_poisson_np)
 
 
-def simulateYNp(
+def simulate_y_np(
     rng: np.random.Generator,
     eta: np.ndarray,
     sigma_eps: float,
@@ -323,7 +323,7 @@ def simulateYNp(
 # ---------------------------------------------------------------------------
 
 
-def logProbRfx(
+def log_prob_rfx(
     rfx: torch.Tensor,  # (b, m, s, q)
     sigma_rfx: torch.Tensor,  # (b, s, q)
     mask: torch.Tensor | None = None,  # (b, m, 1, q)
@@ -336,7 +336,7 @@ def logProbRfx(
     return lp.sum(dim=(1, -1))  # (b, s)
 
 
-def logProbRfxCorrelated(
+def log_prob_rfx_correlated(
     rfx: torch.Tensor,  # (b, m, s, q)
     sigma_rfx: torch.Tensor,  # (b, s, q)
     L_corr: torch.Tensor,  # (b, s, q, q) lower-triangular Cholesky of correlation matrix
@@ -362,8 +362,8 @@ def logProbRfxCorrelated(
     return lp.sum(dim=1)  # (b, s)
 
 
-def _logJacobianZtoL(z: torch.Tensor, L: torch.Tensor, q: int) -> torch.Tensor:
-    """Log |det J| of the z -> L map from unconstrainedToCholesky. Returns (...,)."""
+def _log_jacobian_zto_l(z: torch.Tensor, L: torch.Tensor, q: int) -> torch.Tensor:
+    """Log |det J| of the z -> L map from unconstrained_to_cholesky. Returns (...,)."""
     log_jac = torch.zeros(z.shape[:-1], dtype=z.dtype, device=z.device)
     cursor = 0
     for i in range(1, q):
@@ -380,7 +380,7 @@ def _logJacobianZtoL(z: torch.Tensor, L: torch.Tensor, q: int) -> torch.Tensor:
     return log_jac
 
 
-def logProbCorrRfx(
+def log_prob_corr_rfx(
     z_corr: torch.Tensor,  # (b, s, d_corr)
     q: int,
     eta: torch.Tensor,  # (b,)  LKJ concentration; 0 = inactive (q < 2 for this dataset)
@@ -409,14 +409,14 @@ def logProbCorrRfx(
         sel = active & (q_active == q_i)  # (b,)
         d_i = q_i * (q_i - 1) // 2
         z_a = z_corr[sel][..., :d_i]  # (b_a, s, d_i)
-        L = unconstrainedToCholesky(z_a, q_i)  # (b_a, s, q_i, q_i)
+        L = unconstrained_to_cholesky(z_a, q_i)  # (b_a, s, q_i, q_i)
         concentration = eta[sel].unsqueeze(-1).expand(-1, s)  # (b_a, s)
         lp_lkj = D.LKJCholesky(dim=q_i, concentration=concentration).log_prob(L)  # (b_a, s)
-        lp[sel] = lp_lkj + _logJacobianZtoL(z_a, L, q_i)
+        lp[sel] = lp_lkj + _log_jacobian_zto_l(z_a, L, q_i)
     return lp
 
 
-def _linearPredictor(
+def _linear_predictor(
     ffx: torch.Tensor,  # (b, s, d)
     rfx: torch.Tensor,  # (b, m, s, q)
     X: torch.Tensor,  # (b, m, n, d)
@@ -428,7 +428,7 @@ def _linearPredictor(
     return mu_g + mu_l
 
 
-def _llNormal(
+def _ll_normal(
     eta: torch.Tensor,  # (b, m, n, s)
     sigma_eps: torch.Tensor,  # (b, s)
     y: torch.Tensor,  # (b, m, n, 1)
@@ -437,7 +437,7 @@ def _llNormal(
     return D.Normal(loc=eta, scale=scale).log_prob(y)
 
 
-def _llBernoulli(
+def _ll_bernoulli(
     eta: torch.Tensor,  # (b, m, n, s)
     sigma_eps: torch.Tensor,  # unused
     y: torch.Tensor,  # (b, m, n, 1)
@@ -445,21 +445,21 @@ def _llBernoulli(
     return D.Bernoulli(logits=eta).log_prob(y)
 
 
-def _llPoisson(
+def _ll_poisson(
     eta: torch.Tensor,  # (b, m, n, s)
     sigma_eps: torch.Tensor,  # unused
     y: torch.Tensor,  # (b, m, n, 1)
 ) -> torch.Tensor:
     frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
-    _warnIfFrequentClipping('poisson_eta_torch_ll', frac)
+    _warn_if_frequent_clipping('poisson_eta_torch_ll', frac)
     rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
     return D.Poisson(rate=rate).log_prob(y)
 
 
-_LIKELIHOOD_LL = (_llNormal, _llBernoulli, _llPoisson)
+_LIKELIHOOD_LL = (_ll_normal, _ll_bernoulli, _ll_poisson)
 
 
-def _rfxPrecision(
+def _rfx_precision(
     sigma_rfx: torch.Tensor,  # (b, s, q)
     sigma_eps: torch.Tensor,  # (b, s)
     ZtZ: torch.Tensor,  # (b, m, q, q)
@@ -485,7 +485,7 @@ def _rfxPrecision(
         log_det_Sigma = 2.0 * sigma_rfx.log().sum(-1)  # (b, s)
     else:
         L_Sigma = sigma_rfx.unsqueeze(-1) * L_corr  # (b, s, q, q): D @ L_corr
-        Sigma_inv = choleskySolve(eye.expand_as(L_Sigma), L_Sigma)
+        Sigma_inv = chol_solve(eye.expand_as(L_Sigma), L_Sigma)
         diag_corr = L_corr.diagonal(dim1=-2, dim2=-1).clamp(min=1e-8)
         log_det_Sigma = 2.0 * (sigma_rfx.log() + diag_corr.log()).sum(-1)
     s2e = sigma_eps.pow(2)[:, None, :, None, None]  # (b, 1, s, 1, 1)
@@ -496,7 +496,7 @@ def _rfxPrecision(
     return chol, log_det_Sigma, degenerate
 
 
-def logMarginalLikelihoodNormal(
+def log_marginal_likelihood_normal(
     ffx: torch.Tensor,  # (b, s, d)
     sigma_rfx: torch.Tensor,  # (b, s, q)
     sigma_eps: torch.Tensor,  # (b, s)
@@ -513,13 +513,13 @@ def logMarginalLikelihoodNormal(
     of the n_i×n_i marginal covariance directly:
 
         V_i = Z_i Σ_rfx Z_i^T + σ²_eps I_{n_i}
-        M_i = σ²_eps Σ_rfx^{-1} + Z_i^T Z_i             (q×q, _rfxPrecision)
+        M_i = σ²_eps Σ_rfx^{-1} + Z_i^T Z_i             (q×q, _rfx_precision)
         log det V_i = log det M_i + log det Σ_rfx + (n_i − q) log σ²_eps
         r_i^T V_i^{-1} r_i = (‖r_i‖² − h_i^T M_i^{-1} h_i) / σ²_eps
 
     where r_i = y_i − X_i β and h_i = Z_i^T r_i. Degenerate states get −inf.
 
-    Σ_rfx is diag(σ_rfx²) by default; pass L_corr (from unconstrainedToCholesky)
+    Σ_rfx is diag(σ_rfx²) by default; pass L_corr (from unconstrained_to_cholesky)
     for the correlated case Σ_rfx = D L_corr L_corrᵀ D with D = diag(σ_rfx).
     Omitting L_corr for correlated-rfx samples silently targets the wrong
     (independent-rfx) marginal - the cause of the Corr(RFX) degradation seen in
@@ -546,11 +546,11 @@ def logMarginalLikelihoodNormal(
     # valid observations per group
     n_i = mask_n.squeeze(-1).sum(dim=-1).float()   # (b, m)
 
-    chol_M, log_det_Sigma, degenerate = _rfxPrecision(sigma_rfx, sigma_eps, ZtZ, L_corr)
+    chol_M, log_det_Sigma, degenerate = _rfx_precision(sigma_rfx, sigma_eps, ZtZ, L_corr)
     log_det_M = 2.0 * chol_M.diagonal(dim1=-2, dim2=-1).log().sum(-1)  # (b, m, s)
 
     # h^T M^{-1} h via Cholesky solve
-    M_inv_h = choleskySolve(h.unsqueeze(-1), chol_M).squeeze(-1)  # (b, m, s, q)
+    M_inv_h = chol_solve(h.unsqueeze(-1), chol_M).squeeze(-1)  # (b, m, s, q)
     hMh = (h * M_inv_h).sum(-1)                                    # (b, m, s)
 
     # log det V_i (padded dims of log_det_Sigma cancel with M's padded diagonal)
@@ -567,7 +567,7 @@ def logMarginalLikelihoodNormal(
     return torch.where(mask_m.bool(), ll_i, 0.0).sum(dim=1)  # (b, s)
 
 
-def sampleRfxConditionalNormal(
+def sample_rfx_conditional_normal(
     ffx: torch.Tensor,  # (b, s, d)
     sigma_rfx: torch.Tensor,  # (b, s, q)
     sigma_eps: torch.Tensor,  # (b, s)
@@ -586,7 +586,7 @@ def sampleRfxConditionalNormal(
         rfx_j ~ N(μ_j, V_j)
 
     Σ_rfx = diag(σ_rfx²) by default, or D L_corr L_corrᵀ D when L_corr is given.
-    This is the exact conditional dual to logMarginalLikelihoodNormal - pass the
+    This is the exact conditional dual to log_marginal_likelihood_normal - pass the
     same L_corr to both so weights and rfx draws share one target (the mismatch
     documented in posthoc/metropolis.py's Findings section).
 
@@ -604,12 +604,12 @@ def sampleRfxConditionalNormal(
     # M = σ²_eps V⁻¹ (b, m, s, q, q): unlike V⁻¹ itself it stays finite as σ_eps -> 0, where
     # Zᵀr / σ²_eps overflows float32 although the conditional tends to the least-squares fit (#57:
     # an IMH chain stuck on a flow draw with σ_eps 2e-19). Degenerate states carry zero weight in
-    # logMarginalLikelihoodNormal, which fails the same factor, so their zero draw never enters a
+    # log_marginal_likelihood_normal, which fails the same factor, so their zero draw never enters a
     # result.
-    chol_M, _, degenerate = _rfxPrecision(sigma_rfx, sigma_eps, ZtZ, L_corr)
+    chol_M, _, degenerate = _rfx_precision(sigma_rfx, sigma_eps, ZtZ, L_corr)
 
     # Posterior mean: μ = V (Zᵀr / σ²_eps) = M⁻¹ Zᵀr
-    post_mean = choleskySolve(Ztr.unsqueeze(-1), chol_M).squeeze(-1)  # (b, m, s, q)
+    post_mean = chol_solve(Ztr.unsqueeze(-1), chol_M).squeeze(-1)  # (b, m, s, q)
 
     # Sample: rfx = μ + σ_eps chol_M⁻ᵀ z  where z ~ N(0, I)
     # chol_M is Chol(M) and V = σ²_eps M⁻¹, so Chol(V) = σ_eps chol_M⁻ᵀ (upper-triangular solve)
@@ -621,7 +621,7 @@ def sampleRfxConditionalNormal(
     return rfx * mask_m.unsqueeze(-1).float()  # (b, m, s, q)
 
 
-def sampleFfxConditionalNormal(
+def sample_ffx_conditional_normal(
     ffx: torch.Tensor,  # (b, s, d) current draw: kept on padded dims and on rejection
     sigma_rfx: torch.Tensor,  # (b, s, q)
     sigma_eps: torch.Tensor,  # (b, s)
@@ -639,7 +639,7 @@ def sampleFfxConditionalNormal(
     """Draw ffx ~ p(ffx | σ_rfx, σ_eps, y) with the rfx integrated out.
 
     Under the normal prior N(ν, τ²) the conditional is Gaussian (generalized least squares on
-    the V_j of logMarginalLikelihoodNormal, Woodbury per group):
+    the V_j of log_marginal_likelihood_normal, Woodbury per group):
 
         P = Σ_j X_jᵀ V_j⁻¹ X_j + diag(1/τ²),   μ = P⁻¹ (Σ_j X_jᵀ V_j⁻¹ y_j + ν/τ²),
         X_jᵀ V_j⁻¹ A = (X_jᵀ A − X_jᵀ Z_j M_j⁻¹ Z_jᵀ A) / σ²_eps,   M_j = σ²_eps Σ_rfx⁻¹ + Z_jᵀ Z_j.
@@ -647,7 +647,7 @@ def sampleFfxConditionalNormal(
     Under the Student-t prior that Gaussian serves as an independence-MH proposal for the exact
     conditional, whose ratio reduces to the prior ratio p_t(ffx*) p_N(ffx) / (p_t(ffx) p_N(ffx*)).
     At σ_eps near 0 the Woodbury terms cancel and rounding can leave P indefinite; such states
-    and degenerate ones (_rfxPrecision) keep the current draw, as on rejection (#57). Computed in
+    and degenerate ones (_rfx_precision) keep the current draw, as on rejection (#57). Computed in
     float64. Returns (ffx (b, s, d), accepted (b, s) bool).
     """
     dtype = torch.float64
@@ -664,10 +664,10 @@ def sampleFfxConditionalNormal(
     m = X.shape[1]
 
     L = None if L_corr is None else L_corr.to(dtype)
-    chol_M, _, degenerate = _rfxPrecision(sigma_rfx.to(dtype), sigma_eps.to(dtype), ZtZ, L)
+    chol_M, _, degenerate = _rfx_precision(sigma_rfx.to(dtype), sigma_eps.to(dtype), ZtZ, L)
     inv_s2e = (1.0 / sigma_eps.to(dtype).pow(2))[:, None, :, None, None]  # (b, 1, s, 1, 1)
-    Minv_ZtX = choleskySolve(XtZ.mT[:, :, None].expand(b, m, s, q, d), chol_M)  # (b, m, s, q, d)
-    Minv_Zty = choleskySolve(Zty[:, :, None].expand(b, m, s, q, 1), chol_M)  # (b, m, s, q, 1)
+    Minv_ZtX = chol_solve(XtZ.mT[:, :, None].expand(b, m, s, q, d), chol_M)  # (b, m, s, q, d)
+    Minv_Zty = chol_solve(Zty[:, :, None].expand(b, m, s, q, 1), chol_M)  # (b, m, s, q, 1)
     G = (XtX[:, :, None] - XtZ[:, :, None] @ Minv_ZtX) * inv_s2e  # (b, m, s, d, d)
     g = (Xty[:, :, None] - XtZ[:, :, None] @ Minv_Zty) * inv_s2e  # (b, m, s, d, 1)
     mm = mask_m.to(dtype)[:, :, None, :, None]  # (b, m, 1, 1, 1)
@@ -682,17 +682,17 @@ def sampleFfxConditionalNormal(
     L_P, info_P = torch.linalg.cholesky_ex(P)
     factored = (info_P == 0) & ~degenerate.any(1)  # (b, s)
     L_P = torch.where(factored[..., None, None], L_P, torch.eye(d, dtype=dtype, device=X.device))
-    mean = choleskySolve(((g + nu * prec) * active).unsqueeze(-1), L_P).squeeze(-1)
+    mean = chol_solve(((g + nu * prec) * active).unsqueeze(-1), L_P).squeeze(-1)
     z = torch.randn_like(mean)
     draw = mean + torch.linalg.solve_triangular(L_P.mT, z.unsqueeze(-1), upper=True).squeeze(-1)
 
     cur = ffx.to(dtype)
     normal = torch.zeros_like(family_ffx)
     log_ratio = (
-        logProbFfx(draw, nu, tau, family_ffx, active)
-        - logProbFfx(draw, nu, tau, normal, active)
-        - logProbFfx(cur, nu, tau, family_ffx, active)
-        + logProbFfx(cur, nu, tau, normal, active)
+        log_prob_ffx(draw, nu, tau, family_ffx, active)
+        - log_prob_ffx(draw, nu, tau, normal, active)
+        - log_prob_ffx(cur, nu, tau, family_ffx, active)
+        + log_prob_ffx(cur, nu, tau, normal, active)
     )
     # (b, s); 0 < 0 never: the normal prior always accepts where P factored
     accepted = (torch.rand_like(log_ratio).log() < log_ratio) & factored
@@ -700,7 +700,7 @@ def sampleFfxConditionalNormal(
     return draw.to(ffx.dtype), accepted
 
 
-def logLikelihood(
+def log_likelihood(
     ffx: torch.Tensor,  # (b, s, d)
     sigma_eps: torch.Tensor,  # (b, s)
     rfx: torch.Tensor,  # (b, m, s, q)
@@ -711,7 +711,7 @@ def logLikelihood(
     likelihood_family: int = 0,
 ) -> torch.Tensor:
     """Conditional log-likelihood dispatched by likelihood family."""
-    eta = _linearPredictor(ffx, rfx, X, Z)
+    eta = _linear_predictor(ffx, rfx, X, Z)
     ll = _LIKELIHOOD_LL[likelihood_family](eta, sigma_eps, y)
     if mask is not None:
         ll = ll * mask
@@ -723,7 +723,7 @@ def logLikelihood(
 # ---------------------------------------------------------------------------
 
 
-def posteriorPredictiveDist(
+def posterior_predictive_dist(
     ffx: torch.Tensor,  # (b, s, d)
     sigma_eps: torch.Tensor,  # (b, s)
     rfx: torch.Tensor,  # (b, m, s, q)
@@ -732,11 +732,11 @@ def posteriorPredictiveDist(
     likelihood_family: int = 0,
 ) -> D.Distribution:
     """Return posterior predictive distribution p(y | theta) for the given likelihood."""
-    eta = _linearPredictor(ffx, rfx, X, Z)  # (b, m, n, s)
-    return familyDist(eta, sigma_eps.unsqueeze(1).unsqueeze(1), likelihood_family)
+    eta = _linear_predictor(ffx, rfx, X, Z)  # (b, m, n, s)
+    return family_dist(eta, sigma_eps.unsqueeze(1).unsqueeze(1), likelihood_family)
 
 
-def familyDist(
+def family_dist(
     eta: torch.Tensor, sigma_eps: torch.Tensor | None, likelihood_family: int = 0
 ) -> D.Distribution:
     """Return p(y | eta) of a family at the linear predictors eta; sigma_eps broadcasts against
@@ -747,7 +747,7 @@ def familyDist(
         return D.Bernoulli(logits=eta)
     elif likelihood_family == 2:  # poisson
         frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
-        _warnIfFrequentClipping('poisson_eta_torch_ppd', frac)
+        _warn_if_frequent_clipping('poisson_eta_torch_ppd', frac)
         rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
         return D.Poisson(rate=rate)
     raise ValueError(f'unknown likelihood family: {likelihood_family}')
@@ -758,7 +758,7 @@ def familyDist(
 # ---------------------------------------------------------------------------
 
 
-def oneHotFamily(family: torch.Tensor, n_families: int) -> torch.Tensor:
+def one_hot_family(family: torch.Tensor, n_families: int) -> torch.Tensor:
     """One-hot encode family indices. family: (b,) -> (b, n_families)."""
     return torch.nn.functional.one_hot(family.long(), n_families).float()
 
@@ -797,5 +797,5 @@ class FamilyEncoder(torch.nn.Module):
         if self.embeddings is not None:
             parts = [emb(f.long()) for emb, f in zip(self.embeddings, families)]
         else:
-            parts = [oneHotFamily(f, n) for f, n in zip(families, self.n_families)]
+            parts = [one_hot_family(f, n) for f, n in zip(families, self.n_families)]
         return torch.cat(parts, dim=-1)

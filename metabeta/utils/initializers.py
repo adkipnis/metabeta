@@ -29,7 +29,7 @@ IDICT['lecun']['uniform'] = lecun_uniform
 IDICT['lecun']['normal'] = lecun_normal
 
 
-def getInitializer(method: str, distribution: str) -> Initializer:
+def get_initializer(method: str, distribution: str) -> Initializer:
     assert method in METHODS, 'unknown method'
     assert distribution in DISTRIBUTIONS, 'unknown distribution'
     init_func = IDICT[method][distribution]
@@ -43,21 +43,21 @@ def getInitializer(method: str, distribution: str) -> Initializer:
     return initializer
 
 
-def zeroInitializer(layer: nn.Module) -> None:
+def zero_initializer(layer: nn.Module) -> None:
     if isinstance(layer, nn.Linear):
         nn.init.zeros_(layer.weight)
         if layer.bias is not None:
             nn.init.zeros_(layer.bias)
 
 
-def lastZeroInitializer(layers: nn.ModuleList) -> None:
+def last_zero_initializer(layers: nn.ModuleList) -> None:
     for m in reversed(layers):
         if isinstance(m, nn.Linear):
-            zeroInitializer(m)
+            zero_initializer(m)
             break
 
 
-def weightNormInitializer(layer: nn.Module) -> None:
+def weight_norm_initializer(layer: nn.Module) -> None:
     if isinstance(layer, nn.Linear):
         if not torch.all(layer.weight == 0):
             nn.utils.parametrizations.weight_norm(layer)

@@ -10,7 +10,7 @@ from pmlb import dataset_names, fetch_data
 RATE_LIMIT_DELAY = 0.5
 
 
-def applyColumnMetadata(df: pd.DataFrame, name: str, metadata: dict) -> pd.DataFrame:
+def apply_column_metadata(df: pd.DataFrame, name: str, metadata: dict) -> pd.DataFrame:
     """Convert PMLB-typed categorical columns to pandas CategoricalDtype.
 
     The preprocessor's ``categorical()`` helper detects only object/category/string
@@ -104,7 +104,7 @@ def main():
                             df['y'] = df['y'].map({classes[0]: 0, classes[1]: 1})
                             n_binary_recoded += 1
 
-            df = applyColumnMetadata(df, name, metadata)
+            df = apply_column_metadata(df, name, metadata)
 
             fn = Path(out_dir, f'{name}.parquet')
             df.to_parquet(fn)

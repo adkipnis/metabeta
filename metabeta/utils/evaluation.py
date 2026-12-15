@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from metabeta.utils.families import POISSON_ETA_CLIP_MAX, sampleSigmaTorch
-from metabeta.utils.fits import REFERENCE_TAG, fitPath, loadFits
+from metabeta.utils.families import POISSON_ETA_CLIP_MAX, sample_sigma_torch
+from metabeta.utils.fits import REFERENCE_TAG, fit_path, load_fits
 
 if TYPE_CHECKING:
     from metabeta.utils.api import ScaleInfo
@@ -33,7 +33,7 @@ class PerDatasetMetrics:
 
     @property
     def mloonll(self) -> float | None:
-        return _finiteMedian(self.loo_nll) if self.loo_nll is not None else None
+        return _finite_median(self.loo_nll) if self.loo_nll is not None else None
 
     @property
     def mloo_k(self) -> float | None:
@@ -112,7 +112,7 @@ class AggregatedMetrics:
 _SUMMARY_VERSION = 2
 
 
-def _finiteMedian(tensor: torch.Tensor) -> float | None:
+def _finite_median(tensor: torch.Tensor) -> float | None:
     finite = tensor[torch.isfinite(tensor)]
     if finite.numel() == 0:
         return None
@@ -218,7 +218,7 @@ DIVERGENCE_RATE_MAX = {0: 0.0, 1: 0.0, 2: 1e-3}
 NUTS_DIAG_KEYS = ('rhat', 'ess', 'ess_tail', 'divergences', 'draws', 'level')
 
 
-def nutsChecks(diag: dict[str, np.ndarray], prefix: str) -> dict[str, np.ndarray]:
+def nuts_checks(diag: dict[str, np.ndarray], prefix: str) -> dict[str, np.ndarray]:
     """The four checks of the convergence criterion, each a boolean mask (shape b).
 
     ``diag`` holds the ``{prefix}_*`` arrays (numpy or CPU tensors) with the dataset axis
@@ -243,23 +243,23 @@ def nutsChecks(diag: dict[str, np.ndarray], prefix: str) -> dict[str, np.ndarray
     }
 
 
-def nutsConverged(diag: dict[str, np.ndarray], prefix: str) -> np.ndarray:
-    """Boolean mask (shape b) of NUTS runs that pass every check of ``nutsChecks``."""
-    return np.logical_and.reduce(list(nutsChecks(diag, prefix).values()))
+def nuts_converged(diag: dict[str, np.ndarray], prefix: str) -> np.ndarray:
+    """Boolean mask (shape b) of NUTS runs that pass every check of ``nuts_checks``."""
+    return np.logical_and.reduce(list(nuts_checks(diag, prefix).values()))
 
 
-def referenceConverged(data_path: Path) -> np.ndarray | None:
-    """``nutsConverged`` of the reference fit next to ``data_path``; None without one.
+def reference_converged(data_path: Path) -> np.ndarray | None:
+    """``nuts_converged`` of the reference fit next to ``data_path``; None without one.
 
     Reads only the diagnostic arrays, never the multi-GB posterior draws.
     """
-    if not fitPath(data_path, REFERENCE_TAG).exists():
+    if not fit_path(data_path, REFERENCE_TAG).exists():
         return None
     keys = [f'{REFERENCE_TAG}_{k}' for k in NUTS_DIAG_KEYS]
-    return nutsConverged(loadFits(data_path, REFERENCE_TAG, keys=keys), REFERENCE_TAG)
+    return nuts_converged(load_fits(data_path, REFERENCE_TAG, keys=keys), REFERENCE_TAG)
 
 
-def simulatorClipped(data_path: Path) -> np.ndarray:
+def simulator_clipped(data_path: Path) -> np.ndarray:
     """Datasets of a simulated Poisson file whose true linear predictor exceeds
     POISSON_ETA_CLIP_MAX at some observation; all False for other families and for real data.
 
@@ -279,7 +279,7 @@ def simulatorClipped(data_path: Path) -> np.ndarray:
     return eta.max(-1) > POISSON_ETA_CLIP_MAX
 
 
-def subsetProposal(proposal: 'Proposal', mask: np.ndarray) -> 'Proposal':
+def subset_proposal(proposal: 'Proposal', mask: np.ndarray) -> 'Proposal':
     """Return a new Proposal restricted to datasets selected by a boolean mask."""
     from metabeta.utils.results import Proposal
 
@@ -300,7 +300,7 @@ def subsetProposal(proposal: 'Proposal', mask: np.ndarray) -> 'Proposal':
     return sub
 
 
-def makePriorProposal(result: object, n_samples: int = 1000) -> 'Proposal':
+def make_prior_proposal(result: object, n_samples: int = 1000) -> 'Proposal':
     """Sample from the prior distributions stored in result, in original-scale units."""
     from metabeta.utils.results import Proposal
 
@@ -331,7 +331,7 @@ def makePriorProposal(result: object, n_samples: int = 1000) -> 'Proposal':
     )
 
 
-def makePriorPDFs(
+def make_prior_pdfs(
     result: object, n_grid: int = 500, batch_index: int = 0
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Compute analytical prior PDFs in original-scale units, one per global parameter.
@@ -378,21 +378,21 @@ def makePriorPDFs(
     pdfs: list[tuple[np.ndarray, np.ndarray]] = []
 
     # FFX: to_original_scale is linear, so the priors map in closed form (exact for normal priors)
-    loc_f, scale_f = si.ffxPriorToOriginal(pp['nu_ffx'][bi, :d], pp['tau_ffx'][bi, :d])
+    loc_f, scale_f = si.ffx_prior_to_original(pp['nu_ffx'][bi, :d], pp['tau_ffx'][bi, :d])
     for j in range(d):
         pdfs.append(_sym_pdf(float(loc_f[j]), float(scale_f[j]), fam_ffx))
 
-    # sigma_rfx and correlations: Σ ↦ A Σ Aᵀ (ScaleInfo.sdCorrToOriginal). An effect whose row
+    # sigma_rfx and correlations: Σ ↦ A Σ Aᵀ (ScaleInfo.sd_corr_to_original). An effect whose row
     # of A has one entry keeps its prior family, its SD scaled by |A_kk| (1/s_k for a slope).
     # A row that mixes effects (the random intercept once a random slope sits on a centered
     # predictor) has no closed form: its SD and correlations are pushed through A by Monte Carlo.
-    A = si.rfxMap()  # (q, q)
+    A = si.rfx_map()  # (q, q)
     mixed = (A != 0).sum(axis=1) > 1  # (q,)
     if mixed.any():
-        sd_mc, corr_mc = _pushRfxPrior(si, tau_r, fam_rfx_id, float(pp['eta_rfx'].ravel()[bi]))
+        sd_mc, corr_mc = _push_rfx_prior(si, tau_r, fam_rfx_id, float(pp['eta_rfx'].ravel()[bi]))
     for j in range(q):
         if mixed[j]:
-            pdfs.append(_kdePdf(sd_mc[:, j], n_grid, 'positive'))
+            pdfs.append(_kde_pdf(sd_mc[:, j], n_grid, 'positive'))
         else:
             pdfs.append(_half_pdf(float(tau_r[j] * abs(A[j, j])), fam_rfx))
 
@@ -418,14 +418,14 @@ def makePriorPDFs(
         pdf_lkj = beta_dist.pdf((1 + xg) / 2, alpha, alpha) / 2
         for i, j in pairs:
             if mixed[i] or mixed[j]:
-                pdfs.append(_kdePdf(corr_mc[:, i, j], n_grid, 'unit'))
+                pdfs.append(_kde_pdf(corr_mc[:, i, j], n_grid, 'unit'))
             else:
                 pdfs.append((xg, pdf_lkj))
 
     return pdfs
 
 
-def _pushRfxPrior(
+def _push_rfx_prior(
     si: 'ScaleInfo', tau: np.ndarray, family: int, eta: float, n: int = 20_000
 ) -> tuple[np.ndarray, np.ndarray]:
     """Random-effect SDs (n, q) and correlations (n, q, q) drawn from the prior (SDs from
@@ -436,17 +436,17 @@ def _pushRfxPrior(
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(0)
         scale = torch.tensor(tau, dtype=torch.float64).unsqueeze(0)  # (1, q)
-        sigma = sampleSigmaTorch(scale, torch.tensor([family]), (n,))[:, 0]  # (n, q)
+        sigma = sample_sigma_torch(scale, torch.tensor([family]), (n,))[:, 0]  # (n, q)
         if eta > 0:
             L = torch.distributions.LKJCholesky(q, concentration=eta).sample((n,))
             corr = L @ L.mT  # (n, q, q)
         else:
             corr = torch.eye(q, dtype=torch.float64).expand(n, q, q)
-    sd, corr = si.sdCorrToOriginal(sigma, corr.double())
+    sd, corr = si.sd_corr_to_original(sigma, corr.double())
     return sd.numpy(), corr.numpy()
 
 
-def _kdePdf(draws: np.ndarray, n_grid: int, support: str) -> tuple[np.ndarray, np.ndarray]:
+def _kde_pdf(draws: np.ndarray, n_grid: int, support: str) -> tuple[np.ndarray, np.ndarray]:
     """Density of Monte Carlo draws on their support, 'positive' (0, ∞) or 'unit' (-1, 1).
 
     The Gaussian KDE runs on the unbounded scale z = log x or atanh x, so mass piled at a bound
@@ -464,7 +464,7 @@ def _kdePdf(draws: np.ndarray, n_grid: int, support: str) -> tuple[np.ndarray, n
     return xg, gaussian_kde(z)(zg) * dz_dx(xg)
 
 
-def dictMean(td: dict[str, torch.Tensor]) -> float:
+def dict_mean(td: dict[str, torch.Tensor]) -> float:
     values = list(td.values())
     if not values:
         return float('nan')

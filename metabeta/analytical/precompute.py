@@ -21,8 +21,8 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.names import datasetFilename
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.names import dataset_filename
 from metabeta.utils.constants import FAMILY_NAMES
 from metabeta.analytical.fit import glmm
 
@@ -44,9 +44,9 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def buildPath(size: str, family: int, ds_type: str, partition: str, epoch: int) -> Path:
+def build_path(size: str, family: int, ds_type: str, partition: str, epoch: int) -> Path:
     data_id = f'{size}-{FAMILY_NAMES[family]}-{ds_type}'
-    return OUTDIR / data_id / datasetFilename(partition, epoch)
+    return OUTDIR / data_id / dataset_filename(partition, epoch)
 
 
 def run(path: Path, batch_size: int, device: torch.device) -> int:
@@ -72,7 +72,7 @@ def run(path: Path, batch_size: int, device: torch.device) -> int:
         out['sigma_eps_est'] = np.zeros((N, 1), dtype=np.float32)
     else:
         out['phi_pearson'] = np.zeros(N, dtype=np.float32)
-    # Psi also at q_file = 1: padToModel zero-pads it to the model's max_q, whose correlation
+    # Psi also at q_file = 1: pad_to_model zero-pads it to the model's max_q, whose correlation
     # input the network reads from stats whenever max_q >= 2
     psi_buf = np.zeros((N, q_file, q_file), dtype=np.float32)
     has_psi = False
@@ -80,7 +80,7 @@ def run(path: Path, batch_size: int, device: torch.device) -> int:
     dl = Dataloader(path, batch_size=batch_size, sortish=False, shuffle=False)
     idx = 0
     for batch in tqdm(dl, desc='batches', unit='batch'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         B = int(batch['X'].shape[0])
         ms = batch['m'].cpu().numpy().astype(int)
 
@@ -146,7 +146,7 @@ def run(path: Path, batch_size: int, device: torch.device) -> int:
 
 def main() -> None:
     cfg = setup()
-    path = buildPath(cfg.size, cfg.family, cfg.ds_type, cfg.partition, cfg.epoch)
+    path = build_path(cfg.size, cfg.family, cfg.ds_type, cfg.partition, cfg.epoch)
 
     if not path.exists():
         raise FileNotFoundError(path)

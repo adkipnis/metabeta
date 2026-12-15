@@ -3,12 +3,12 @@ import numpy as np
 from scipy.stats import binom, beta as beta_dist
 
 from metabeta.utils.results import Proposal
-from metabeta.utils.regularization import corrToLower
+from metabeta.utils.regularization import corr_to_lower
 
 _RANK_CHUNK_ELEMS = 20_000_000
 
 
-def fractionalRanks(
+def fractional_ranks(
     samples: torch.Tensor,  # (b, ..., s, d)
     targets: torch.Tensor,  # (b, ..., d)
     weights: torch.Tensor | None = None,  # (b, s)
@@ -20,7 +20,7 @@ def fractionalRanks(
         for start in range(0, samples.shape[0], chunk_size):
             end = min(start + chunk_size, samples.shape[0])
             weights_i = weights[start:end] if weights is not None else None
-            chunks.append(fractionalRanks(samples[start:end], targets[start:end], weights_i))
+            chunks.append(fractional_ranks(samples[start:end], targets[start:end], weights_i))
         return torch.cat(chunks, dim=0)
 
     sample_dim = -1 if targets.dim() == 1 else -2
@@ -35,7 +35,7 @@ def fractionalRanks(
     return (smaller.to(weights.dtype) * weights).sum(sample_dim)
 
 
-def getFractionalRanks(
+def get_fractional_ranks(
     proposal: Proposal, data: dict[str, torch.Tensor]
 ) -> dict[str, torch.Tensor]:
     param_names = ['ffx', 'sigma_rfx', 'rfx']
@@ -46,19 +46,19 @@ def getFractionalRanks(
     for param in param_names:
         samples = getattr(proposal, param)
         targets = data[param]
-        ranks[param] = fractionalRanks(samples, targets, weights)
+        ranks[param] = fractional_ranks(samples, targets, weights)
     if proposal.corr_rfx is not None:
         ds_mask = data['mask_q'][:, 1]  # True only for q>=2 datasets
         if ds_mask.any():
-            ranks['corr_rfx'] = fractionalRanks(
-                corrToLower(proposal.corr_rfx)[ds_mask],
-                corrToLower(data['corr_rfx'])[ds_mask],
+            ranks['corr_rfx'] = fractional_ranks(
+                corr_to_lower(proposal.corr_rfx)[ds_mask],
+                corr_to_lower(data['corr_rfx'])[ds_mask],
                 weights[ds_mask] if weights is not None else None,
             )
     return ranks
 
 
-def pointwiseBands(
+def pointwise_bands(
     n_eff: int,  # effective number of posteriors
     alpha: float = 0.05,  # alpha error for bounds
     diff: bool = False,  # use ECDF delta
@@ -74,7 +74,7 @@ def pointwiseBands(
     return z, lower, upper
 
 
-def simultaneousBands(
+def simultaneous_bands(
     n_eff: int,  # effective number of posteriors
     alpha: float = 0.05,  # alpha error for bounds
     diff: bool = False,  # use ECDF delta
@@ -91,7 +91,7 @@ def simultaneousBands(
     K = min(n_eff, max_n)
     z_sim = np.linspace(0.0 + eps, 1.0 - eps, K)
     u = np.random.uniform(size=(n_sim, n_eff))
-    gammas = _minimalCoverageProbs(z_sim, u)   # (n_sim, )
+    gammas = _minimal_coverage_probs(z_sim, u)   # (n_sim, )
     gamma = np.percentile(gammas, 100.0 * alpha)
     if smooth:
         z = np.linspace(0.0 + eps, 1.0 - eps, max(K, 500))
@@ -107,7 +107,7 @@ def simultaneousBands(
     return z, lower, upper
 
 
-def _minimalCoverageProbs(z: np.ndarray, u: np.ndarray) -> np.ndarray:
+def _minimal_coverage_probs(z: np.ndarray, u: np.ndarray) -> np.ndarray:
     """gamma per for n_sim simulations"""
     n_eff = u.shape[1]
     # ECDF values of each simulated sample at each z

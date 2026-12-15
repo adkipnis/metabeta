@@ -19,21 +19,21 @@ from pathlib import Path
 import torch
 from tqdm import tqdm
 
-from metabeta.utils.config import loadDataConfig
+from metabeta.utils.config import load_data_config
 from metabeta.utils.dataloader import Dataloader
 from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
-from metabeta.utils.fits import FIT_TAGS, fitPath
+from metabeta.utils.fits import FIT_TAGS, fit_path
 from metabeta.utils.results import Proposal
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.regularization import corrToLower
-from metabeta.evaluation.point import getCorrelation, getRMSE
-from metabeta.evaluation.intervals import getCoverageErrors
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.regularization import corr_to_lower
+from metabeta.evaluation.point import get_correlation, get_rmse
+from metabeta.evaluation.intervals import get_coverage_errors
 from metabeta.evaluation.summary import (
-    _averageOverAlpha,
-    _rfxJointRanks,
-    _rfxRanksToCalibration,
-    getSummary,
-    summaryTable,
+    _average_over_alpha,
+    _rfx_joint_ranks,
+    _rfx_ranks_to_calibration,
+    get_summary,
+    summary_table,
 )
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
@@ -62,7 +62,7 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def _parseMethods(methods: str) -> tuple[str, ...]:
+def _parse_methods(methods: str) -> tuple[str, ...]:
     valid = set(FIT_TAGS)
     parsed = tuple(method.strip().lower() for method in methods.split(',') if method.strip())
     unknown = sorted(set(parsed) - valid)
@@ -73,7 +73,7 @@ def _parseMethods(methods: str) -> tuple[str, ...]:
     return parsed
 
 
-def _buildProposal(
+def _build_proposal(
     batch: dict,
     method: str,
     d_corr: int,
@@ -84,7 +84,7 @@ def _buildProposal(
         samples_g.append(batch[f'{method}_sigma_eps'].unsqueeze(-1))
     corr = batch.get(f'{method}_corr_rfx')
     if d_corr > 0 and corr is not None:
-        samples_g.append(corrToLower(corr))
+        samples_g.append(corr_to_lower(corr))
     elif d_corr > 0:
         logger.warning('%s: corr_rfx missing, padding zeros for d_corr=%d', method, d_corr)
         samples_g.append(samples_g[0].new_zeros(*samples_g[0].shape[:-1], d_corr))
@@ -101,14 +101,14 @@ def _buildProposal(
     return proposal
 
 
-def _fitBatchMask(batch: dict[str, torch.Tensor], method: str) -> torch.Tensor:
+def _fit_batch_mask(batch: dict[str, torch.Tensor], method: str) -> torch.Tensor:
     failed_key = f'{method}_failed'
     if failed_key not in batch:
         return torch.ones(batch['y'].shape[0], dtype=torch.bool, device=batch['y'].device)
     return ~batch[failed_key].bool()
 
 
-def _subsetBatch(batch: dict[str, torch.Tensor], mask: torch.Tensor) -> dict[str, torch.Tensor]:
+def _subset_batch(batch: dict[str, torch.Tensor], mask: torch.Tensor) -> dict[str, torch.Tensor]:
     batch_size = batch['y'].shape[0]
     return {
         key: value[mask] if torch.is_tensor(value) and value.shape[:1] == (batch_size,) else value
@@ -116,7 +116,7 @@ def _subsetBatch(batch: dict[str, torch.Tensor], mask: torch.Tensor) -> dict[str
     }
 
 
-def _smallData(data: dict) -> dict:
+def _small_data(data: dict) -> dict:
     """Extract only the parameter + mask tensors needed for corr/nrmse (no X/y/Z)."""
     keep = (
         'ffx',
@@ -134,7 +134,7 @@ def _smallData(data: dict) -> dict:
     return {k: data[k] for k in keep if k in data}
 
 
-def _padM(t: torch.Tensor, target_m: int) -> torch.Tensor:
+def _pad_m(t: torch.Tensor, target_m: int) -> torch.Tensor:
     """Pad the m-dimension of t to target_m.
 
     Convention: m is the last dim for 2-D tensors (b, m) and the second-to-last
@@ -149,7 +149,7 @@ def _padM(t: torch.Tensor, target_m: int) -> torch.Tensor:
     return torch.cat([t, t.new_zeros(pad_shape)], dim=m_dim)
 
 
-def _catSmallData(small_data_list: list[dict]) -> dict:
+def _cat_small_data(small_data_list: list[dict]) -> dict:
     """Concatenate per-batch small-data dicts, padding m-dim tensors to global max_m."""
     m_dim_keys = {'rfx', 'mask_m', 'mask_mq', 'ns'}
     global_m = max(sd['rfx'].shape[-2] for sd in small_data_list if 'rfx' in sd)
@@ -157,25 +157,25 @@ def _catSmallData(small_data_list: list[dict]) -> dict:
     for key in small_data_list[0]:
         parts = [sd[key] for sd in small_data_list]
         if key in m_dim_keys:
-            parts = [_padM(p, global_m) for p in parts]
+            parts = [_pad_m(p, global_m) for p in parts]
         out[key] = torch.cat(parts, dim=0)
     return out
 
 
-def _catEstimates(estimates_list: list[dict]) -> dict:
+def _cat_estimates(estimates_list: list[dict]) -> dict:
     """Concatenate per-batch estimates dicts, padding rfx to global max_m."""
     global_m = max(e['rfx'].shape[-2] for e in estimates_list if 'rfx' in e)
     out = {}
     for key in estimates_list[0]:
         parts = [e[key] for e in estimates_list]
         if key == 'rfx':
-            parts = [_padM(p, global_m) for p in parts]
+            parts = [_pad_m(p, global_m) for p in parts]
         out[key] = torch.cat(parts, dim=0)
     return out
 
 
-def _activeCount(small_data: dict, key: str, batch_size: int) -> torch.Tensor:
-    """Per-dimension active count used by getAtomicCoverage for the given parameter key."""
+def _active_count(small_data: dict, key: str, batch_size: int) -> torch.Tensor:
+    """Per-dimension active count used by get_atomic_coverage for the given parameter key."""
     if key == 'ffx':
         return small_data['mask_d'].float().sum(0)          # (d,)
     elif key == 'sigma_rfx':
@@ -188,7 +188,7 @@ def _activeCount(small_data: dict, key: str, batch_size: int) -> torch.Tensor:
         return torch.tensor([float(batch_size)])            # sigma_eps: all active
 
 
-def _mergeCoverage(
+def _merge_coverage(
     coverage_list: list[dict],
     small_data_list: list[dict],
     batch_sizes: list[int],
@@ -202,7 +202,7 @@ def _mergeCoverage(
             nums, dens = [], []
             for cov_d, sd, b in zip(coverage_list, small_data_list, batch_sizes):
                 cov = cov_d[alpha][key]
-                n = _activeCount(sd, key, b)
+                n = _active_count(sd, key, b)
                 nums.append(n * torch.nan_to_num(cov, nan=0.0))
                 dens.append(n)
             total_n = sum(dens)
@@ -215,7 +215,7 @@ def _mergeCoverage(
     return out
 
 
-def _mergeSummaries(
+def _merge_summaries(
     partials: list[EvaluationSummary],
     small_data_list: list[dict],
     batch_sizes: list[int],
@@ -251,34 +251,34 @@ def _mergeSummaries(
     )
 
     # --- aggregated: recompute corr/nrmse from pooled data; average the rest ---
-    all_estimates = _catEstimates([p.aggregated.estimates for p in partials])
-    all_small = _catSmallData(small_data_list)
+    all_estimates = _cat_estimates([p.aggregated.estimates for p in partials])
+    all_small = _cat_small_data(small_data_list)
     all_estimates = {key: value[restore_idx] for key, value in all_estimates.items()}
     all_small = {
         key: value[restore_idx] if torch.is_tensor(value) and value.shape[0] == total else value
         for key, value in all_small.items()
     }
-    corr = getCorrelation(all_estimates, all_small)
-    nrmse = getRMSE(all_estimates, all_small, normalize=True)
+    corr = get_correlation(all_estimates, all_small)
+    nrmse = get_rmse(all_estimates, all_small, normalize=True)
 
-    coverage = _mergeCoverage(
+    coverage = _merge_coverage(
         [p.aggregated.coverage for p in partials], small_data_list, batch_sizes
     )
-    coverage_error = getCoverageErrors(coverage, log_ratio=False)
-    log_coverage_ratio = getCoverageErrors(coverage, log_ratio=True)
+    coverage_error = get_coverage_errors(coverage, log_ratio=False)
+    log_coverage_ratio = get_coverage_errors(coverage, log_ratio=True)
 
     rfx_joint_ece, rfx_joint_eace = (
-        _rfxRanksToCalibration(all_rfx_ranks) if all_rfx_ranks else (None, None)
+        _rfx_ranks_to_calibration(all_rfx_ranks) if all_rfx_ranks else (None, None)
     )
 
     aggregated = AggregatedMetrics(
         corr=corr,
         nrmse=nrmse,
         coverage=coverage,
-        ece=_averageOverAlpha(coverage_error),
-        eace=_averageOverAlpha(coverage_error, absolute=True),
-        lcr=_averageOverAlpha(log_coverage_ratio),
-        abs_lcr=_averageOverAlpha(log_coverage_ratio, absolute=True),
+        ece=_average_over_alpha(coverage_error),
+        eace=_average_over_alpha(coverage_error, absolute=True),
+        lcr=_average_over_alpha(log_coverage_ratio),
+        abs_lcr=_average_over_alpha(log_coverage_ratio, absolute=True),
         estimates=all_estimates,
         rfx_joint_ece=rfx_joint_ece,
         rfx_joint_eace=rfx_joint_eace,
@@ -306,7 +306,7 @@ def _cache(
             logger.info('Cache is up to date: %s', cache_path)
             try:
                 summary = EvaluationSummary.load(cache_path)
-                print(f'\n{method} ({fit_path.stem}):\n{summaryTable(summary, likelihood_family)}')
+                print(f'\n{method} ({fit_path.stem}):\n{summary_table(summary, likelihood_family)}')
                 return
             except Exception as e:
                 logger.warning('Cache unreadable (%s), recomputing.', e)
@@ -321,24 +321,24 @@ def _cache(
     with tqdm(total=n_total, desc=method, unit='ds') as pbar:
         for batch in dl:
             b = batch['y'].shape[0]
-            mask = _fitBatchMask(batch, method)
+            mask = _fit_batch_mask(batch, method)
             n_ok = int(mask.sum().item())
             if n_ok == 0:
                 pbar.update(b)
                 continue
-            batch = _subsetBatch(batch, mask)
+            batch = _subset_batch(batch, mask)
             dataset_indices.append(batch['_idx'].cpu())
 
-            proposal = _buildProposal(batch, method, d_corr)
+            proposal = _build_proposal(batch, method, d_corr)
             batch_for_summary = batch
             if rescale:
                 proposal.rescale(batch['sd_y'])
-                batch_for_summary = rescaleData(batch)
+                batch_for_summary = rescale_data(batch)
 
-            partial = getSummary(proposal, batch_for_summary, likelihood_family=likelihood_family)
-            all_rfx_ranks.extend(_rfxJointRanks(proposal, batch_for_summary))
+            partial = get_summary(proposal, batch_for_summary, likelihood_family=likelihood_family)
+            all_rfx_ranks.extend(_rfx_joint_ranks(proposal, batch_for_summary))
             partials.append(partial)
-            small_data_list.append(_smallData(batch_for_summary))
+            small_data_list.append(_small_data(batch_for_summary))
             batch_sizes.append(n_ok)
 
             del batch, proposal, batch_for_summary, partial
@@ -349,17 +349,17 @@ def _cache(
         return
 
     print(f'  [{method}] merging ...')
-    summary = _mergeSummaries(
+    summary = _merge_summaries(
         partials, small_data_list, batch_sizes, dataset_indices, likelihood_family, all_rfx_ranks
     )
     summary.save(cache_path)
     logger.info('Saved: %s', cache_path)
-    print(f'\n{method} ({fit_path.stem}):\n{summaryTable(summary, likelihood_family)}')
+    print(f'\n{method} ({fit_path.stem}):\n{summary_table(summary, likelihood_family)}')
 
 
 def main() -> None:
     args = setup()
-    data_cfg = loadDataConfig(args.data_id)
+    data_cfg = load_data_config(args.data_id)
 
     data_dir = Path(DIR, '..', 'outputs', 'data', args.data_id)
     max_d = data_cfg['max_d']
@@ -369,10 +369,10 @@ def main() -> None:
     d_corr = max_q * (max_q - 1) // 2 if max_q >= 2 else 0
 
     data_path = data_dir / f'{args.partition}.npz'
-    for method in _parseMethods(args.methods):
-        fit_path = fitPath(data_path, method)
-        if not fit_path.exists():
-            logger.info('%s: %s not found, skipping.', method, fit_path.name)
+    for method in _parse_methods(args.methods):
+        fit_file = fit_path(data_path, method)
+        if not fit_file.exists():
+            logger.info('%s: %s not found, skipping.', method, fit_file.name)
             continue
         logger.info('Loading %s with %s fits', data_path, method)
         dl = Dataloader(
@@ -384,7 +384,7 @@ def main() -> None:
             fits=(method,),
         )
         cache_path = data_dir / f'summary_{args.partition}_{method}.pt'
-        _cache(dl, method, cache_path, likelihood_family, rescale, d_corr, args.force, fit_path)
+        _cache(dl, method, cache_path, likelihood_family, rescale, d_corr, args.force, fit_file)
 
 
 if __name__ == '__main__':

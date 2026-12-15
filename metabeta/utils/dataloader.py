@@ -3,12 +3,14 @@ from typing import Any
 import numpy as np
 import torch
 
-from metabeta.utils.fits import FIT_TAGS, loadFits
-from metabeta.utils.sampling import sampleGroupedPermutation
-from metabeta.utils.padding import unpad, padToModel
+from metabeta.utils.fits import FIT_TAGS, load_fits
+from metabeta.utils.sampling import sample_grouped_permutation
+from metabeta.utils.padding import unpad, pad_to_model
 
 
-def toDevice(batch: dict[str, torch.Tensor], device: torch.device | str) -> dict[str, torch.Tensor]:
+def to_device(
+    batch: dict[str, torch.Tensor], device: torch.device | str
+) -> dict[str, torch.Tensor]:
     # make sure device is torch.device
     if isinstance(device, str):
         device = torch.device(device)
@@ -50,7 +52,7 @@ class Collection(torch.utils.data.Dataset):
             self.raw = {k: raw[k] for k in raw.files}
         self.fits = tuple(fits)
         for tag in self.fits:
-            self.raw.update(loadFits(path, tag))
+            self.raw.update(load_fits(path, tag))
 
         # reduce host-memory footprint for training/validation collections
         # by storing floating arrays in float32 and large integers in int32.
@@ -73,7 +75,7 @@ class Collection(torch.utils.data.Dataset):
         self.has_stats = 'beta_est' in self.raw
 
         # quickly assert that group indices are ascending from 0 to m-1
-        self._groupCheck(len(self))
+        self._group_check(len(self))
 
         # shapes
         d_file = int(self.raw['d'].max())  # fixed effects in file
@@ -95,13 +97,13 @@ class Collection(torch.utils.data.Dataset):
         self.permute = permute and self.has_params
         if self.permute:
             rng = np.random.default_rng(permute_seed)
-            perms = [sampleGroupedPermutation(rng, self.d, self.q) for _ in range(len(self))]
+            perms = [sample_grouped_permutation(rng, self.d, self.q) for _ in range(len(self))]
             self.dperm, self.qperm = zip(*perms)
 
     def __len__(self) -> int:
         return len(self.raw['y'])
 
-    def _groupCheck(self, n_datasets: int = 8):
+    def _group_check(self, n_datasets: int = 8):
         """quick sanity check that group indices are contiguous"""
         n_datasets = min(n_datasets, len(self))
         checks = np.zeros((n_datasets,), dtype=bool)
@@ -129,9 +131,9 @@ class Collection(torch.utils.data.Dataset):
         sizes['d'] = int(ds['d'])
         sizes['q'] = int(ds['q'])
         ds = unpad(ds, sizes)
-        ds = padToModel(ds, max_d=self.d, max_q=self.q)
+        ds = pad_to_model(ds, max_d=self.d, max_q=self.q)
 
-        # padToModel builds Z from padded X and zeros inactive random-effect columns.
+        # pad_to_model builds Z from padded X and zeros inactive random-effect columns.
 
         # optionally permute
         if self.permute:
@@ -173,12 +175,14 @@ class Collection(torch.utils.data.Dataset):
         return ds
 
 
-def quickCollate(batch: list[dict[str, np.ndarray]], key: str, dtype=torch.float32) -> torch.Tensor:
+def quick_collate(
+    batch: list[dict[str, np.ndarray]], key: str, dtype=torch.float32
+) -> torch.Tensor:
     tensors = [torch.as_tensor(ds[key], dtype=dtype) for ds in batch]
     return torch.stack(tensors, dim=0)
 
 
-def collateGrouped(
+def collate_grouped(
     batch: list[dict[str, np.ndarray]], dtype=torch.float32
 ) -> dict[str, torch.Tensor]:
     out: dict[str, torch.Tensor] = {}
@@ -223,8 +227,8 @@ def collateGrouped(
     )
 
     # cast integers to long tensors
-    out['n'] = quickCollate(batch, 'n', torch.int64)
-    out['m'] = quickCollate(batch, 'm', torch.int64)
+    out['n'] = quick_collate(batch, 'n', torch.int64)
+    out['m'] = quick_collate(batch, 'm', torch.int64)
 
     # cast params to float tensors
     for key in (
@@ -234,10 +238,10 @@ def collateGrouped(
         'tau_ffx',
         'tau_rfx',
     ):
-        out[key] = quickCollate(batch, key, dtype)
+        out[key] = quick_collate(batch, key, dtype)
     for key in ('sigma_eps', 'tau_eps'):
         if key in batch[0]:
-            out[key] = quickCollate(batch, key, dtype)
+            out[key] = quick_collate(batch, key, dtype)
 
     # extra treatment for rfx due to m dimension
     rfx = torch.zeros((B, m, q), dtype=dtype)
@@ -247,26 +251,26 @@ def collateGrouped(
     out['rfx'] = rfx
 
     # correlation matrix (q, q) -> (B, q, q); eta_rfx=0 means identity
-    out['corr_rfx'] = quickCollate(batch, 'corr_rfx', dtype)
-    out['eta_rfx'] = quickCollate(batch, 'eta_rfx', dtype)
+    out['corr_rfx'] = quick_collate(batch, 'corr_rfx', dtype)
+    out['eta_rfx'] = quick_collate(batch, 'eta_rfx', dtype)
 
     # likelihood and prior family indices
     if 'likelihood_family' in batch[0]:
-        out['likelihood_family'] = quickCollate(batch, 'likelihood_family', torch.long)
+        out['likelihood_family'] = quick_collate(batch, 'likelihood_family', torch.long)
     if '_idx' in batch[0]:
-        out['_idx'] = quickCollate(batch, '_idx', torch.long)
+        out['_idx'] = quick_collate(batch, '_idx', torch.long)
     for key in ('family_ffx', 'family_sigma_rfx', 'family_sigma_eps'):
         if key in batch[0]:
-            out[key] = quickCollate(batch, key, torch.long)
+            out[key] = quick_collate(batch, key, torch.long)
 
     # save sd(Y) for unstandardizing
-    out['sd_y'] = quickCollate(batch, 'sd_y')
+    out['sd_y'] = quick_collate(batch, 'sd_y')
 
     # remaining mask handling
     out['mask_m'] = out['ns'] != 0
     if 'dperm' in batch[0]:
-        out['dperm'] = quickCollate(batch, 'dperm', torch.int64)
-        out['qperm'] = quickCollate(batch, 'qperm', torch.int64)
+        out['dperm'] = quick_collate(batch, 'dperm', torch.int64)
+        out['qperm'] = quick_collate(batch, 'qperm', torch.int64)
         out['mask_d'] = torch.gather(out['mask_d'], dim=1, index=out['dperm'])
         out['mask_q'] = torch.gather(out['mask_q'], dim=1, index=out['qperm'])
 
@@ -283,16 +287,16 @@ def collateGrouped(
     # collate fit samples if present
     for method in FIT_TAGS:
         if f'{method}_ffx' in batch[0]:
-            out.update(collateFits(batch, method, d, q, m, dtype))
+            out.update(collate_fits(batch, method, d, q, m, dtype))
 
     # pack precomputed analytical stats into a sub-dict
     if 'beta_est' in batch[0]:
-        out['stats'] = collateStats(batch, d, q, m, dtype)
+        out['stats'] = collate_stats(batch, d, q, m, dtype)
 
     return out
 
 
-def collateFits(
+def collate_fits(
     batch: list[dict[str, np.ndarray]],
     method: str,
     d: int,
@@ -340,9 +344,9 @@ def collateFits(
             corr_rfx[b, :, :q_i, :q_i] = c
         out[f'{method}_corr_rfx'] = corr_rfx
 
-    out[f'{method}_duration'] = quickCollate(batch, f'{method}_duration')
+    out[f'{method}_duration'] = quick_collate(batch, f'{method}_duration')
     if f'{method}_failed' in batch[0]:
-        out[f'{method}_failed'] = quickCollate(batch, f'{method}_failed', torch.bool)
+        out[f'{method}_failed'] = quick_collate(batch, f'{method}_failed', torch.bool)
 
     # per-dataset diagnostics: shape (b,), (b, chains) or (b, n_params)
     for diag_key in (
@@ -359,12 +363,12 @@ def collateFits(
         f'{method}_sampling_time',
     ):
         if diag_key in batch[0]:
-            out[diag_key] = quickCollate(batch, diag_key)
+            out[diag_key] = quick_collate(batch, diag_key)
 
     return out
 
 
-def collateStats(
+def collate_stats(
     batch: list[dict[str, np.ndarray]],
     d: int,
     q: int,
@@ -373,8 +377,8 @@ def collateStats(
 ) -> dict[str, torch.Tensor]:
     B = len(batch)
     stats: dict[str, torch.Tensor] = {
-        'beta_est': quickCollate(batch, 'beta_est', dtype),  # (B, d)
-        'sigma_rfx_est': quickCollate(batch, 'sigma_rfx_est', dtype),  # (B, q)
+        'beta_est': quick_collate(batch, 'beta_est', dtype),  # (B, d)
+        'sigma_rfx_est': quick_collate(batch, 'sigma_rfx_est', dtype),  # (B, q)
     }
     blup_est = torch.zeros((B, m, q), dtype=dtype)
     blup_var = torch.zeros((B, m, q), dtype=dtype)
@@ -385,31 +389,31 @@ def collateStats(
     stats['blup_est'] = blup_est
     stats['blup_var'] = blup_var
     if 'sigma_eps_est' in batch[0]:
-        stats['sigma_eps_est'] = quickCollate(batch, 'sigma_eps_est', dtype)  # (B, 1)
+        stats['sigma_eps_est'] = quick_collate(batch, 'sigma_eps_est', dtype)  # (B, 1)
     if 'phi_pearson' in batch[0]:
-        stats['phi_pearson'] = quickCollate(batch, 'phi_pearson', dtype)       # (B,)
+        stats['phi_pearson'] = quick_collate(batch, 'phi_pearson', dtype)       # (B,)
     if 'Psi' in batch[0]:
-        stats['Psi'] = quickCollate(batch, 'Psi', dtype)                       # (B, q, q)
+        stats['Psi'] = quick_collate(batch, 'Psi', dtype)                       # (B, q, q)
     return stats
 
 
-def _selectValue(value, selector, n: int):
+def _select_value(value, selector, n: int):
     if torch.is_tensor(value):
         return value[selector] if value.shape[0] == n else value
     if isinstance(value, dict):
-        return {k: _selectValue(v, selector, n) for k, v in value.items()}
+        return {k: _select_value(v, selector, n) for k, v in value.items()}
     return value
 
 
-def subsetBatch(batch: dict[str, torch.Tensor], mask: np.ndarray) -> dict[str, torch.Tensor]:
+def subset_batch(batch: dict[str, torch.Tensor], mask: np.ndarray) -> dict[str, torch.Tensor]:
     """Filter a collated batch dict to the datasets selected by a boolean mask.
 
-    Recurses into dict-valued entries (e.g. 'stats' from collateStats) so their inner
+    Recurses into dict-valued entries (e.g. 'stats' from collate_stats) so their inner
     per-dataset tensors stay aligned with the rest of the batch.
     """
     idx = torch.from_numpy(mask)
     n = len(mask)
-    return {k: _selectValue(v, idx, n) for k, v in batch.items()}
+    return {k: _select_value(v, idx, n) for k, v in batch.items()}
 
 
 # Per-group tensors carry the group axis at dim 1 (padded to the batch max m); those in
@@ -423,7 +427,7 @@ _OBS_KEYS = frozenset({'X', 'Z', 'y', 'mask_n'})
 _AXIS_NAMES = {1: 'groups', 2: 'observations'}
 
 
-def _paddedAxes(key: str) -> tuple[int, ...]:
+def _padded_axes(key: str) -> tuple[int, ...]:
     """The axes of the batch tensor `key` padded to the batch maxima: 1 (groups), 2
     (observations) or none."""
     if key in _OBS_KEYS:
@@ -431,14 +435,14 @@ def _paddedAxes(key: str) -> tuple[int, ...]:
     return (1,) if key in _GROUP_KEYS else ()
 
 
-def trimBatchPadding(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def trim_batch_padding(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """Drop all-padding trailing groups / observations from a collated (sub-)batch.
 
     A batch sliced out of a larger collation keeps the parent's padding in the group (m) and
     observation (n) axes, and every (b, m, n, s) tensor built on it pays for that - on the
     test splits the split-wide padding is 3-4x the sub-batch's own. This shrinks both axes
     to the sub-batch maxima (from mask_n), touching only per-group / per-observation keys,
-    so the result equals what collateGrouped would produce for these datasets alone. Raises
+    so the result equals what collate_grouped would produce for these datasets alone. Raises
     if a dropped region is not entirely zero (a padding-convention violation, never silent).
     Returns a new dict; nested dicts (e.g. 'stats') are trimmed alike, global tensors pass
     through as-is.
@@ -447,14 +451,14 @@ def trimBatchPadding(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     if mask_n is None or not torch.is_tensor(mask_n) or mask_n.ndim != 3:
         return batch
     m_pad, n_pad = mask_n.shape[1], mask_n.shape[2]
-    m_keep, n_keep = (int(size.max()) for size in rowSizes(mask_n))
+    m_keep, n_keep = (int(size.max()) for size in row_sizes(mask_n))
     if m_keep >= m_pad and n_keep >= n_pad:
         return batch
     return _trim(batch, {1: m_keep, 2: n_keep})
 
 
-def rowSizes(mask_n: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
-    """Each row's own padding, as trimBatchPadding keeps it: its groups with data and its
+def row_sizes(mask_n: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's own padding, as trim_batch_padding keeps it: its groups with data and its
     largest group, both (B,)."""
     m = mask_n.any(dim=-1).sum(dim=1)
     n = mask_n.sum(dim=-1).amax(dim=1)
@@ -467,7 +471,7 @@ def rowSizes(mask_n: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
 CHUNK_ELEMENTS = 2**28
 
 
-def chunkRows(
+def chunk_rows(
     m: np.ndarray,
     n: np.ndarray,
     *,
@@ -476,7 +480,7 @@ def chunkRows(
     max_elements: int = CHUNK_ELEMENTS,
 ) -> list[tuple[int, int]]:
     """Consecutive chunks [start, end) over rows of ``m`` groups and ``n`` observations in the
-    largest group (``rowSizes``), each of at most ``max_rows`` rows whose padded
+    largest group (``row_sizes``), each of at most ``max_rows`` rows whose padded
     rows × m × n × ``draws`` tensor, at the chunk's own padding, holds at most ``max_elements``.
     A row alone over the budget is a chunk of its own."""
     chunks: list[tuple[int, int]] = []
@@ -498,7 +502,7 @@ def _trim(batch: dict[str, Any], sizes: dict[int, int]) -> dict[str, Any]:
         if isinstance(v, dict):
             out[key] = _trim(v, sizes)
             continue
-        axes = [a for a in _paddedAxes(key) if torch.is_tensor(v) and v.shape[a] > sizes[a]]
+        axes = [a for a in _padded_axes(key) if torch.is_tensor(v) and v.shape[a] > sizes[a]]
         for axis in axes:
             if bool((v.narrow(axis, sizes[axis], v.shape[axis] - sizes[axis]) != 0).any()):
                 raise ValueError(
@@ -510,44 +514,44 @@ def _trim(batch: dict[str, Any], sizes: dict[int, int]) -> dict[str, Any]:
     return out
 
 
-def sliceBatch(batch: dict[str, torch.Tensor], start: int, end: int) -> dict[str, torch.Tensor]:
+def slice_batch(batch: dict[str, torch.Tensor], start: int, end: int) -> dict[str, torch.Tensor]:
     """Slice a collated batch dict to datasets [start:end).
 
-    Recurses into dict-valued entries (e.g. 'stats' from collateStats) so their inner
+    Recurses into dict-valued entries (e.g. 'stats' from collate_stats) so their inner
     per-dataset tensors stay aligned with the rest of the batch.
     """
     n = batch['X'].shape[0]
-    return {k: _selectValue(v, slice(start, end), n) for k, v in batch.items()}
+    return {k: _select_value(v, slice(start, end), n) for k, v in batch.items()}
 
 
-def concatBatches(batches: list[dict[str, Any]]) -> dict[str, Any]:
+def concat_batches(batches: list[dict[str, Any]]) -> dict[str, Any]:
     """Concatenate collated batches along the dataset axis, padding the group and observation
-    axes to the largest (the inverse of ``sliceBatch`` plus ``trimBatchPadding``).  Lists
+    axes to the largest (the inverse of ``slice_batch`` plus ``trim_batch_padding``).  Lists
     concatenate, nested dicts recurse, and anything else comes from the first batch."""
     if len(batches) == 1:
         return batches[0]
     sizes = {axis: max(b['mask_n'].shape[axis] for b in batches) for axis in (1, 2)}
-    return _padCat(batches, sizes)
+    return _pad_cat(batches, sizes)
 
 
-def _padCat(batches: list[dict[str, Any]], sizes: dict[int, int]) -> dict[str, Any]:
+def _pad_cat(batches: list[dict[str, Any]], sizes: dict[int, int]) -> dict[str, Any]:
     out = {}
     for key, first in batches[0].items():
         values = [b[key] for b in batches]
         if isinstance(first, dict):
-            out[key] = _padCat(values, sizes)
+            out[key] = _pad_cat(values, sizes)
         elif isinstance(first, list):
             out[key] = [x for v in values for x in v]
         elif torch.is_tensor(first):
-            for axis in _paddedAxes(key):
-                values = [_padTo(v, axis, sizes[axis]) for v in values]
+            for axis in _padded_axes(key):
+                values = [_pad_to(v, axis, sizes[axis]) for v in values]
             out[key] = torch.cat(values)
         else:
             out[key] = first
     return out
 
 
-def _padTo(v: torch.Tensor, dim: int, size: int) -> torch.Tensor:
+def _pad_to(v: torch.Tensor, dim: int, size: int) -> torch.Tensor:
     if v.shape[dim] == size:
         return v
     shape = list(v.shape)
@@ -655,7 +659,7 @@ class Dataloader(torch.utils.data.DataLoader):
                 dataset=col,
                 batch_sampler=batch_sampler,
                 pin_memory=pin_memory,
-                collate_fn=collateGrouped,
+                collate_fn=collate_grouped,
                 num_workers=num_workers,
                 persistent_workers=persistent,
             )
@@ -665,7 +669,7 @@ class Dataloader(torch.utils.data.DataLoader):
                 batch_size=batch_size,
                 shuffle=shuffle,
                 pin_memory=pin_memory,
-                collate_fn=collateGrouped,
+                collate_fn=collate_grouped,
                 num_workers=num_workers,
                 persistent_workers=persistent,
             )
@@ -673,7 +677,7 @@ class Dataloader(torch.utils.data.DataLoader):
     def __repr__(self) -> str:
         return f'Dataloader(batch_size={self._batch_size_effective}) for {self.dataset}'
 
-    def fullBatch(self) -> dict[str, torch.Tensor]:
+    def full_batch(self) -> dict[str, torch.Tensor]:
         col = self.dataset
         n = len(col)
         if n == 0:
@@ -697,16 +701,16 @@ class Dataloader(torch.utils.data.DataLoader):
                 idx = rng.permutation(idx).tolist()
 
         batch = [col[i] for i in idx]
-        return collateGrouped(batch)
+        return collate_grouped(batch)
 
 
 # -----------------------------------------------------------------------------
 if __name__ == '__main__':
-    from metabeta.utils.config import dataFromYaml
+    from metabeta.utils.config import data_from_yaml
 
     # load toy data
     data_cfg_path = Path('..', 'simulation', 'configs', 'small.yaml')
-    data_fname = dataFromYaml(data_cfg_path, 'test')
+    data_fname = data_from_yaml(data_cfg_path, 'test')
     data_path = Path('..', 'outputs', 'data', data_fname)
 
     # get dataset collection

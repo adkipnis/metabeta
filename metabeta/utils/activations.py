@@ -20,6 +20,6 @@ ACTIVATIONS = {
 }
 
 
-def getActivation(name: str) -> nn.Module:
+def get_activation(name: str) -> nn.Module:
     assert name in ACTIVATIONS, f'Unknown activation {name}'
     return ACTIVATIONS[name]()

@@ -7,16 +7,16 @@ Pydantic. It intentionally does not define model network schemas; those live in
 
 Usage:
     # Generate simulation config
-    cfg = generateSimulationConfig(size='small', family=0, ds_type='mixed')
+    cfg = generate_simulation_config(size='small', family=0, ds_type='mixed')
 
     # Generate training config
-    cfg = generateTrainingConfig(size='small', family=0, ds_type='mixed')
+    cfg = generate_training_config(size='small', family=0, ds_type='mixed')
 
     # Save config to checkpoint
-    saveConfigToCheckpoint(cfg, Path('checkpoints/small-0-mixed'))
+    save_config_to_checkpoint(cfg, Path('checkpoints/small-0-mixed'))
 
     # Load config from checkpoint
-    cfg = loadConfigFromCheckpoint(Path('checkpoints/small-0-mixed'))
+    cfg = load_config_from_checkpoint(Path('checkpoints/small-0-mixed'))
 """
 
 import sys
@@ -163,7 +163,7 @@ class TrainingConfig(BaseModel):
     model_config = {'extra': 'allow'}
 
 
-def generateSimulationConfig(
+def generate_simulation_config(
     size: str,
     family: int,
     ds_type: str,
@@ -223,7 +223,7 @@ def generateSimulationConfig(
     return validated.model_dump()
 
 
-def generateTrainingConfig(
+def generate_training_config(
     size: str,
     family: int,
     ds_type: str,
@@ -273,7 +273,7 @@ def generateTrainingConfig(
     return validated.model_dump()
 
 
-def saveConfigToCheckpoint(cfg: dict[str, Any], checkpoint_dir: Path) -> None:
+def save_config_to_checkpoint(cfg: dict[str, Any], checkpoint_dir: Path) -> None:
     """
     Save resolved config to checkpoint directory for reproducibility.
 
@@ -294,7 +294,7 @@ def saveConfigToCheckpoint(cfg: dict[str, Any], checkpoint_dir: Path) -> None:
         yaml.dump(filtered, f, sort_keys=False, default_flow_style=False)
 
 
-def loadConfigFromCheckpoint(checkpoint_dir: Path) -> dict[str, Any]:
+def load_config_from_checkpoint(checkpoint_dir: Path) -> dict[str, Any]:
     """
     Load config from checkpoint directory.
 
@@ -319,7 +319,7 @@ def loadConfigFromCheckpoint(checkpoint_dir: Path) -> dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def getExplicitArgs() -> set[str]:
+def get_explicit_args() -> set[str]:
     """
     Returns set of argument names explicitly provided via CLI.
 
@@ -348,7 +348,7 @@ def getExplicitArgs() -> set[str]:
     return explicit
 
 
-def setupConfigParser(
+def setup_config_parser(
     parser: argparse.ArgumentParser,
     config_generator: Callable[..., dict[str, Any]],
     description: str = '',
@@ -358,7 +358,7 @@ def setupConfigParser(
 
     Args:
         parser: Pre-configured ArgumentParser with script-specific arguments
-        config_generator: Function to generate config (generateSimulationConfig or generateTrainingConfig)
+        config_generator: Function to generate config (generate_simulation_config or generate_training_config)
         description: Parser description
 
     Returns:
@@ -369,7 +369,7 @@ def setupConfigParser(
 
     # Parse arguments
     args = parser.parse_args()
-    explicit_args = getExplicitArgs()
+    explicit_args = get_explicit_args()
 
     # Generate config: either from custom YAML or from templates
     if hasattr(args, 'config') and args.config:

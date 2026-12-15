@@ -326,7 +326,7 @@ class RationalQuadratic(CouplingTransform):
         heights = cumheights[..., 1:] - cumheights[..., :-1]
         derivatives = params['derivatives']
 
-        idx = self._searchSorted(cumheights if inverse else cumwidths, x2)
+        idx = self._search_sorted(cumheights if inverse else cumwidths, x2)
 
         x_k = cumwidths.gather(-1, idx).squeeze(-1)
         x_k_delta = widths.gather(-1, idx).squeeze(-1)
@@ -375,7 +375,7 @@ class RationalQuadratic(CouplingTransform):
             return (x2 - bias) / weight, -log_weight
         return weight * x2 + bias, log_weight
 
-    def _searchSorted(self, reference: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def _search_sorted(self, reference: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         # bump the upper knot by eps to make the boundary inclusive, without in-place ops
         bumped = torch.cat([reference[..., :-1], reference[..., -1:] + self.eps], dim=-1)
         idx = torch.searchsorted(bumped, target.unsqueeze(-1).contiguous(), right=True) - 1

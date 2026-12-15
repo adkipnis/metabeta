@@ -17,10 +17,10 @@ from metabeta.utils.constants import (
     LIKELIHOOD_FAMILIES,
     LIKELIHOOD_NAME_TO_ID,
     SIGMA_FAMILIES,
-    hasSigmaEps,
+    has_sigma_eps,
 )
 from metabeta.utils.experiments import CHECKPOINT_DIR
-from metabeta.utils.priors import apiDefaultPriors
+from metabeta.utils.priors import api_default_priors
 
 
 JOINT_CHECKPOINT_VERSION = 1
@@ -111,7 +111,7 @@ class ScaleInfo:
     Produced by the router when a fitted DataPreprocessor is used.  Stored on
     RouterResult so that display and plot functions can opt into original-X units.
 
-    After _rescaleProposal the proposal stores:
+    After _rescale_proposal the proposal stores:
       ffx[0] (intercept): sd_y * alpha_z     (Δy from y_mean at mean(X))
       ffx[j] (slope):     sd_y * beta_z_j    (Δy per one SD of predictor j)
 
@@ -130,11 +130,11 @@ class ScaleInfo:
     param_names: list[str]
     random_names: list[str]  # 'Intercept' or a name in param_names, in the random-effect order
     has_intercept: bool = True
-    # one (a, b, m, s) per product column 'a:b' = (z_a z_b - m) / s (buildProducts); a class
+    # one (a, b, m, s) per product column 'a:b' = (z_a z_b - m) / s (build_products); a class
     # attribute, so a result saved without it loads
     products: tuple[tuple[str, str, float, float], ...] = ()
 
-    def ffxMap(self) -> np.ndarray:
+    def ffx_map(self) -> np.ndarray:
         """M (d, d), mapping the fixed effects in y units on the centered, standardized basis to
         the original one; the intercept also gains y_mean.
 
@@ -175,12 +175,12 @@ class ScaleInfo:
         d = len(self.x_stds)
         if d == 0:
             return ffx
-        M = torch.tensor(self.ffxMap(), dtype=torch.float64, device=ffx.device)
+        M = torch.tensor(self.ffx_map(), dtype=torch.float64, device=ffx.device)
         offset = torch.tensor(self._offset(d), dtype=torch.float64, device=ffx.device)
         active_orig = (ffx[..., :d].double() @ M.T + offset).to(ffx.dtype)
         return torch.cat([active_orig, ffx[..., d:]], dim=-1)
 
-    def ffxPriorToOriginal(
+    def ffx_prior_to_original(
         self, loc: np.ndarray, scale: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
         """Location and scale (d,) in original y/X units of independent fixed-effect priors with
@@ -191,19 +191,19 @@ class ScaleInfo:
         X = 0 collects every slope on a predictor with a nonzero mean, so it is wider than the
         intercept prior at the predictors' means.
         """
-        M = self.ffxMap()
+        M = self.ffx_map()
         loc_out = self.y_std * M @ np.asarray(loc, dtype=float) + self._offset(len(M))  # (d,)
         scale_out = self.y_std * np.sqrt(M**2 @ np.asarray(scale, dtype=float) ** 2)  # (d,)
         return loc_out, scale_out
 
-    def priorToOriginal(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    def prior_to_original(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Canonical prior arrays (the formula's order) on the standardized scale ↦ the data's
         units: each location and scale times the factor that takes its parameter to the data's
-        units, y_std times the diagonal of ffxMap or rfxMap, and y_mean on the intercept's
+        units, y_std times the diagonal of ffx_map or rfx_map, and y_mean on the intercept's
         location.  The prior stays on the model's parameter, so where a row of the map mixes in
         others (the intercept, a product's main effect, a random intercept beside random
         slopes) it applies at the means those stand for.  η and the families have no units."""
-        f_ffx, f_rfx = self._priorFactors()
+        f_ffx, f_rfx = self._prior_factors()
         out = dict(values)
         out['nu_ffx'] = np.asarray(values['nu_ffx']) * f_ffx + self._offset(len(f_ffx))
         out['tau_ffx'] = np.asarray(values['tau_ffx']) * f_ffx
@@ -212,9 +212,9 @@ class ScaleInfo:
             out['tau_eps'] = np.asarray(values['tau_eps']) * self.y_std
         return out
 
-    def priorToStandardized(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
-        """The inverse of priorToOriginal."""
-        f_ffx, f_rfx = self._priorFactors()
+    def prior_to_standardized(self, values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """The inverse of prior_to_original."""
+        f_ffx, f_rfx = self._prior_factors()
         out = dict(values)
         out['nu_ffx'] = (np.asarray(values['nu_ffx']) - self._offset(len(f_ffx))) / f_ffx
         out['tau_ffx'] = np.asarray(values['tau_ffx']) / f_ffx
@@ -223,30 +223,30 @@ class ScaleInfo:
             out['tau_eps'] = np.asarray(values['tau_eps']) / self.y_std
         return out
 
-    def _priorFactors(self) -> tuple[np.ndarray, np.ndarray]:
-        """(d,) and (q,): y_std times the diagonals of ffxMap and rfxMap."""
-        return self.y_std * np.diag(self.ffxMap()), self.y_std * np.abs(np.diag(self.rfxMap()))
+    def _prior_factors(self) -> tuple[np.ndarray, np.ndarray]:
+        """(d,) and (q,): y_std times the diagonals of ffx_map and rfx_map."""
+        return self.y_std * np.diag(self.ffx_map()), self.y_std * np.abs(np.diag(self.rfx_map()))
 
-    def rfxMap(self) -> np.ndarray:
+    def rfx_map(self) -> np.ndarray:
         """A (q, q), mapping the centered, standardized random-effect basis to the original: M
         restricted to the random columns."""
         idx = [self.param_names.index(name) for name in self.random_names]
-        return self.ffxMap()[np.ix_(idx, idx)]
+        return self.ffx_map()[np.ix_(idx, idx)]
 
-    def rfxToOriginal(self, rfx: torch.Tensor) -> torch.Tensor:
+    def rfx_to_original(self, rfx: torch.Tensor) -> torch.Tensor:
         """Per-group effects (..., q_padded) ↦ A b; padding columns are returned unchanged."""
         q = len(self.random_names)
-        A = torch.tensor(self.rfxMap(), dtype=rfx.dtype, device=rfx.device)
+        A = torch.tensor(self.rfx_map(), dtype=rfx.dtype, device=rfx.device)
         return torch.cat([rfx[..., :q] @ A.T, rfx[..., q:]], dim=-1)
 
-    def sdCorrToOriginal(
+    def sd_corr_to_original(
         self, sigma: torch.Tensor, corr: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """SDs (..., q_padded) and correlations (..., q_padded, q_padded) of the random effects
         ↦ those of A Σ Aᵀ; padding entries are returned unchanged. A model with a single random
         effect has no correlations (None)."""
         q = len(self.random_names)
-        A = torch.tensor(self.rfxMap(), dtype=torch.float64, device=sigma.device)
+        A = torch.tensor(self.rfx_map(), dtype=torch.float64, device=sigma.device)
         sd = sigma[..., :q].double()
         R = sd.new_ones(1, 1) if corr is None else corr[..., :q, :q].double()
         cov = sd.unsqueeze(-1) * R * sd.unsqueeze(-2)  # (..., q, q)
@@ -261,7 +261,7 @@ class ScaleInfo:
         return sigma_out, corr_out
 
 
-def routeValue(entry: Mapping[str, Any], key: str) -> Any:
+def route_value(entry: Mapping[str, Any], key: str) -> Any:
     routing = entry.get('routing', {})
     if key in routing:
         return routing[key]
@@ -273,14 +273,14 @@ def routeValue(entry: Mapping[str, Any], key: str) -> Any:
     return None
 
 
-def routingSortKey(entry: Mapping[str, Any]) -> tuple[float, str]:
+def routing_sort_key(entry: Mapping[str, Any]) -> tuple[float, str]:
     # For current checkpoint families, max_q and the n/m bounds are tied to
     # max_d. If that changes, sort by those routing markers here too.
-    value = routeValue(entry, 'max_d')
+    value = route_value(entry, 'max_d')
     return (float('inf') if value is None else float(value), str(entry['id']))
 
 
-def parseFormula(formula: str | None) -> FormulaSpec:
+def parse_formula(formula: str | None) -> FormulaSpec:
     if formula is None:
         return FormulaSpec(
             target=None,
@@ -311,10 +311,10 @@ def parseFormula(formula: str | None) -> FormulaSpec:
         correlated = bar == '|'
         group_name = group_name.strip()
         raw_rfx = [t.strip() for t in random_rhs.split('+') if t.strip()]
-        written = _expandProducts([t for t in raw_rfx if t not in {'0', '-1', '1'}])
+        written = _expand_products([t for t in raw_rfx if t not in {'0', '-1', '1'}])
         if not any(t in {'0', '-1'} for t in raw_rfx):
             written = ['1', *written]
-        _requireMainEffects(written, group_name=group_name)
+        _require_main_effects(written, group_name=group_name)
         if len(written) > MAX_ROUTER_Q:
             raise ValueError(
                 f'random-effect dimension q must be <= {MAX_ROUTER_Q}, but the random term has '
@@ -337,8 +337,8 @@ def parseFormula(formula: str | None) -> FormulaSpec:
             intercept = False
             continue
         fixed_terms.append(term)
-    fixed_terms = _expandProducts(fixed_terms)
-    _requireMainEffects(fixed_terms)
+    fixed_terms = _expand_products(fixed_terms)
+    _require_main_effects(fixed_terms)
 
     return FormulaSpec(
         target=target,
@@ -350,7 +350,7 @@ def parseFormula(formula: str | None) -> FormulaSpec:
     )
 
 
-def _expandProducts(terms: Sequence[str]) -> list[str]:
+def _expand_products(terms: Sequence[str]) -> list[str]:
     """`terms` with a*b written as a + b + a:b and repeats dropped, the main effects first and
     the products after them, each in the written order (lmer's order) and spelling."""
     mains: dict[str, str] = {}  # lowercase -> as first written
@@ -366,11 +366,11 @@ def _expandProducts(terms: Sequence[str]) -> list[str]:
     return [*mains.values(), *products.values()]
 
 
-def _requireMainEffects(terms: Sequence[str], group_name: str | None = None) -> None:
+def _require_main_effects(terms: Sequence[str], group_name: str | None = None) -> None:
     """Every product a:b among the fixed `terms` needs a and b among them, and among the random
     terms of `group_name` the random intercept too: without both main effects the centered
     product is a different model from lme4's a:b, and the random-effect map is exact only for a
-    random a:b with a random 1, a and b (ScaleInfo.rfxMap)."""
+    random a:b with a random 1, a and b (ScaleInfo.rfx_map)."""
     present = {term.lower() for term in terms}
     for term in terms:
         if ':' not in term:
@@ -394,7 +394,7 @@ def _requireMainEffects(terms: Sequence[str], group_name: str | None = None) -> 
         )
 
 
-def defaultRandomTerms(q: int, columns: Sequence[str]) -> tuple[str, ...]:
+def default_random_terms(q: int, columns: Sequence[str]) -> tuple[str, ...]:
     if q < 1:
         raise ValueError('q must be positive')
     if q > MAX_ROUTER_Q:
@@ -404,18 +404,18 @@ def defaultRandomTerms(q: int, columns: Sequence[str]) -> tuple[str, ...]:
     return tuple(['1', *[columns[i] for i in range(q - 1)]])
 
 
-def resolveFixedIndices(terms: Sequence[str], columns: Sequence[str]) -> list[int]:
+def resolve_fixed_indices(terms: Sequence[str], columns: Sequence[str]) -> list[int]:
     out: list[int] = []
     seen: set[int] = set()
     for term in terms:
-        for idx in resolveColumnTerm(term, columns):
+        for idx in resolve_column_term(term, columns):
             if idx not in seen:
                 out.append(idx)
                 seen.add(idx)
     return out
 
 
-def resolveColumnTerm(term: str, columns: Sequence[str]) -> list[int]:
+def resolve_column_term(term: str, columns: Sequence[str]) -> list[int]:
     """The columns a term names: the column itself, a categorical's dummies '{term}_{level}',
     or for 'a:b' the product column '{A}:{B}' of every column A of a with every column B of b."""
     term = term.strip().lower()
@@ -424,8 +424,8 @@ def resolveColumnTerm(term: str, columns: Sequence[str]) -> list[int]:
         a, b = term.split(':')
         products = [
             f'{lower_columns[i]}:{lower_columns[j]}'
-            for i in resolveColumnTerm(a, columns)
-            for j in resolveColumnTerm(b, columns)
+            for i in resolve_column_term(a, columns)
+            for j in resolve_column_term(b, columns)
         ]
         if all(product in lower_columns for product in products):
             return [lower_columns.index(product) for product in products]
@@ -447,7 +447,7 @@ def resolveColumnTerm(term: str, columns: Sequence[str]) -> list[int]:
     raise KeyError(f'formula term not found in preprocessed columns: {term}')
 
 
-def buildProducts(
+def build_products(
     X_pre: np.ndarray, columns: Sequence[str], spec: FormulaSpec
 ) -> tuple[np.ndarray, tuple[str, ...], tuple[tuple[str, str, float, float], ...]]:
     """The preprocessed design (n, d) and its columns, with one column '{A}:{B}' appended per
@@ -462,8 +462,8 @@ def buildProducts(
     records: list[tuple[str, str, float, float]] = []
     for term in dict.fromkeys(t for t in (*spec.fixed_terms, *spec.random_terms) if ':' in t):
         a, b = term.split(':')
-        for i in resolveColumnTerm(a, columns):
-            for j in resolveColumnTerm(b, columns):
+        for i in resolve_column_term(a, columns):
+            for j in resolve_column_term(b, columns):
                 name = f'{columns[i]}:{columns[j]}'
                 if name in names:  # named twice, e.g. by 'f:b' and 'f_B:b'
                     continue
@@ -490,7 +490,7 @@ def buildProducts(
     if not parts:
         return X_pre, tuple(columns), ()
     X, columns = np.column_stack([X_pre, *parts]), (*columns, *names)
-    fixed = resolveFixedIndices(spec.fixed_terms, columns)
+    fixed = resolve_fixed_indices(spec.fixed_terms, columns)
     for k in range(X_pre.shape[1], X.shape[1]):
         for j in (j for j in fixed if j != k and X[:, j].std() > 0):
             r = abs(np.corrcoef(X[:, k], X[:, j])[0, 1])
@@ -502,7 +502,7 @@ def buildProducts(
     return X, columns, tuple(records)
 
 
-def restoreColumnCase(columns: Sequence[str], raw_columns: Sequence[str]) -> list[str]:
+def restore_column_case(columns: Sequence[str], raw_columns: Sequence[str]) -> list[str]:
     """Spell preprocessed column names as the DataFrame did.
 
     DataPreprocessor lowercases names, and a one-hot dummy is '{column}_{level}', so each
@@ -519,7 +519,7 @@ def restoreColumnCase(columns: Sequence[str], raw_columns: Sequence[str]) -> lis
     return restored
 
 
-def buildRandomDesign(
+def build_random_design(
     X_pre: np.ndarray,
     columns: Sequence[str],
     random_terms: Sequence[str],
@@ -533,14 +533,14 @@ def buildRandomDesign(
         if term == '1':
             parts.append(np.ones((X_pre.shape[0], 1), dtype=float))
             continue
-        for idx in resolveColumnTerm(term, columns):
+        for idx in resolve_column_term(term, columns):
             parts.append(X_pre[:, idx : idx + 1])
     if not parts:
         return np.empty((X_pre.shape[0], 0), dtype=float)
     return np.concatenate(parts, axis=1)
 
 
-def resolveLikelihoodFamily(likelihood_family: int | str | None, y_type: str) -> int:
+def resolve_likelihood_family(likelihood_family: int | str | None, y_type: str) -> int:
     if likelihood_family is None:
         try:
             return Y_TYPE_TO_LIKELIHOOD[y_type]
@@ -556,7 +556,7 @@ def resolveLikelihoodFamily(likelihood_family: int | str | None, y_type: str) ->
     return int(likelihood_family)
 
 
-def coercePriors(
+def coerce_priors(
     priors: Mapping[str, Any] | None,
     *,
     d: int,
@@ -567,12 +567,12 @@ def coercePriors(
     if q > MAX_ROUTER_Q:
         raise ValueError(f'random-effect dimension q must be <= {MAX_ROUTER_Q}')
 
-    values = apiDefaultPriors(d, q, likelihood_family=likelihood_family, y=y)
+    values = api_default_priors(d, q, likelihood_family=likelihood_family, y=y)
     if priors is not None:
         values.update({str(key): np.asarray(value) for key, value in priors.items()})
 
     required = ['nu_ffx', 'tau_ffx', 'tau_rfx', 'eta_rfx', 'family_ffx', 'family_sigma_rfx']
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         required += ['tau_eps', 'family_sigma_eps']
     missing = [key for key in required if key not in values]
     if missing:
@@ -585,7 +585,7 @@ def coercePriors(
     values['eta_rfx'] = np.asarray(values['eta_rfx'], dtype=float)
     values['family_ffx'] = np.asarray(values['family_ffx'], dtype=np.int64)
     values['family_sigma_rfx'] = np.asarray(values['family_sigma_rfx'], dtype=np.int64)
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         values['tau_eps'] = np.asarray(values['tau_eps'], dtype=float)
         values['family_sigma_eps'] = np.asarray(values['family_sigma_eps'], dtype=np.int64)
 
@@ -598,7 +598,7 @@ def coercePriors(
     return values
 
 
-def resolvePriors(
+def resolve_priors(
     priors: Any,
     *,
     fixed_names: Sequence[str],
@@ -609,14 +609,14 @@ def resolvePriors(
 ) -> list[tuple[str | None, dict[str, np.ndarray]]]:
     """Resolve one or more prior specifications to canonical model prior arrays.  ``y`` is the
     response of a model whose first fixed effect is the intercept, which the defaults may
-    depend on (apiDefaultPriors).  Uncorrelated random effects, (... || g), take eta_rfx = 0,
+    depend on (api_default_priors).  Uncorrelated random effects, (... || g), take eta_rfx = 0,
     which the networks were trained on, and refuse a correlation prior."""
 
     d = len(fixed_names)
     q = len(random_names)
     out = []
-    for name, prior in _priorVariants(priors):
-        values = _resolveSinglePrior(
+    for name, prior in _prior_variants(priors):
+        values = _resolve_single_prior(
             prior,
             fixed_names=fixed_names,
             random_names=random_names,
@@ -636,27 +636,27 @@ def resolvePriors(
     return out
 
 
-def resolveOriginalPriors(
+def resolve_original_priors(
     priors: Any, scale_info: ScaleInfo, **kwargs: Any
 ) -> list[tuple[str | None, dict[str, np.ndarray]]]:
-    """resolvePriors for priors in the data's units (``prior_scale='original'``): each prior
+    """resolve_priors for priors in the data's units (``prior_scale='original'``): each prior
     is resolved over the defaults in those units, and the whole set then maps to the
     standardized scale, so an unset entry keeps its default."""
-    defaults = scale_info.priorToOriginal(resolvePriors(None, **kwargs)[0][1])
+    defaults = scale_info.prior_to_original(resolve_priors(None, **kwargs)[0][1])
     base = {
         key: defaults[key] for key in ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps') if key in defaults
     }
     layered = [
         {**base, **(prior or {})} | ({} if name is None else {'name': name})
-        for name, prior in _priorVariants(priors)
+        for name, prior in _prior_variants(priors)
     ]
     return [
-        (name, scale_info.priorToStandardized(values))
-        for name, values in resolvePriors(layered, **kwargs)
+        (name, scale_info.prior_to_standardized(values))
+        for name, values in resolve_priors(layered, **kwargs)
     ]
 
 
-def _priorVariants(priors: Any) -> list[tuple[str | None, Mapping[str, Any] | None]]:
+def _prior_variants(priors: Any) -> list[tuple[str | None, Mapping[str, Any] | None]]:
     if priors is None:
         return [(None, None)]
 
@@ -671,21 +671,21 @@ def _priorVariants(priors: Any) -> list[tuple[str | None, Mapping[str, Any] | No
         return out
 
     if isinstance(priors, Mapping):
-        if _isNamedPriorCollection(priors):
+        if _is_named_prior_collection(priors):
             return [(str(name), prior) for name, prior in priors.items()]
         return [(str(priors['name']) if 'name' in priors else None, priors)]
 
     raise TypeError('priors must be None, a mapping, a sequence of mappings, or a named mapping')
 
 
-def _isNamedPriorCollection(priors: Mapping[str, Any]) -> bool:
+def _is_named_prior_collection(priors: Mapping[str, Any]) -> bool:
     keys = {str(key) for key in priors}
     if keys & (CANONICAL_PRIOR_KEYS | TERM_PRIOR_KEYS):
         return False
     return all(isinstance(value, Mapping) or value is None for value in priors.values())
 
 
-def _resolveSinglePrior(
+def _resolve_single_prior(
     prior: Mapping[str, Any] | None,
     *,
     fixed_names: Sequence[str],
@@ -696,26 +696,26 @@ def _resolveSinglePrior(
     y: np.ndarray | None,
 ) -> dict[str, np.ndarray]:
     if prior is None:
-        return coercePriors(None, d=d, q=q, likelihood_family=likelihood_family, y=y)
+        return coerce_priors(None, d=d, q=q, likelihood_family=likelihood_family, y=y)
 
     canonical = {key: value for key, value in prior.items() if key in CANONICAL_PRIOR_KEYS}
-    values = coercePriors(canonical, d=d, q=q, likelihood_family=likelihood_family, y=y)
+    values = coerce_priors(canonical, d=d, q=q, likelihood_family=likelihood_family, y=y)
 
     if 'fixed' in prior:
-        _applyFixedTermPriors(values, prior['fixed'], fixed_names)
+        _apply_fixed_term_priors(values, prior['fixed'], fixed_names)
     if 'random_sd' in prior:
-        _applyRandomSdTermPriors(values, prior['random_sd'], random_names)
+        _apply_random_sd_term_priors(values, prior['random_sd'], random_names)
     if 'sigma_eps' in prior:
-        if not hasSigmaEps(likelihood_family):
+        if not has_sigma_eps(likelihood_family):
             raise ValueError('sigma_eps prior is only valid for likelihood_family=normal')
-        _applySigmaEpsPrior(values, prior['sigma_eps'])
+        _apply_sigma_eps_prior(values, prior['sigma_eps'])
     if 'corr_rfx' in prior:
-        _applyCorrelationPrior(values, prior['corr_rfx'])
+        _apply_correlation_prior(values, prior['corr_rfx'])
 
-    return coercePriors(values, d=d, q=q, likelihood_family=likelihood_family)
+    return coerce_priors(values, d=d, q=q, likelihood_family=likelihood_family)
 
 
-def _applyFixedTermPriors(
+def _apply_fixed_term_priors(
     values: dict[str, np.ndarray],
     spec: Any,
     fixed_names: Sequence[str],
@@ -734,12 +734,12 @@ def _applyFixedTermPriors(
             elif term in ('tau', 'sigma'):
                 values['tau_ffx'][:] = float(term_spec)
             elif term == 'family':
-                family_id = _ffxFamilyId(term_spec)
+                family_id = _ffx_family_id(term_spec)
             continue
-        idxs = _termIndices(str(term), fixed_names)
-        term_spec = _requireMapping(term_spec, f'fixed prior for {term}')
+        idxs = _term_indices(str(term), fixed_names)
+        term_spec = _require_mapping(term_spec, f'fixed prior for {term}')
         if 'family' in term_spec:
-            term_family = _ffxFamilyId(term_spec['family'])
+            term_family = _ffx_family_id(term_spec['family'])
             family_id = term_family if family_id is None else family_id
             if term_family != family_id:
                 raise ValueError('per-term fixed-effect prior families are not supported')
@@ -756,7 +756,7 @@ def _applyFixedTermPriors(
         values['family_ffx'] = np.array(family_id)
 
 
-def _applyRandomSdTermPriors(
+def _apply_random_sd_term_priors(
     values: dict[str, np.ndarray],
     spec: Any,
     random_names: Sequence[str],
@@ -770,12 +770,12 @@ def _applyRandomSdTermPriors(
     for term, term_spec in spec.items():
         if str(term) in _GLOBAL_RFXSD_KEYS and not isinstance(term_spec, Mapping):
             if term == 'family':
-                family_id = _sigmaFamilyId(term_spec)
+                family_id = _sigma_family_id(term_spec)
             continue
-        idxs = _termIndices(str(term), random_names)
-        term_spec = _requireMapping(term_spec, f'random_sd prior for {term}')
+        idxs = _term_indices(str(term), random_names)
+        term_spec = _require_mapping(term_spec, f'random_sd prior for {term}')
         if 'family' in term_spec:
-            term_family = _sigmaFamilyId(term_spec['family'])
+            term_family = _sigma_family_id(term_spec['family'])
             family_id = term_family if family_id is None else family_id
             if term_family != family_id:
                 raise ValueError('per-term random-effect SD prior families are not supported')
@@ -788,36 +788,36 @@ def _applyRandomSdTermPriors(
         values['family_sigma_rfx'] = np.array(family_id)
 
 
-def _applySigmaEpsPrior(values: dict[str, np.ndarray], spec: Any) -> None:
-    spec = _requireMapping(spec, 'sigma_eps prior')
+def _apply_sigma_eps_prior(values: dict[str, np.ndarray], spec: Any) -> None:
+    spec = _require_mapping(spec, 'sigma_eps prior')
     if 'family' in spec:
-        values['family_sigma_eps'] = np.array(_sigmaFamilyId(spec['family']))
+        values['family_sigma_eps'] = np.array(_sigma_family_id(spec['family']))
     if 'sigma' in spec:
         values['tau_eps'] = np.asarray(float(spec['sigma']))
     if 'tau' in spec:
         values['tau_eps'] = np.asarray(float(spec['tau']))
 
 
-def _applyCorrelationPrior(values: dict[str, np.ndarray], spec: Any) -> None:
-    spec = _requireMapping(spec, 'corr_rfx prior')
+def _apply_correlation_prior(values: dict[str, np.ndarray], spec: Any) -> None:
+    spec = _require_mapping(spec, 'corr_rfx prior')
     if 'eta' in spec:
         values['eta_rfx'] = np.asarray(float(spec['eta']))
 
 
-def _requireMapping(value: Any, label: str) -> Mapping[str, Any]:
+def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError(f'{label} must be a mapping')
     return value
 
 
-def _termIndices(term: str, names: Sequence[str]) -> list[int]:
+def _term_indices(term: str, names: Sequence[str]) -> list[int]:
     try:
-        return resolveColumnTerm(term, names)
+        return resolve_column_term(term, names)
     except KeyError:
         raise KeyError(f'prior term not found in model design: {term}')
 
 
-def _ffxFamilyId(value: Any) -> int:
+def _ffx_family_id(value: Any) -> int:
     if isinstance(value, str):
         try:
             return FFX_FAMILY_NAME_TO_ID[value.lower()]
@@ -826,7 +826,7 @@ def _ffxFamilyId(value: Any) -> int:
     return int(value)
 
 
-def _sigmaFamilyId(value: Any) -> int:
+def _sigma_family_id(value: Any) -> int:
     if isinstance(value, str):
         try:
             return SIGMA_FAMILY_NAME_TO_ID[value.lower()]
@@ -835,13 +835,13 @@ def _sigmaFamilyId(value: Any) -> int:
     return int(value)
 
 
-def preprocessedSdY(preprocessed: Mapping[str, Any]) -> float:
+def preprocessed_sd_y(preprocessed: Mapping[str, Any]) -> float:
     if 'sd_y' in preprocessed:
         return float(np.asarray(preprocessed['sd_y']).item())
     return 1.0
 
 
-def padVector(values: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
+def pad_vector(values: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
     values = np.asarray(values)
     if values.shape == ():
         return values
@@ -852,7 +852,7 @@ def padVector(values: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
     return out
 
 
-def padModelDataset(
+def pad_model_dataset(
     dataset: Mapping[str, np.ndarray],
     *,
     max_d: int,
@@ -872,14 +872,14 @@ def padModelDataset(
         X[:, :d] = out['X'][:, :d]
         out['X'] = X
         for key in ('ffx', 'nu_ffx', 'tau_ffx'):
-            out[key] = padVector(out[key], max_d)
+            out[key] = pad_vector(out[key], max_d)
 
     if out['Z'].shape[-1] < max_q:
         Z = np.zeros((n, max_q), dtype=out['Z'].dtype)
         Z[:, :q] = out['Z'][:, :q]
         out['Z'] = Z
         for key in ('sigma_rfx', 'tau_rfx'):
-            out[key] = padVector(out[key], max_q)
+            out[key] = pad_vector(out[key], max_q)
 
         m = int(np.asarray(out['m']).item())
         rfx = np.zeros((m, max_q), dtype=out['rfx'].dtype)
@@ -893,7 +893,7 @@ def padModelDataset(
     return out
 
 
-def isPreprocessedDict(data: Mapping[str, Any]) -> bool:
+def is_preprocessed_dict(data: Mapping[str, Any]) -> bool:
     return (
         'X' in data
         and isinstance(data['X'], np.ndarray)
@@ -905,7 +905,7 @@ def isPreprocessedDict(data: Mapping[str, Any]) -> bool:
     )
 
 
-def isModelDataset(data: Mapping[str, Any]) -> bool:
+def is_model_dataset(data: Mapping[str, Any]) -> bool:
     return (
         'X' in data
         and 'Z' in data
@@ -918,11 +918,11 @@ def isModelDataset(data: Mapping[str, Any]) -> bool:
     )
 
 
-def isCollatedBatch(data: Mapping[str, Any]) -> bool:
+def is_collated_batch(data: Mapping[str, Any]) -> bool:
     return 'X' in data and torch.is_tensor(data['X']) and data['X'].dim() == 4 and 'mask_n' in data
 
 
-def returnPreparedStage(
+def return_prepared_stage(
     batch: dict[str, torch.Tensor],
     stage: str,
 ) -> dict[str, torch.Tensor]:
@@ -931,7 +931,7 @@ def returnPreparedStage(
     return batch
 
 
-def attachPreprocessorMetadata(
+def attach_preprocessor_metadata(
     data: dict[str, np.ndarray],
     preprocessor: Any,
 ) -> dict[str, np.ndarray]:
@@ -955,7 +955,7 @@ def attachPreprocessorMetadata(
     return data
 
 
-def joinCheckpoints(
+def join_checkpoints(
     checkpoints: Mapping[str, str | Path] | Sequence[str | Path],
     output_path: str | Path | None = None,
     *,
@@ -974,7 +974,7 @@ def joinCheckpoints(
     ``output_path`` is a directory, the same default filename is used inside it.
     """
 
-    entries = _normalizeCheckpointEntries(checkpoints, prefixes=prefixes, ids=ids)
+    entries = _normalize_checkpoint_entries(checkpoints, prefixes=prefixes, ids=ids)
 
     submodels: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -984,14 +984,14 @@ def joinCheckpoints(
             raise ValueError(f'duplicate checkpoint id: {submodel_id}')
         seen_ids.add(submodel_id)
 
-        checkpoint_path = _resolveCheckpointPath(entry['path'], entry['prefix'])
+        checkpoint_path = _resolve_checkpoint_path(entry['path'], entry['prefix'])
         payload = torch.load(checkpoint_path, map_location=map_location, weights_only=False)
         if 'model_state' not in payload:
             raise KeyError(f'checkpoint is missing model_state: {checkpoint_path}')
 
-        trainer_cfg = _sanitizeConfig(payload.get('trainer_cfg', {}))
-        data_cfg = _sanitizeConfig(payload.get('data_cfg', {}))
-        model_cfg = _sanitizeConfig(payload.get('model_cfg', {}))
+        trainer_cfg = _sanitize_config(payload.get('trainer_cfg', {}))
+        data_cfg = _sanitize_config(payload.get('data_cfg', {}))
+        model_cfg = _sanitize_config(payload.get('model_cfg', {}))
 
         submodels.append(
             {
@@ -1001,12 +1001,12 @@ def joinCheckpoints(
                 'trainer_cfg': trainer_cfg,
                 'data_cfg': data_cfg,
                 'model_cfg': model_cfg,
-                'routing': _routingMetadata(trainer_cfg, data_cfg, model_cfg),
-                'model_state': _cpuModelState(payload['model_state']),
+                'routing': _routing_metadata(trainer_cfg, data_cfg, model_cfg),
+                'model_state': _cpu_model_state(payload['model_state']),
             }
         )
 
-    output_path = _resolveOutputPath(output_path, submodels)
+    output_path = _resolve_output_path(output_path, submodels)
     joint_payload = {
         '_version': JOINT_CHECKPOINT_VERSION,
         'created_at': datetime.now(timezone.utc).isoformat(),
@@ -1020,10 +1020,10 @@ def joinCheckpoints(
     return output_path
 
 
-def _resolveOutputPath(
+def _resolve_output_path(
     output_path: str | Path | None, submodels: Sequence[Mapping[str, Any]]
 ) -> Path:
-    filename = _jointCheckpointFilename(submodels)
+    filename = _joint_checkpoint_filename(submodels)
     if output_path is None:
         return CHECKPOINT_DIR / filename
 
@@ -1035,7 +1035,7 @@ def _resolveOutputPath(
     return path
 
 
-def _jointCheckpointFilename(submodels: Sequence[Mapping[str, Any]]) -> str:
+def _joint_checkpoint_filename(submodels: Sequence[Mapping[str, Any]]) -> str:
     family_ids = {
         submodel.get('routing', {}).get('likelihood_family')
         for submodel in submodels
@@ -1053,7 +1053,7 @@ def _jointCheckpointFilename(submodels: Sequence[Mapping[str, Any]]) -> str:
     return f'joint_{family}_v{JOINT_CHECKPOINT_VERSION}.pt'
 
 
-def _normalizeCheckpointEntries(
+def _normalize_checkpoint_entries(
     checkpoints: Mapping[str, str | Path] | Sequence[str | Path],
     *,
     prefixes: Mapping[str, str] | Sequence[str] | str | None,
@@ -1066,7 +1066,7 @@ def _normalizeCheckpointEntries(
             {
                 'id': str(checkpoint_id),
                 'path': Path(path),
-                'prefix': _prefixFor(checkpoint_id, prefixes),
+                'prefix': _prefix_for(checkpoint_id, prefixes),
             }
             for checkpoint_id, path in checkpoints.items()
         ]
@@ -1092,13 +1092,13 @@ def _normalizeCheckpointEntries(
             {
                 'id': checkpoint_id,
                 'path': checkpoint_path,
-                'prefix': _prefixFor(prefix_key, prefixes),
+                'prefix': _prefix_for(prefix_key, prefixes),
             }
         )
     return entries
 
 
-def _prefixFor(
+def _prefix_for(
     key: str | int, prefixes: Mapping[str, str] | Sequence[str] | str | None
 ) -> str | None:
     if prefixes is None:
@@ -1110,7 +1110,7 @@ def _prefixFor(
     return prefixes[int(key)]
 
 
-def _resolveCheckpointPath(path: Path, prefix: str | None) -> Path:
+def _resolve_checkpoint_path(path: Path, prefix: str | None) -> Path:
     if path.is_dir():
         if prefix is not None:
             candidate = path / f'{prefix}.pt'
@@ -1133,7 +1133,7 @@ def _resolveCheckpointPath(path: Path, prefix: str | None) -> Path:
     return path
 
 
-def _cpuModelState(model_state: Mapping[str, Any]) -> dict[str, Any]:
+def _cpu_model_state(model_state: Mapping[str, Any]) -> dict[str, Any]:
     cpu_state = {}
     for key, value in model_state.items():
         if isinstance(value, torch.Tensor):
@@ -1143,14 +1143,14 @@ def _cpuModelState(model_state: Mapping[str, Any]) -> dict[str, Any]:
     return cpu_state
 
 
-def _routingMetadata(
+def _routing_metadata(
     trainer_cfg: Mapping[str, Any],
     data_cfg: Mapping[str, Any],
     model_cfg: Mapping[str, Any],
 ) -> dict[str, Any]:
     routing: dict[str, Any] = {}
     for key in ROUTING_KEYS:
-        value = _firstConfigValue(key, data_cfg, trainer_cfg, model_cfg)
+        value = _first_config_value(key, data_cfg, trainer_cfg, model_cfg)
         if value is not None:
             routing[key] = value
 
@@ -1162,20 +1162,20 @@ def _routingMetadata(
     return routing
 
 
-def _firstConfigValue(key: str, *configs: Mapping[str, Any]) -> Any:
+def _first_config_value(key: str, *configs: Mapping[str, Any]) -> Any:
     for cfg in configs:
         if key in cfg:
             return cfg[key]
     return None
 
 
-def _sanitizeConfig(value: Any) -> Any:
+def _sanitize_config(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {str(k): _sanitizeConfig(v) for k, v in value.items()}
+        return {str(k): _sanitize_config(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_sanitizeConfig(v) for v in value]
+        return [_sanitize_config(v) for v in value]
     if isinstance(value, tuple):
-        return tuple(_sanitizeConfig(v) for v in value)
+        return tuple(_sanitize_config(v) for v in value)
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, torch.Tensor):

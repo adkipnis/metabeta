@@ -1,7 +1,7 @@
 """
 posthoc/importance.py - self-normalized importance sampling (SNIS) correction for flow posteriors.
 
-`getImportanceWeights` already implements standard SNIS: log_w = log_likelihood + log_prior -
+`get_importance_weights` already implements standard SNIS: log_w = log_likelihood + log_prior -
 log_q, softmax-normalized (optionally PSIS-smoothed via `pareto`, dampened, temperature-scaled).
 Current diagnostics returned: `pareto_k` (PSIS shape, when `pareto=True`) and `n_eff` /
 `sample_efficiency` (effective sample size).
@@ -22,19 +22,19 @@ barely changed any metric relative to raw flow samples. Two compounding causes:
    dampening on top mostly cancels whatever signal the weights carried.
 
 Remedies implemented here: `marginal=True` integrates rfx out exactly (Normal; supports
-correlated Σ_rfx via the L_corr path in logMarginalLikelihoodNormal and includes the LKJ
+correlated Σ_rfx via the L_corr path in log_marginal_likelihood_normal and includes the LKJ
 prior via corr_prior), `rb_redraw=True` re-draws rfx from the exact Normal-Normal
 conditional per weighted global sample (Rao-Blackwellisation), and dampening is no longer
 applied in the pareto branch.
 
 Evidence
 --------
-`getImportanceWeights` also stores the raw log-weights and `log_evidence` =
+`get_importance_weights` also stores the raw log-weights and `log_evidence` =
 logsumexp(log_w) - log S: with a normalized flow density and normalized prior and marginal
 likelihood, mean_s exp(log_w_s) is an unbiased estimate of p(D) (exact for Normal with
 marginal=True, Laplace-approximated in posthoc/laplace_glmm.py). It lives in the standardized
 data space, so it must be computed on *unrescaled* batches/proposals;
-`preprocessing.logJacobianStandardization` moves it to the raw response scale. Validated
+`preprocessing.log_jacobian_standardization` moves it to the raw response scale. Validated
 against bridge sampling in experiments/posthoc/evidence.py.
 
 Resample-move (ResampleMoveSampler, added for the 2026-07 post-log-det-fix ablation):
@@ -58,30 +58,30 @@ import time
 
 import torch
 from metabeta.models.approximator import Approximator
-from metabeta.utils.dataloader import toDevice
-from metabeta.utils.results import Proposal, joinProposals
+from metabeta.utils.dataloader import to_device
+from metabeta.utils.results import Proposal, join_proposals
 from metabeta.utils.regularization import (
     dampen,
-    corrLowerToUnconstrained,
-    logDetJacobianCorr,
-    unconstrainedToCholesky,
+    corr_lower_to_unconstrained,
+    log_det_jacobian_corr,
+    unconstrained_to_cholesky,
 )
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.families import (
-    logProbFfx,
-    logProbSigma,
-    logProbRfx,
-    logProbRfxCorrelated,
-    logProbCorrRfx,
-    logLikelihood,
-    logMarginalLikelihoodNormal,
-    sampleRfxConditionalNormal,
+    log_prob_ffx,
+    log_prob_sigma,
+    log_prob_rfx,
+    log_prob_rfx_correlated,
+    log_prob_corr_rfx,
+    log_likelihood,
+    log_marginal_likelihood_normal,
+    sample_rfx_conditional_normal,
 )
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.psis import psislw
 
 
-# Bump when the definition of the IS/IMH weights changes; `weightsTag` folds it into the on-disk
+# Bump when the definition of the IS/IMH weights changes; `weights_tag` folds it into the on-disk
 # cache keys of refined posteriors and their summaries so caches written under an older
 # definition are ignored. v2 (2026-09-17): LKJ prior expressed in the flow's coordinates.
 WEIGHTS_VERSION = 2
@@ -94,7 +94,7 @@ WEIGHTS_VERSION = 2
 METHOD_REVISION = {'imhPM': 1, 'imhMarginal+moves': 2}
 
 
-def weightsTag(method: str, sep: str = '_') -> str:
+def weights_tag(method: str, sep: str = '_') -> str:
     """Cache-key suffix carrying WEIGHTS_VERSION (and any METHOD_REVISION) for IS/IMH-derived
     methods; '' for the raw flow."""
     if method in ('mb', 'raw', 'coldNuts'):
@@ -135,7 +135,7 @@ class ImportanceSampler:
         self.sir = sir
         self.n_sir = n_sir
         self.likelihood_family = likelihood_family
-        self.has_sigma_eps = hasSigmaEps(likelihood_family)
+        self.has_sigma_eps = has_sigma_eps(likelihood_family)
         self.eps = eps
 
         # prior
@@ -162,15 +162,15 @@ class ImportanceSampler:
         self.mask_n = data['mask_n'].unsqueeze(-1)    # (b, m, n, 1)
         self.q_active = data['mask_q'].sum(-1)        # (b,) each dataset's own rfx dimension
 
-    def _getLCorr(self, proposal: Proposal) -> torch.Tensor | None:
+    def _get_l_corr(self, proposal: Proposal) -> torch.Tensor | None:
         """Cholesky of the rfx correlation matrix from the proposal's z_corr dims."""
         if proposal.d_corr == 0:
             return None
         r_corr = proposal.samples_g[..., -proposal.d_corr :]  # (b, s, d_corr)
-        z_corr = corrLowerToUnconstrained(r_corr, proposal.q)
-        return unconstrainedToCholesky(z_corr, proposal.q)  # (b, s, q, q)
+        z_corr = corr_lower_to_unconstrained(r_corr, proposal.q)
+        return unconstrained_to_cholesky(z_corr, proposal.q)  # (b, s, q, q)
 
-    def _logPriorGlobals(
+    def _log_prior_globals(
         self, proposal: Proposal
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Log prior of the global parameters (ffx, sigmas, z_corr).
@@ -184,39 +184,41 @@ class ImportanceSampler:
         pad_d = self.nu_ffx.shape[-1] - ffx.shape[-1]
         if pad_d > 0:
             ffx = torch.nn.functional.pad(ffx, (0, pad_d), 'constant', 0)
-        lp = logProbFfx(ffx, self.nu_ffx, self.tau_ffx, self.family_ffx, self.mask_d)
+        lp = log_prob_ffx(ffx, self.nu_ffx, self.tau_ffx, self.family_ffx, self.mask_d)
 
         if self.has_sigma_eps:
             sigma_eps = proposal.sigma_eps
-            lp = lp + logProbSigma(sigma_eps, self.tau_eps, self.family_sigma_eps)
+            lp = lp + log_prob_sigma(sigma_eps, self.tau_eps, self.family_sigma_eps)
         else:
             sigma_eps = ffx.new_zeros(ffx.shape[:2])
 
         # sigma_rfx is a global parameter included in log q_global for all families,
         # so its prior must be in the numerator to keep the IS weight balanced.
-        lp = lp + logProbSigma(proposal.sigma_rfx, self.tau_rfx, self.family_sigma_rfx, self.mask_q)
+        lp = lp + log_prob_sigma(
+            proposal.sigma_rfx, self.tau_rfx, self.family_sigma_rfx, self.mask_q
+        )
 
         # corr_rfx: the flow's log q_g is a density over the *stored* constrained r
-        # (_postprocess subtracts logDetJacobianCorr(z, q_max)), so the LKJ prior is expressed
+        # (_postprocess subtracts log_det_jacobian_corr(z, q_max)), so the LKJ prior is expressed
         # in the same coordinates: LKJ density in the dataset's own q_i minus that padded
         # z->r Jacobian. Evaluating LKJ over z in q_max dims instead leaves a spurious
         # (1 - ρ²)-type factor in every weight of a correlated dataset.
         if self.corr_prior and proposal.d_corr > 0 and self.eta_rfx is not None:
             r_corr = proposal.samples_g[..., -proposal.d_corr :]  # (b, s, d_corr)
-            z_corr = corrLowerToUnconstrained(r_corr, proposal.q)
-            lp = lp + logProbCorrRfx(z_corr, proposal.q, self.eta_rfx, q_active=self.q_active)
-            lp = lp - logDetJacobianCorr(z_corr, proposal.q)
+            z_corr = corr_lower_to_unconstrained(r_corr, proposal.q)
+            lp = lp + log_prob_corr_rfx(z_corr, proposal.q, self.eta_rfx, q_active=self.q_active)
+            lp = lp - log_det_jacobian_corr(z_corr, proposal.q)
 
         return lp, ffx, sigma_eps
 
-    def unnormalizedPosterior(self, proposal: Proposal) -> tuple[torch.Tensor, torch.Tensor]:
-        lp, ffx, sigma_eps = self._logPriorGlobals(proposal)
+    def unnormalized_posterior(self, proposal: Proposal) -> tuple[torch.Tensor, torch.Tensor]:
+        lp, ffx, sigma_eps = self._log_prior_globals(proposal)
         sigma_rfx = proposal.sigma_rfx
 
         if self.marginal:
             # integrate rfx out analytically - weight is a function of global params only;
             # pass L_corr so correlated-rfx samples target the correct marginal
-            ll = logMarginalLikelihoodNormal(
+            ll = log_marginal_likelihood_normal(
                 ffx,
                 sigma_rfx,
                 sigma_eps,
@@ -225,19 +227,19 @@ class ImportanceSampler:
                 self.Z,
                 self.mask_n,
                 self.mask_m,
-                L_corr=self._getLCorr(proposal),
+                L_corr=self._get_l_corr(proposal),
             )
         else:
             rfx = proposal.rfx
             if self.full:
                 if proposal.d_corr > 0:
                     r_corr = proposal.samples_g[..., -proposal.d_corr :]
-                    z_corr_full = corrLowerToUnconstrained(r_corr, proposal.q)
-                    L = unconstrainedToCholesky(z_corr_full, proposal.q)
-                    lp = lp + logProbRfxCorrelated(rfx, sigma_rfx, L, self.mask_mq)
+                    z_corr_full = corr_lower_to_unconstrained(r_corr, proposal.q)
+                    L = unconstrained_to_cholesky(z_corr_full, proposal.q)
+                    lp = lp + log_prob_rfx_correlated(rfx, sigma_rfx, L, self.mask_mq)
                 else:
-                    lp = lp + logProbRfx(rfx, sigma_rfx, self.mask_mq)
-            ll = logLikelihood(
+                    lp = lp + log_prob_rfx(rfx, sigma_rfx, self.mask_mq)
+            ll = log_likelihood(
                 ffx,
                 sigma_eps,
                 rfx,
@@ -257,29 +259,29 @@ class ImportanceSampler:
             lq = lq + (log_q_l * self.mask_m).sum(1)
 
         # log likelihood, log prior, log proposal posterior
-        ll, lp = self.unnormalizedPosterior(proposal)
+        ll, lp = self.unnormalized_posterior(proposal)
 
         # importance sampling
-        proposal.is_results = self.getImportanceWeights(ll, lp, lq)
+        proposal.is_results = self.get_importance_weights(ll, lp, lq)
 
         # Rao-Blackwellisation: replace flow rfx with exact conditional draws so the
         # weighted (θ_g, rfx | θ_g) pairs form a consistent joint-posterior sample
         if self.rb_redraw:
-            self._redrawRfx(proposal)
+            self._redraw_rfx(proposal)
 
         # take subset for SIR
         if self.sir:
-            idx = self.getSirIndices(proposal.is_results['weights'])
+            idx = self.get_sir_indices(proposal.is_results['weights'])
             proposal.subset(idx)
             proposal.is_results = {}
         return proposal
 
-    def _redrawRfx(self, proposal: Proposal) -> None:
+    def _redraw_rfx(self, proposal: Proposal) -> None:
         ffx = proposal.ffx
         pad_d = self.X.shape[-1] - ffx.shape[-1]
         if pad_d > 0:
             ffx = torch.nn.functional.pad(ffx, (0, pad_d), 'constant', 0)
-        rfx = sampleRfxConditionalNormal(
+        rfx = sample_rfx_conditional_normal(
             ffx,
             proposal.sigma_rfx,
             proposal.sigma_eps,
@@ -288,14 +290,14 @@ class ImportanceSampler:
             self.Z,
             self.mask_n,
             self.mask_m,
-            L_corr=self._getLCorr(proposal),
+            L_corr=self._get_l_corr(proposal),
         )
         proposal.data['local']['samples'] = rfx
         # flow rfx density no longer applies; nothing downstream reads log_prob_l
         # once is_results['weights'] is set
         proposal.data['local']['log_prob'] = torch.zeros_like(proposal.log_prob_l)
 
-    def getImportanceWeights(
+    def get_importance_weights(
         self,
         log_likelihood: torch.Tensor,
         log_prior: torch.Tensor,
@@ -343,7 +345,7 @@ class ImportanceSampler:
         out['entropy_ratio'] = -(w * (w + 1e-12).log()).sum(-1) / math.log(w.shape[-1])
         return out
 
-    def getSirIndices(self, w: torch.Tensor) -> torch.Tensor:
+    def get_sir_indices(self, w: torch.Tensor) -> torch.Tensor:
         """Use inverse method to get {n_sir} coupled draws from w. Return the indices of said draws."""
         n_sir = self.n_sir
         b, s = w.shape
@@ -393,17 +395,17 @@ class ResampleMoveSampler:
         self.n_sweeps = n_sweeps
         self.device = device
         self.sd_y = data_raw['sd_y']
-        self.data_dev = toDevice(data_raw, device)
+        self.data_dev = to_device(data_raw, device)
         self._is = ImportanceSampler(
             data, marginal=True, corr_prior=True, pareto=True, likelihood_family=0, eps=eps
         )
 
-    def _logWeights(self, proposal: Proposal) -> torch.Tensor:
+    def _log_weights(self, proposal: Proposal) -> torch.Tensor:
         """Raw (unsmoothed) marginal log IS weights (b, s) - the MH target ratio."""
-        ll, lp = self._is.unnormalizedPosterior(proposal)
+        ll, lp = self._is.unnormalized_posterior(proposal)
         return ll + lp - proposal.log_prob_g
 
-    def _freshProposal(self, n_samples: int) -> Proposal:
+    def _fresh_proposal(self, n_samples: int) -> Proposal:
         with torch.no_grad():
             fresh = self.model.estimate(self.data_dev, n_samples=n_samples)
         fresh.to('cpu')
@@ -416,12 +418,12 @@ class ResampleMoveSampler:
 
         # initial resample from the PSIS-smoothed weights (raw weights drive the
         # MH ratio below; smoothing only stabilises the resampling step)
-        lw = self._logWeights(proposal)  # (b, s)
+        lw = self._log_weights(proposal)  # (b, s)
         log_w_np, pareto_k_np = psislw(lw)
         w = torch.softmax(lw.new_tensor(log_w_np), dim=-1)
         w = torch.where(torch.isfinite(w), w, 0)
         self._is.n_sir = s
-        idx = self._is.getSirIndices(w)  # (b, s)
+        idx = self._is.get_sir_indices(w)  # (b, s)
         cur_g = torch.gather(
             proposal.samples_g, 1, idx.unsqueeze(-1).expand(-1, -1, proposal.samples_g.shape[-1])
         ).clone()
@@ -431,8 +433,8 @@ class ResampleMoveSampler:
         moved = torch.zeros_like(cur_lw, dtype=torch.bool)
         acc_hist = []
         for _ in range(self.n_sweeps):
-            fresh = self._freshProposal(s)
-            fresh_lw = self._logWeights(fresh)  # (b, s)
+            fresh = self._fresh_proposal(s)
+            fresh_lw = self._log_weights(fresh)  # (b, s)
             log_alpha = (fresh_lw - cur_lw).clamp(max=0.0)
             accept = torch.rand_like(log_alpha).log() < log_alpha  # (b, s)
             cur_g = torch.where(accept.unsqueeze(-1), fresh.samples_g, cur_g)
@@ -448,7 +450,7 @@ class ResampleMoveSampler:
             'local': {'samples': cur_g.new_zeros(b, m, s, q), 'log_prob': cur_g.new_zeros(b, m, s)},
         }
         out = Proposal(proposed, has_sigma_eps=self._is.has_sigma_eps, d_corr=proposal.d_corr)
-        self._is._redrawRfx(out)
+        self._is._redraw_rfx(out)
 
         out.tpd = (proposal.tpd or 0.0) + (time.perf_counter() - t0)
         diagnostics = {
@@ -459,7 +461,7 @@ class ResampleMoveSampler:
         return out, diagnostics
 
 
-def runIS(
+def run_is(
     model: Approximator,
     data: dict[str, torch.Tensor],
     cfg: argparse.Namespace,
@@ -470,7 +472,7 @@ def runIS(
     # unnormalize proposal and batch
     if cfg.rescale:
         proposal.rescale(data['sd_y'])
-        data = rescaleData(data)
+        data = rescale_data(data)
 
     # importance weighing
     lf = getattr(cfg, 'likelihood_family', 0)
@@ -479,14 +481,14 @@ def runIS(
     return proposal
 
 
-def runSIR(
+def run_sir(
     model: Approximator,
     data: dict[str, torch.Tensor],
     cfg: argparse.Namespace,
 ) -> Proposal:
     # prepare rescaling
     if cfg.rescale:
-        data_eval = rescaleData(data)
+        data_eval = rescale_data(data)
     else:
         data_eval = data
 
@@ -504,4 +506,4 @@ def runSIR(
         proposal = imp_sampler(proposal)
         selected.append(proposal)
         n_remaining -= proposal.n_samples
-    return joinProposals(selected)
+    return join_proposals(selected)

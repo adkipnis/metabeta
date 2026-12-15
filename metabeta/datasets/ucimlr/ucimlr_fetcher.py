@@ -50,7 +50,7 @@ DATASET_API_URL = 'https://archive.ics.uci.edu/api/dataset'
 BLACKLIST: set[int] = {312, 380, 461, 911}
 
 
-def fetchDatasetMetadata(dataset_id: int) -> dict[str, Any]:
+def fetch_dataset_metadata(dataset_id: int) -> dict[str, Any]:
     """Fetch dataset-level metadata without downloading data."""
     response = requests.get(DATASET_API_URL, params={'id': dataset_id}, timeout=30)
     response.raise_for_status()
@@ -122,7 +122,7 @@ def main():
         try:
             # Fetch metadata first to check size before downloading data
             if dataset_id not in metadata:
-                metadata[dataset_id] = fetchDatasetMetadata(dataset_id)
+                metadata[dataset_id] = fetch_dataset_metadata(dataset_id)
                 time.sleep(RATE_LIMIT_DELAY)
 
             n_instances = metadata[dataset_id].get('num_instances')

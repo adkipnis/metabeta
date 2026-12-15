@@ -2,27 +2,27 @@
 
 import torch
 
-from metabeta.analytical.lmm.blup import analyticalBLUPContext
+from metabeta.analytical.lmm.blup import analytical_blup_context
 from metabeta.analytical.glmm.bernoulli import (
-    refineBernoulliLaplaceEb,
-    refineBernoulliMapBeta,
-    refineBernoulliNagqSrfx,
-    refineBernoulliNestedBeta,
+    refine_bernoulli_laplace_eb,
+    refine_bernoulli_map_beta,
+    refine_bernoulli_nagq_srfx,
+    refine_bernoulli_nested_beta,
 )
 from metabeta.analytical.glmm.poisson import (
-    popPoissonRefinementOptions,
-    refinePoissonLaplaceEb,
-    refinePoissonLaplacePirlsDiag,
-    refinePoissonLaplacePirlsSigmaAverage,
-    refinePoissonLaplacePirlsSigmaGrid,
-    refinePoissonMarginalMeanBeta,
-    refinePoissonPath,
-    refinePoissonVariationalGaussian,
-    refinePoissonVariationalGaussianSigmaAverage,
+    pop_poisson_refinement_options,
+    refine_poisson_laplace_eb,
+    refine_poisson_laplace_pirls_diag,
+    refine_poisson_laplace_pirls_sigma_average,
+    refine_poisson_laplace_pirls_sigma_grid,
+    refine_poisson_marginal_mean_beta,
+    refine_poisson_path,
+    refine_poisson_variational_gaussian,
+    refine_poisson_variational_gaussian_sigma_average,
 )
-from metabeta.analytical.lmm.map import refineNormalLaplaceEb, refineNormalMapSrfx
-from metabeta.analytical.lmm.lmm import lmmNormal
-from metabeta.analytical.glmm.pql import lmmBernoulli, lmmPoisson
+from metabeta.analytical.lmm.map import refine_normal_laplace_eb, refine_normal_map_srfx
+from metabeta.analytical.lmm.lmm import lmm_normal
+from metabeta.analytical.glmm.pql import lmm_bernoulli, lmm_poisson
 
 _MAP_PRIOR_KEYS = (
     'nu_ffx',
@@ -48,7 +48,7 @@ _BERNOULLI_LAPLACE_EB_DEFAULTS = {
 }
 
 
-def _bernoulliLaplaceEbMode(value: bool | str) -> str:
+def _bernoulli_laplace_eb_mode(value: bool | str) -> str:
     if isinstance(value, bool):
         return 'all' if value else 'off'
     if isinstance(value, str):
@@ -66,7 +66,7 @@ def _bernoulliLaplaceEbMode(value: bool | str) -> str:
     )
 
 
-def _bernoulliLaplaceEbKwarg(
+def _bernoulli_laplace_eb_kwarg(
     kwargs: dict,
     key: str,
     default,
@@ -75,14 +75,14 @@ def _bernoulliLaplaceEbKwarg(
     return kwargs.pop(key, preset.get(key, default))
 
 
-def _sliceBatch(
+def _slice_batch(
     value: torch.Tensor | None,
     selected: torch.Tensor,
 ) -> torch.Tensor | None:
     return None if value is None else value[selected]
 
 
-def _sliceStatsBatch(
+def _slice_stats_batch(
     stats: dict[str, torch.Tensor],
     selected: torch.Tensor,
     batch_size: int,
@@ -96,7 +96,7 @@ def _sliceStatsBatch(
     return out
 
 
-def _emptyDiagnosticLike(
+def _empty_diagnostic_like(
     key: str,
     value: torch.Tensor,
     batch_size: int,
@@ -105,7 +105,7 @@ def _emptyDiagnosticLike(
     return value.new_full((batch_size, *value.shape[1:]), fill_value)
 
 
-def _mergeStatsBatch(
+def _merge_stats_batch(
     stats: dict[str, torch.Tensor],
     refined: dict[str, torch.Tensor],
     selected: torch.Tensor,
@@ -120,13 +120,13 @@ def _mergeStatsBatch(
             merged = out[key].clone()
             merged[selected] = value
         else:
-            merged = _emptyDiagnosticLike(key, value, batch_size)
+            merged = _empty_diagnostic_like(key, value, batch_size)
             merged[selected] = value
         out[key] = merged
     return out
 
 
-def _addLaplaceEbSkippedDiagnostics(
+def _add_laplace_eb_skipped_diagnostics(
     stats: dict[str, torch.Tensor],
     gate: torch.Tensor,
     dtype: torch.dtype,
@@ -148,7 +148,7 @@ def _addLaplaceEbSkippedDiagnostics(
     stats['laplace_eb_gate'] = gate.to(dtype=dtype)
 
 
-def _bernoulliLaplaceEbGate(
+def _bernoulli_laplace_eb_gate(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     Zm: torch.Tensor,
@@ -194,7 +194,7 @@ def _bernoulliLaplaceEbGate(
     return gate & has_rfx
 
 
-def _popNormalRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
+def _pop_normal_refinement_options(kwargs: dict, likelihood_family: int) -> dict:
     """Pop Normal-path refinement options from ``kwargs``."""
     return {
         'normal_laplace_eb': kwargs.pop('normal_laplace_eb', likelihood_family == 0),
@@ -244,11 +244,11 @@ def _popNormalRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
     }
 
 
-def _popBernoulliRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
+def _pop_bernoulli_refinement_options(kwargs: dict, likelihood_family: int) -> dict:
     """Pop Bernoulli-path refinement options from ``kwargs``."""
     bernoulli_laplace_eb_default = 'bernoulli_eb' if likelihood_family == 1 else False
     bernoulli_laplace_eb = kwargs.pop('bernoulli_laplace_eb', bernoulli_laplace_eb_default)
-    mode = _bernoulliLaplaceEbMode(bernoulli_laplace_eb)
+    mode = _bernoulli_laplace_eb_mode(bernoulli_laplace_eb)
     preset = _BERNOULLI_LAPLACE_EB_DEFAULTS if mode == 'cal' else {}
     if mode == 'cal':
         mode = 'all'
@@ -258,28 +258,28 @@ def _popBernoulliRefinementOptions(kwargs: dict, likelihood_family: int) -> dict
         'bernoulli_laplace_eb_blup_fallback_beta_jump': kwargs.pop(
             'bernoulli_laplace_eb_blup_fallback_beta_jump', 1.0
         ),
-        'bernoulli_laplace_eb_steps': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_steps': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_steps', 12, preset
         ),
-        'bernoulli_laplace_eb_inner': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_inner': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_inner', 4, preset
         ),
-        'bernoulli_laplace_eb_final': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_final': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_final', 6, preset
         ),
-        'bernoulli_laplace_eb_lr': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_lr': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_lr', 0.05, preset
         ),
-        'bernoulli_laplace_eb_beta_output_cap': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_beta_output_cap': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_beta_output_cap', None, preset
         ),
-        'bernoulli_laplace_eb_beta_output_cap_trigger': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_beta_output_cap_trigger': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_beta_output_cap_trigger', None, preset
         ),
-        'bernoulli_laplace_eb_sigma_prior_cap': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_sigma_prior_cap': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_sigma_prior_cap', None, preset
         ),
-        'bernoulli_laplace_eb_sigma_prior_cap_min_d': _bernoulliLaplaceEbKwarg(
+        'bernoulli_laplace_eb_sigma_prior_cap_min_d': _bernoulli_laplace_eb_kwarg(
             kwargs, 'bernoulli_laplace_eb_sigma_prior_cap_min_d', None, preset
         ),
         'bernoulli_laplace_eb_recompute_blup_after_calibration': kwargs.pop(
@@ -293,7 +293,7 @@ def _popBernoulliRefinementOptions(kwargs: dict, likelihood_family: int) -> dict
     }
 
 
-def _callBernoulliLaplaceEb(
+def _call_bernoulli_laplace_eb(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -305,7 +305,7 @@ def _callBernoulliLaplaceEb(
     mask_q: torch.Tensor | None,
     beb: dict,
 ) -> dict[str, torch.Tensor]:
-    return refineBernoulliLaplaceEb(
+    return refine_bernoulli_laplace_eb(
         stats,
         Xm,
         ym,
@@ -348,7 +348,7 @@ def glmm(
     mask_q: torch.Tensor | None = None,
     **kwargs,
 ) -> dict[str, torch.Tensor]:
-    """Dispatch to lmmNormal / lmmBernoulli / lmmPoisson by likelihood_family.
+    """Dispatch to lmm_normal / lmm_bernoulli / lmm_poisson by likelihood_family.
 
     When eta_rfx is provided, datasets with eta_rfx == 0 (uncorrelated rfx) have
     Ψ constrained to diagonal throughout estimation - BLUPs and Ψ outputs are
@@ -358,13 +358,13 @@ def glmm(
     map_refine = kwargs.pop('map_refine', True)
     map_steps = kwargs.pop('map_steps', 20)
     map_recompute_blup = kwargs.pop('map_recompute_blup', True)
-    normal_opts = _popNormalRefinementOptions(kwargs, likelihood_family)
-    beb = _popBernoulliRefinementOptions(kwargs, likelihood_family)
-    poisson_refinement_options = popPoissonRefinementOptions(kwargs, likelihood_family)
+    normal_opts = _pop_normal_refinement_options(kwargs, likelihood_family)
+    beb = _pop_bernoulli_refinement_options(kwargs, likelihood_family)
+    poisson_refinement_options = pop_poisson_refinement_options(kwargs, likelihood_family)
     mask_d = kwargs.pop('mask_d', None)
     uncorr = (eta_rfx == 0) if eta_rfx is not None else None  # (B,) bool or None
     if likelihood_family == 0:
-        stats = lmmNormal(
+        stats = lmm_normal(
             Xm,
             ym,
             Zm,
@@ -383,7 +383,7 @@ def glmm(
         for _outer_i in range(n_outer):
             _is_last = _outer_i == n_outer - 1
             if map_refine and _priors_ok:
-                stats = refineNormalMapSrfx(
+                stats = refine_normal_map_srfx(
                     stats,
                     Xm,
                     ym,
@@ -418,7 +418,7 @@ def glmm(
                 if _is_last and _blup_beta_anchor is not None:
                     stats = dict(stats)
                     stats['normal_map_beta_for_blup'] = _blup_beta_anchor
-                stats = refineNormalLaplaceEb(
+                stats = refine_normal_laplace_eb(
                     stats,
                     Xm,
                     ym,
@@ -462,7 +462,7 @@ def glmm(
                     ],
                 )
     elif likelihood_family == 1:
-        stats = lmmBernoulli(
+        stats = lmm_bernoulli(
             Xm,
             ym,
             Zm,
@@ -478,7 +478,7 @@ def glmm(
             **kwargs,
         )
         if map_refine and Zm.shape[-1] > 0:
-            stats = refineBernoulliNagqSrfx(
+            stats = refine_bernoulli_nagq_srfx(
                 stats,
                 Xm,
                 ym,
@@ -488,7 +488,7 @@ def glmm(
                 mask_q=mask_q,
             )
         if map_refine:
-            stats = refineBernoulliNestedBeta(
+            stats = refine_bernoulli_nested_beta(
                 stats,
                 Xm,
                 ym,
@@ -502,11 +502,11 @@ def glmm(
         if map_refine and beb['bernoulli_laplace_eb_mode'] != 'off' and Zm.shape[-1] > 0:
             if beb['bernoulli_laplace_eb_mode'] == 'all':
                 gate = torch.ones(Xm.shape[0], device=Xm.device, dtype=torch.bool)
-                stats = _callBernoulliLaplaceEb(
+                stats = _call_bernoulli_laplace_eb(
                     stats, Xm, ym, Zm, mask_n, mask_m, map_priors, mask_d, mask_q, beb
                 )
             else:
-                gate = _bernoulliLaplaceEbGate(
+                gate = _bernoulli_laplace_eb_gate(
                     stats,
                     Xm,
                     Zm,
@@ -518,25 +518,25 @@ def glmm(
                     beb['bernoulli_laplace_eb_gate_eta_abs'],
                 )
                 if gate.any():
-                    sliced_priors = {k: _sliceBatch(v, gate) for k, v in map_priors.items()}
-                    refined = _callBernoulliLaplaceEb(
-                        _sliceStatsBatch(stats, gate, Xm.shape[0]),
+                    sliced_priors = {k: _slice_batch(v, gate) for k, v in map_priors.items()}
+                    refined = _call_bernoulli_laplace_eb(
+                        _slice_stats_batch(stats, gate, Xm.shape[0]),
                         Xm[gate],
                         ym[gate],
                         Zm[gate],
                         mask_n[gate],
                         mask_m[gate],
                         sliced_priors,
-                        _sliceBatch(mask_d, gate),
-                        _sliceBatch(mask_q, gate),
+                        _slice_batch(mask_d, gate),
+                        _slice_batch(mask_q, gate),
                         beb,
                     )
-                    stats = _mergeStatsBatch(stats, refined, gate, Xm.shape[0])
+                    stats = _merge_stats_batch(stats, refined, gate, Xm.shape[0])
             if beb['bernoulli_laplace_eb_diagnostics']:
-                _addLaplaceEbSkippedDiagnostics(stats, gate, Xm.dtype)
+                _add_laplace_eb_skipped_diagnostics(stats, gate, Xm.dtype)
     elif likelihood_family == 2:
-        stats = lmmPoisson(Xm, ym, Zm, mask_n, mask_m, ns, n_total, uncorr=uncorr, **kwargs)
-        stats = refinePoissonPath(
+        stats = lmm_poisson(Xm, ym, Zm, mask_n, mask_m, ns, n_total, uncorr=uncorr, **kwargs)
+        stats = refine_poisson_path(
             stats,
             Xm,
             ym,
@@ -556,20 +556,20 @@ def glmm(
 
 
 __all__ = [
-    'analyticalBLUPContext',
+    'analytical_blup_context',
     'glmm',
-    'lmmBernoulli',
-    'lmmNormal',
-    'lmmPoisson',
-    'refineBernoulliLaplaceEb',
-    'refineBernoulliMapBeta',
-    'refineBernoulliNestedBeta',
-    'refineNormalLaplaceEb',
-    'refineNormalMapSrfx',
-    'refinePoissonLaplaceEb',
-    'refinePoissonLaplacePirlsDiag',
-    'refinePoissonLaplacePirlsSigmaAverage',
-    'refinePoissonMarginalMeanBeta',
-    'refinePoissonVariationalGaussian',
-    'refinePoissonVariationalGaussianSigmaAverage',
+    'lmm_bernoulli',
+    'lmm_normal',
+    'lmm_poisson',
+    'refine_bernoulli_laplace_eb',
+    'refine_bernoulli_map_beta',
+    'refine_bernoulli_nested_beta',
+    'refine_normal_laplace_eb',
+    'refine_normal_map_srfx',
+    'refine_poisson_laplace_eb',
+    'refine_poisson_laplace_pirls_diag',
+    'refine_poisson_laplace_pirls_sigma_average',
+    'refine_poisson_marginal_mean_beta',
+    'refine_poisson_variational_gaussian',
+    'refine_poisson_variational_gaussian_sigma_average',
 ]

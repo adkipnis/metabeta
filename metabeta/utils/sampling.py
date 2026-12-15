@@ -4,14 +4,14 @@ from scipy.stats import wishart
 import torch
 
 
-def setSeed(s: int) -> None:
+def set_seed(s: int) -> None:
     random.seed(s)
     np.random.seed(s)
     torch.manual_seed(s)
     torch.cuda.manual_seed_all(s)
 
 
-def sampleCounts(
+def sample_counts(
     rng: np.random.Generator, n: int, m: int, alpha: float | None = None
 ) -> np.ndarray:
     """draw ns (= counts) for m groups, such that the sum is n"""
@@ -31,7 +31,7 @@ def counts2groups(ns: np.ndarray) -> np.ndarray:
     return groups
 
 
-def truncLogUni(
+def trunc_log_uni(
     rng: np.random.Generator,
     low: float | np.ndarray,
     high: float | np.ndarray,
@@ -54,7 +54,7 @@ def truncLogUni(
     return out
 
 
-def skewedBeta(
+def skewed_beta(
     rng: np.random.Generator,
     low: float,
     high: float,
@@ -75,7 +75,7 @@ def skewedBeta(
     return low + (high - low) * rng.beta(a, b, size=size)
 
 
-def spikeAndSlab(
+def spike_and_slab(
     rng: np.random.Generator,
     size: int | tuple[int, ...],
     p_zero: float = 0.90,
@@ -87,7 +87,7 @@ def spikeAndSlab(
     return np.where(spike, 0.0, slab)
 
 
-def wishartCorrelation(
+def wishart_correlation(
     rng: np.random.Generator,
     d: int,
     nu: int | None = None,
@@ -109,7 +109,7 @@ def wishartCorrelation(
     return C
 
 
-def lkjCorrelation(
+def lkj_correlation(
     rng: np.random.Generator,
     d: int,
     eta: float = 1.0,
@@ -136,7 +136,7 @@ def lkjCorrelation(
     return corr
 
 
-def samplePermutation(
+def sample_permutation(
     rng: np.random.Generator,
     d: int,
 ) -> np.ndarray:
@@ -146,7 +146,7 @@ def samplePermutation(
     return perm
 
 
-def sampleGroupedPermutation(
+def sample_grouped_permutation(
     rng: np.random.Generator,
     d: int,
     q: int,

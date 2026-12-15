@@ -10,18 +10,18 @@ import numpy as np
 import torch
 
 from metabeta.models.approximator import Approximator
-from metabeta.utils.results import Proposal, joinProposals
-from metabeta.utils.sampling import sampleGroupedPermutation
+from metabeta.utils.results import Proposal, join_proposals
+from metabeta.utils.sampling import sample_grouped_permutation
 
 
-def _invertPermutation(perm: torch.Tensor) -> torch.Tensor:
+def _invert_permutation(perm: torch.Tensor) -> torch.Tensor:
     """Compute the inverse of a permutation tensor."""
     inv = torch.empty_like(perm)
     inv[perm] = torch.arange(len(perm), device=perm.device)
     return inv
 
 
-def _permuteBatch(
+def _permute_batch(
     batch: dict[str, torch.Tensor],
     dperm: np.ndarray,
     qperm: np.ndarray,
@@ -53,14 +53,14 @@ def _permuteBatch(
     return out
 
 
-def _unpermuteProposal(
+def _unpermute_proposal(
     proposal: Proposal,
     dperm: torch.Tensor,
     qperm: torch.Tensor,
 ) -> None:
     """Un-permute proposal samples back to original feature ordering (in-place)."""
-    inv_d = _invertPermutation(dperm)
-    inv_q = _invertPermutation(qperm)
+    inv_d = _invert_permutation(dperm)
+    inv_q = _invert_permutation(qperm)
 
     d = proposal.d
 
@@ -80,7 +80,7 @@ def _unpermuteProposal(
     proposal.data['local']['samples'] = proposal.data['local']['samples'][..., inv_q]
 
 
-def _stackBatches(batches: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
+def _stack_batches(batches: list[dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
     """Stack list of B=1 batch dicts into a single batch with B=len(batches)."""
     out = {}
     for key in batches[0]:
@@ -92,7 +92,7 @@ def _stackBatches(batches: list[dict[str, torch.Tensor]]) -> dict[str, torch.Ten
     return out
 
 
-def _splitProposal(proposal: Proposal, n: int) -> list[Proposal]:
+def _split_proposal(proposal: Proposal, n: int) -> list[Proposal]:
     """Split a B=n proposal into n individual B=1 proposals."""
     proposals = []
     for i in range(n):
@@ -110,7 +110,7 @@ def _splitProposal(proposal: Proposal, n: int) -> list[Proposal]:
     return proposals
 
 
-def multiCheckpointEstimate(
+def multi_checkpoint_estimate(
     models: list[Approximator],
     batch: dict[str, torch.Tensor],
     n_samples: int,
@@ -134,11 +134,11 @@ def multiCheckpointEstimate(
     Returns:
         Joined proposal with len(models) * (1+k) * n_samples total samples.
     """
-    proposals = [moeEstimate(model, batch, n_samples, k, rng=rng) for model in models]
-    return joinProposals(proposals)
+    proposals = [moe_estimate(model, batch, n_samples, k, rng=rng) for model in models]
+    return join_proposals(proposals)
 
 
-def moeEstimate(
+def moe_estimate(
     model: Approximator,
     batch: dict[str, torch.Tensor],
     n_samples: int,
@@ -171,24 +171,24 @@ def moeEstimate(
     q = int(batch['mask_q'].shape[-1])
 
     # generate k permutations
-    dperms, qperms = zip(*[sampleGroupedPermutation(rng, d, q) for _ in range(k)])
+    dperms, qperms = zip(*[sample_grouped_permutation(rng, d, q) for _ in range(k)])
 
     # build 1+k batch: original + k permuted copies
     batches = [batch]
     for dp, qp in zip(dperms, qperms):
-        batches.append(_permuteBatch(batch, dp, qp))
+        batches.append(_permute_batch(batch, dp, qp))
 
-    stacked = _stackBatches(batches)
+    stacked = _stack_batches(batches)
 
     # single forward pass
     proposal = model.estimate(stacked, n_samples=n_samples)
 
     # split and un-permute
-    parts = _splitProposal(proposal, 1 + k)
+    parts = _split_proposal(proposal, 1 + k)
     for i, (dp, qp) in enumerate(zip(dperms, qperms)):
         dp_t = torch.as_tensor(dp, dtype=torch.long)
         qp_t = torch.as_tensor(qp, dtype=torch.long)
-        _unpermuteProposal(parts[i + 1], dp_t, qp_t)
+        _unpermute_proposal(parts[i + 1], dp_t, qp_t)
 
     # join all proposals (concatenate along samples dimension)
-    return joinProposals(parts)
+    return join_proposals(parts)

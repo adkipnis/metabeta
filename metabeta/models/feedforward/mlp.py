@@ -3,8 +3,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from metabeta.utils.activations import getActivation
-from metabeta.utils.initializers import getInitializer, zeroInitializer, weightNormInitializer
+from metabeta.utils.activations import get_activation
+from metabeta.utils.initializers import get_initializer, zero_initializer, weight_norm_initializer
 
 
 # --- multi-layer perceptron
@@ -40,7 +40,7 @@ class Feedforward(nn.Module):
         layers += [nn.Linear(d_input, d_output, bias=use_bias)]
         if not pre_norm and layer_norm:
             layers += [nn.LayerNorm(d_output, eps=eps, elementwise_affine=True)]
-        layers += [getActivation(activation)]
+        layers += [get_activation(activation)]
         if dropout:
             layers += [nn.Dropout(dropout)]
         self.layers = nn.Sequential(*layers)
@@ -111,18 +111,18 @@ class MLP(nn.Module):
 
         # optionally initialize weights
         if weight_init is not None:
-            initializer = getInitializer(*weight_init)
+            initializer = get_initializer(*weight_init)
             self.apply(initializer)
 
         # optionally zero-init final layer
         if zero_init:   # this should only be used for residual setups
-            zeroInitializer(self.layers[-2])
+            zero_initializer(self.layers[-2])
             if self.shortcut is not None:
-                zeroInitializer(self.shortcut[0])
+                zero_initializer(self.shortcut[0])
 
         # optionally apply weight norm to linear layers
         if weight_norm:
-            self.apply(weightNormInitializer)
+            self.apply(weight_norm_initializer)
 
     def forward(self, x):
         h = self.layers(x)

@@ -26,13 +26,13 @@ from pathlib import Path
 import numpy as np
 from matplotlib import pyplot as plt
 
-from metabeta.utils.fits import availableFits, fitPath, loadFits
-from metabeta.utils.plot import DPI, PALETTE, legendProxy, savePlot
+from metabeta.utils.fits import available_fits, fit_path, load_fits
+from metabeta.utils.plot import DPI, PALETTE, legend_proxy, save_plot
 from metabeta.utils.warmfit import (
     COND_STYLE,
-    collectWarmRecords,
-    nParams,
-    plotWarmPanel,
+    collect_warm_records,
+    n_params,
+    plot_warm_panel,
 )
 
 _NON_WARM_CONDS = {
@@ -64,7 +64,7 @@ _METHOD_TO_COND = {
     'PATHFINDER': 'pathfinder',
     'LAPLACE': 'laplace',
 }
-# panel order; only conds actually present in the records are drawn.  plotRuntimeRecords
+# panel order; only conds actually present in the records are drawn.  plot_runtime_records
 # skips methods with no cond.
 _PLOT_COND_ORDER = [
     'mb',
@@ -87,7 +87,7 @@ _RT_COND_STYLE = {
     'mb_imh': {'color': PALETTE[4], 'label': 'MB'},
 }
 
-# Single-panel variant (plotRuntimeRecordsObs): the same two MB rows against # observations.
+# Single-panel variant (plot_runtime_records_obs): the same two MB rows against # observations.
 _OBS_METHOD_TO_COND = {
     'MB0': 'mb',
     'MB': 'mb_imh',
@@ -99,10 +99,10 @@ _OBS_METHOD_TO_COND = {
 _OBS_COND_ORDER = ['mb', 'mb_imh', 'laplace', 'pathfinder', 'advi', 'cold_std']
 
 
-def _collectRuntimeRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> list[dict]:
+def _collect_runtime_records(data_dir: Path, fits_tag: str, conds: list[str]) -> list[dict]:
     # Warm MCMC conditions (warm_X): load from per-dataset cache files
     warm_conds = [c for c in conds if c in _WARM_CONDS]
-    records: list[dict] = collectWarmRecords(data_dir, fits_tag, warm_conds) if warm_conds else []
+    records: list[dict] = collect_warm_records(data_dir, fits_tag, warm_conds) if warm_conds else []
 
     fits_dir = data_dir / fits_tag
 
@@ -110,15 +110,15 @@ def _collectRuntimeRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> l
     data_path = data_dir / 'test.npz'
     wanted = {'cold_std': 'nuts', 'advi': 'advi1', 'pathfinder': 'pathfinder1'}
     durations = {
-        cond: loadFits(data_path, tag, keys=(f'{tag}_duration',))[f'{tag}_duration']
+        cond: load_fits(data_path, tag, keys=(f'{tag}_duration',))[f'{tag}_duration']
         for cond, tag in wanted.items()
-        if cond in conds and fitPath(data_path, tag).exists()
+        if cond in conds and fit_path(data_path, tag).exists()
     }
     if durations:
         with np.load(data_path, allow_pickle=True) as raw:
             ds, qs, ms = raw['d'], raw['q'], raw['m']
             for i in range(len(ds)):
-                n_p = nParams(int(ds[i]), int(qs[i]), int(ms[i]))
+                n_p = n_params(int(ds[i]), int(qs[i]), int(ms[i]))
                 for cond, dur in durations.items():
                     records.append(
                         {
@@ -141,7 +141,7 @@ def _collectRuntimeRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> l
                 {
                     'data_dir': data_dir.name,
                     'cond': 'mb',
-                    'n_params': nParams(d, q, m),
+                    'n_params': n_params(d, q, m),
                     'wall_s': wall_s,
                 }
             )
@@ -149,7 +149,7 @@ def _collectRuntimeRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> l
     return records
 
 
-def plotRuntimes(
+def plot_runtimes(
     dirs: list[Path],
     fits_tag: str,
     conds: list[str] | None = None,
@@ -165,17 +165,17 @@ def plotRuntimes(
     records: list[dict] = []
     for d in dirs:
         has_fits = (d / fits_tag).exists()
-        has_test_fit = bool(availableFits(d / 'test.npz'))
+        has_test_fit = bool(available_fits(d / 'test.npz'))
         if not has_fits and not has_test_fit:
             print(f'[warn] no data found for {d} - skipping')
             continue
-        records.extend(_collectRuntimeRecords(d, fits_tag, conds))
+        records.extend(_collect_runtime_records(d, fits_tag, conds))
 
     if not records:
         raise ValueError('No records collected - check dirs and fits_tag.')
 
     fig, ax = plt.subplots(1, 1, figsize=(6, 5), dpi=DPI)
-    plotWarmPanel(
+    plot_warm_panel(
         ax,
         records,
         'wall_s',
@@ -201,15 +201,15 @@ def plotRuntimes(
     saved = None
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        saved = savePlot(out_dir, title)
-        savePlot(out_dir, title, ending='pdf')
+        saved = save_plot(out_dir, title)
+        save_plot(out_dir, title, ending='pdf')
     if show:
         plt.show()
     plt.close(fig)
     return saved
 
 
-def plotRuntimeRecords(
+def plot_runtime_records(
     records: list[dict],
     out_dir: Path | None = None,
     n_bins: int = 8,
@@ -267,7 +267,7 @@ def plotRuntimeRecords(
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5), dpi=DPI)
 
-    plotWarmPanel(
+    plot_warm_panel(
         axes[0],
         plot_records,
         'wall_s',
@@ -282,7 +282,7 @@ def plotRuntimeRecords(
         show_legend=False,
         **shared_kw,
     )
-    plotWarmPanel(
+    plot_warm_panel(
         axes[1],
         plot_records,
         'wall_s',
@@ -313,15 +313,15 @@ def plotRuntimeRecords(
     saved = None
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        saved = savePlot(out_dir, title)
-        savePlot(out_dir, title, ending='pdf')
+        saved = save_plot(out_dir, title)
+        save_plot(out_dir, title, ending='pdf')
     if show:
         plt.show()
     plt.close(fig)
     return saved
 
 
-def plotRuntimeRecordsObs(
+def plot_runtime_records_obs(
     records: list[dict],
     out_dir: Path | None = None,
     n_bins: int = 8,
@@ -335,7 +335,7 @@ def plotRuntimeRecordsObs(
 ) -> Path | None:
     """Single-panel runtime figure against # observations.
 
-    Companion to ``plotRuntimeRecords`` for slides/composited figures: one x-axis, with the raw
+    Companion to ``plot_runtime_records`` for slides/composited figures: one x-axis, with the raw
     flow (``MB0``) and the default pipeline (``MB``) against the fit backends.  The default band
     spans every fit (min to max) rather than the trimmed percentiles of the two-panel figure,
     so the NUTS tail is shown in full.  Saved with a transparent background so it can sit on
@@ -367,7 +367,7 @@ def plotRuntimeRecordsObs(
     max_n = max(r['n'] for r in plot_records)
 
     fig, ax = plt.subplots(1, 1, figsize=(6, 5), dpi=DPI)
-    plotWarmPanel(
+    plot_warm_panel(
         ax,
         plot_records,
         'wall_s',
@@ -393,7 +393,7 @@ def plotRuntimeRecordsObs(
     )
     # legend outside the axes, as in the two-panel figure, so no line or band is covered
     handles, labels = ax.get_legend_handles_labels()
-    proxies = [legendProxy(handle, label) for handle, label in zip(handles, labels)]
+    proxies = [legend_proxy(handle, label) for handle, label in zip(handles, labels)]
     fig.legend(
         proxies,
         labels,
@@ -405,15 +405,15 @@ def plotRuntimeRecordsObs(
     )
     fig.tight_layout()
     if transparent:
-        # savePlot's savefig defaults to the figure facecolor, so zeroing the patches is enough
+        # save_plot's savefig defaults to the figure facecolor, so zeroing the patches is enough
         fig.patch.set_alpha(0.0)
         ax.set_facecolor('none')
 
     saved = None
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        saved = savePlot(out_dir, title)
-        savePlot(out_dir, title, ending='pdf')
+        saved = save_plot(out_dir, title)
+        save_plot(out_dir, title, ending='pdf')
     if show:
         plt.show()
     plt.close(fig)
@@ -442,7 +442,7 @@ def _setup() -> argparse.Namespace:
 
 if __name__ == '__main__':
     args = _setup()
-    path = plotRuntimes(
+    path = plot_runtimes(
         dirs=args.dirs,
         fits_tag=args.fits_tag,
         conds=args.conds,

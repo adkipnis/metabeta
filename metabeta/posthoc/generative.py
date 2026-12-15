@@ -14,7 +14,7 @@ NCP vs centered
 The centered parameterization couples rfx_j tightly to σ_rfx when σ_rfx is small,
 creating funnel geometry that makes gradient-based optimization ill-conditioned.
 NCP decouples them: u_j and σ_rfx have approximately independent gradients.
-This is the same reparameterization that buildPymc uses for NUTS (see metabeta.utils.pymc).
+This is the same reparameterization that build_pymc uses for NUTS (see metabeta.utils.pymc).
 
 NPE posteriors are expressed in the centered parameterization (rfx as local flow
 output).  init_from_proposal handles the one-shot transform to NCP.  to_proposal
@@ -36,18 +36,18 @@ from typing import NamedTuple
 import torch
 from torch import Tensor
 
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.families import (
-    logLikelihood,
-    logProbCorrRfx,
-    logProbFfx,
-    logProbSigma,
+    log_likelihood,
+    log_prob_corr_rfx,
+    log_prob_ffx,
+    log_prob_sigma,
 )
 from metabeta.utils.results import Proposal
 from metabeta.utils.regularization import (
-    unconstrainedToCholesky,
-    corrLowerToUnconstrained,
-    corrToLower,
+    unconstrained_to_cholesky,
+    corr_lower_to_unconstrained,
+    corr_to_lower,
 )
 
 
@@ -83,7 +83,7 @@ class HierarchicalModel:
         eps: float = 1e-12,
     ) -> None:
         self.likelihood_family = likelihood_family
-        self.has_sigma_eps = hasSigmaEps(likelihood_family)
+        self.has_sigma_eps = has_sigma_eps(likelihood_family)
         self.eps = eps
 
         # Observations (unsqueeze last dim for broadcasting with (b, m, n, s))
@@ -96,7 +96,7 @@ class HierarchicalModel:
         self._mask_m = data['mask_m']              # (b, m)
         self._mask_q = data['mask_q']              # (b, q)
 
-        # Masks pre-shaped for logProbFfx / logProbSigma (expect (b, 1, d/q))
+        # Masks pre-shaped for log_prob_ffx / log_prob_sigma (expect (b, 1, d/q))
         self._mask_d_lp = data['mask_d'].unsqueeze(-2)    # (b, 1, d)
         self._mask_q_lp = data['mask_q'].unsqueeze(-2)    # (b, 1, q)
         self._mask_mq = data['mask_mq'].unsqueeze(-2)     # (b, m, 1, q)
@@ -118,10 +118,10 @@ class HierarchicalModel:
     # Batch slicing
     # ------------------------------------------------------------------
 
-    def sliceBatch(self, bi: int) -> 'HierarchicalModel':
+    def slice_batch(self, bi: int) -> 'HierarchicalModel':
         """Return a view of this model containing only batch element bi (b=1).
 
-        Used by Hessian loops that need per-element calls to logJoint without
+        Used by Hessian loops that need per-element calls to log_joint without
         cross-batch contamination of the boolean-indexed log-prob functions.
         """
         m = HierarchicalModel.__new__(HierarchicalModel)
@@ -153,7 +153,7 @@ class HierarchicalModel:
     # NCP <-> centered conversion
     # ------------------------------------------------------------------
 
-    def rfxFromU(self, sigma_rfx: Tensor, u: Tensor, z_corr: Tensor | None = None) -> Tensor:
+    def rfx_from_u(self, sigma_rfx: Tensor, u: Tensor, z_corr: Tensor | None = None) -> Tensor:
         """Compute centered rfx from non-centered offsets u.
 
         Independent (z_corr is None):
@@ -168,24 +168,24 @@ class HierarchicalModel:
         if z_corr is None:
             return u * sigma_rfx.unsqueeze(1)
 
-        L_corr = unconstrainedToCholesky(z_corr, self.q)  # (b, s, q, q)
+        L_corr = unconstrained_to_cholesky(z_corr, self.q)  # (b, s, q, q)
         # diag(sigma_rfx) @ L_corr: multiply row i of L_corr by sigma_rfx[b, s, i]
         L_full = sigma_rfx.unsqueeze(-1) * L_corr             # (b, s, q, q)
         # rfx[b,m,s,j] = sum_i u[b,m,s,i] * L_full[b,s,j,i]
         return torch.einsum('bmsi,bsji->bmsj', u, L_full)
 
-    def uFromRfx(self, sigma_rfx: Tensor, rfx: Tensor, z_corr: Tensor | None = None) -> Tensor:
-        """Inverse of rfxFromU: recover non-centered u from centered rfx.
+    def u_from_rfx(self, sigma_rfx: Tensor, rfx: Tensor, z_corr: Tensor | None = None) -> Tensor:
+        """Inverse of rfx_from_u: recover non-centered u from centered rfx.
 
         Returns (b, m, s, q).
         """
         if z_corr is None:
             return rfx / sigma_rfx.unsqueeze(1).clamp(min=self.eps)
 
-        L_corr = unconstrainedToCholesky(z_corr, self.q)  # (b, s, q, q)
+        L_corr = unconstrained_to_cholesky(z_corr, self.q)  # (b, s, q, q)
         # Clamp away from 0: a padded/masked rfx dim has sigma_rfx == 0, which would
         # zero out a diagonal entry of L_full and make the triangular solve below
-        # divide 0/0 -> NaN (and that NaN then leaks into real dims via rfxFromU's
+        # divide 0/0 -> NaN (and that NaN then leaks into real dims via rfx_from_u's
         # matrix multiply, since NaN * 0 == NaN, not 0).
         sigma_rfx_c = sigma_rfx.clamp(min=1e-6)
         L_full = sigma_rfx_c.unsqueeze(-1) * L_corr             # (b, s, q, q)
@@ -201,7 +201,7 @@ class HierarchicalModel:
     # Log joint
     # ------------------------------------------------------------------
 
-    def logJoint(
+    def log_joint(
         self,
         ffx: Tensor,  # (b, s, d)
         sigma_rfx: Tensor,  # (b, s, q)
@@ -218,11 +218,11 @@ class HierarchicalModel:
               + log p(σ_eps)           [Normal only]
               + log p(z_corr)          [LKJ, if correlated]
         """
-        rfx = self.rfxFromU(sigma_rfx, u, z_corr)    # (b, m, s, q)
+        rfx = self.rfx_from_u(sigma_rfx, u, z_corr)    # (b, m, s, q)
 
         # Likelihood - pass zero sigma_eps for families that ignore it
         _sigma_eps = sigma_eps if sigma_eps is not None else ffx.new_zeros(ffx.shape[:2])
-        ll = logLikelihood(
+        ll = log_likelihood(
             ffx,
             _sigma_eps,
             rfx,
@@ -234,14 +234,14 @@ class HierarchicalModel:
         )   # (b, s)
 
         # Global priors
-        lp = logProbFfx(ffx, self.nu_ffx, self.tau_ffx, self.family_ffx, self._mask_d_lp)
-        lp = lp + logProbSigma(sigma_rfx, self.tau_rfx, self.family_sigma_rfx, self._mask_q_lp)
+        lp = log_prob_ffx(ffx, self.nu_ffx, self.tau_ffx, self.family_ffx, self._mask_d_lp)
+        lp = lp + log_prob_sigma(sigma_rfx, self.tau_rfx, self.family_sigma_rfx, self._mask_q_lp)
         if self.has_sigma_eps and sigma_eps is not None:
-            lp = lp + logProbSigma(sigma_eps, self.tau_eps, self.family_sigma_eps)
+            lp = lp + log_prob_sigma(sigma_eps, self.tau_eps, self.family_sigma_eps)
 
         # LKJ prior on correlation (if correlated rfx)
         if z_corr is not None and self.eta_rfx is not None:
-            lp = lp + logProbCorrRfx(z_corr, self.q, self.eta_rfx)
+            lp = lp + log_prob_corr_rfx(z_corr, self.q, self.eta_rfx)
 
         # Prior on u: N(0, I), masked over valid (group, rfx-dim) pairs
         # u: (b, m, s, q) - sum over dims 1 (m) and 3 (q) -> (b, s)
@@ -258,7 +258,7 @@ class HierarchicalModel:
     # Proposal <-> NCPParams conversion
     # ------------------------------------------------------------------
 
-    def initFromProposal(self, proposal: Proposal) -> NCPParams:
+    def init_from_proposal(self, proposal: Proposal) -> NCPParams:
         """Extract NCP parameters from a flow Proposal.
 
         Converts the centered rfx (samples_l) to non-centered u by solving
@@ -272,14 +272,14 @@ class HierarchicalModel:
         z_corr: Tensor | None = None
         if proposal.d_corr > 0:
             r_corr = proposal.samples_g[..., -proposal.d_corr :].detach()  # (b, s, d_corr)
-            z_corr = corrLowerToUnconstrained(r_corr, self.q)
+            z_corr = corr_lower_to_unconstrained(r_corr, self.q)
 
         rfx = proposal.samples_l.detach()         # (b, m, s, q)
-        u = self.uFromRfx(sigma_rfx, rfx, z_corr)
+        u = self.u_from_rfx(sigma_rfx, rfx, z_corr)
 
         return NCPParams(ffx=ffx, sigma_rfx=sigma_rfx, sigma_eps=sigma_eps, u=u, z_corr=z_corr)
 
-    def toProposal(
+    def to_proposal(
         self,
         ffx: Tensor,  # (b, s, d)
         sigma_rfx: Tensor,  # (b, s, q)
@@ -293,7 +293,7 @@ class HierarchicalModel:
         fills log_prob with zeros (no flow density available post-optimization).
         """
         with torch.no_grad():
-            rfx = self.rfxFromU(sigma_rfx, u, z_corr)   # (b, m, s, q)
+            rfx = self.rfx_from_u(sigma_rfx, u, z_corr)   # (b, m, s, q)
 
         b, s = ffx.shape[:2]
         m = rfx.shape[1]
@@ -303,8 +303,8 @@ class HierarchicalModel:
         if self.has_sigma_eps and sigma_eps is not None:
             parts.append(sigma_eps.detach().unsqueeze(-1))
         if z_corr is not None:
-            L = unconstrainedToCholesky(z_corr, self.q)
-            parts.append(corrToLower(L @ L.mT).detach())
+            L = unconstrained_to_cholesky(z_corr, self.q)
+            parts.append(corr_to_lower(L @ L.mT).detach())
         samples_g = torch.cat(parts, dim=-1)               # (b, s, D_g)
 
         proposed = {

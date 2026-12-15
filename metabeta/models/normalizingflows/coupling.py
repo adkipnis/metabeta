@@ -124,7 +124,7 @@ class CouplingFlow(nn.Module):
     ActNorm -> (LU) -> Permute -> DualCoupling
     - forward: Conditionally map X to Z in base distribution
     - inverse: Conditionally map Z to X in target distribution
-    - logProb: cheaply evaluate the density of X using the chain rule
+    - log_prob: cheaply evaluate the density of X using the chain rule
     - sample: cheaply sample from X by sampling from Z + inverse pass
     """
 
@@ -192,12 +192,12 @@ class CouplingFlow(nn.Module):
             log_det = log_det + ld
         return x, log_det, mask
 
-    def _forwardMask(self, mask: torch.Tensor) -> torch.Tensor:
+    def _forward_mask(self, mask: torch.Tensor) -> torch.Tensor:
         for flow in self.flows:
-            mask = flow._forwardMask(mask)   # type: ignore
+            mask = flow._forward_mask(mask)   # type: ignore
         return mask
 
-    def _logProb(
+    def _log_prob(
         self,
         z: torch.Tensor,
         log_det: torch.Tensor,
@@ -205,19 +205,19 @@ class CouplingFlow(nn.Module):
         context: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """joint log density of normalized target"""
-        log_prob = self.base_dist.logProb(z, context=context)
+        log_prob = self.base_dist.log_prob(z, context=context)
         if mask is not None:
             log_prob *= mask
         return log_prob.sum(dim=-1) + log_det
 
-    def logProb(
+    def log_prob(
         self,
         x: torch.Tensor,
         context: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """used for forward KL Loss (aka NLL)"""
-        return self._logProb(*self.forward(x, context, mask), context=context)
+        return self._log_prob(*self.forward(x, context, mask), context=context)
 
     def sample(
         self,
@@ -240,7 +240,7 @@ class CouplingFlow(nn.Module):
         if mask is not None:
             if mask.dim() < len(shape):
                 mask = mask.unsqueeze(-2).expand(*shape)
-            mask_z = self._forwardMask(mask)
+            mask_z = self._forward_mask(mask)
         else:
             mask_z = None
 
@@ -253,7 +253,7 @@ class CouplingFlow(nn.Module):
                 z = z * mask_z
             x, log_det, _ = self.inverse(z, context, mask_z)
             # inverse() returns log|det dx/dz|; the density of x needs log|det dz/dx| = -log_det
-            return x, self._logProb(z, -log_det, mask_z, context=context)
+            return x, self._log_prob(z, -log_det, mask_z, context=context)
 
         # eager path: skip fully-empty rows to avoid wasted compute on padding
         x = torch.zeros_like(z)
@@ -264,5 +264,5 @@ class CouplingFlow(nn.Module):
         mask_s = mask_z[non_empty]
         x[non_empty], log_det_s, _ = self.inverse(z_s, ctx_s, mask_s)
         # inverse() returns log|det dx/dz|; the density of x needs log|det dz/dx| = -log_det
-        log_prob[non_empty] = self._logProb(z_s, -log_det_s, mask_s, context=ctx_s)
+        log_prob[non_empty] = self._log_prob(z_s, -log_det_s, mask_s, context=ctx_s)
         return x, log_prob

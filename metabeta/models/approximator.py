@@ -7,24 +7,24 @@ from torch.nn import functional as F
 from metabeta.models.transformers import SetTransformer
 from metabeta.models.normalizingflows import CouplingFlow
 from metabeta.utils.regularization import (
-    constrainGlobals,
-    corrToLower,
-    corrToUnconstrained,
-    globalMask,
-    logDetJacobianCorr,
+    constrain_globals,
+    corr_to_lower,
+    corr_to_unconstrained,
+    global_mask,
+    log_det_jacobian_corr,
     softplus,
-    unconstrainGlobals,
-    unconstrainedToCholesky,
+    unconstrain_globals,
+    unconstrained_to_cholesky,
 )
 from metabeta.utils.config import ApproximatorConfig, SummarizerConfig, PosteriorConfig
-from metabeta.utils.results import Proposal, joinGlobals
+from metabeta.utils.results import Proposal, join_globals
 from metabeta.analytical.fit import glmm
-from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, hasSigmaEps
+from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, has_sigma_eps
 from metabeta.utils.families import FamilyEncoder
 from metabeta.analytical.lmm.gaussian_local import (
-    _correlationPrecision,
-    analyticalBLUPStats,
-    gaussianHybrid,
+    _correlation_precision,
+    analytical_blup_stats,
+    gaussian_hybrid,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,13 +37,13 @@ CLAMP = 20.0
 CPU_STATS_MAX_OBS = 12_000
 
 
-def _buildSummarizer(cfg: SummarizerConfig, d_input: int) -> nn.Module:
+def _build_summarizer(cfg: SummarizerConfig, d_input: int) -> nn.Module:
     if cfg.type == 'set-transformer':
         return SetTransformer(d_input=d_input, **cfg.to_dict())
     raise NotImplementedError(f'unknown summarizer type: {cfg.type}')
 
 
-def _buildPosterior(cfg: PosteriorConfig, d_target: int, d_context: int) -> nn.Module:
+def _build_posterior(cfg: PosteriorConfig, d_target: int, d_context: int) -> nn.Module:
     if cfg.type == 'coupling':
         return CouplingFlow(d_target=d_target, d_context=d_context, **cfg.to_dict())
     raise NotImplementedError(f'unknown posterior type: {cfg.type}')
@@ -69,7 +69,7 @@ class Approximator(nn.Module):
 
     @property
     def has_sigma_eps(self) -> bool:
-        return hasSigmaEps(self.likelihood_family)
+        return has_sigma_eps(self.likelihood_family)
 
     @property
     def d_corr(self) -> int:
@@ -87,7 +87,7 @@ class Approximator(nn.Module):
     def analytical_local_posterior(self) -> bool:
         return self.analytical_local_at_inference and self.likelihood_family == 0
 
-    def _analyticsGlobalDim(self) -> int:
+    def _analytics_global_dim(self) -> int:
         """Dimension added to global context by GLMM statistics.
         beta_est (d_ffx) + sigma_rfx (d_rfx) + eps/phi (1) + corr (d_corr).
         """
@@ -95,7 +95,7 @@ class Approximator(nn.Module):
             return 0
         return self.d_ffx + self.d_rfx + self.d_corr + 1
 
-    def _analyticsLocalDim(self) -> int:
+    def _analytics_local_dim(self) -> int:
         """Dimension added to local context by analytical BLUP stats.
         blup_est (d_rfx) + blup_std (d_rfx) + lambda_g (d_rfx)
         """
@@ -103,7 +103,7 @@ class Approximator(nn.Module):
             return 0
         return 3 * self.d_rfx
 
-    def _summaryLocalDim(self) -> int:
+    def _summary_local_dim(self) -> int:
         """Dimension added to per-group summaries before global pooling."""
         if not self.analytical_context:
             return 0
@@ -125,28 +125,28 @@ class Approximator(nn.Module):
         # --- summarizers
         # local: y + X[1:d] + Z[1:q] per observation
         d_input_l = 1 + (d_ffx - 1) + (d_rfx - 1)
-        self.summarizer_l = _buildSummarizer(self.cfg.summarizer_l, d_input_l)
+        self.summarizer_l = _build_summarizer(self.cfg.summarizer_l, d_input_l)
         # global: local summaries + local metadata, aggregated across groups
-        d_meta_l_summary = 2 + self._summaryLocalDim()   # n_obs + eta_rfx
+        d_meta_l_summary = 2 + self._summary_local_dim()   # n_obs + eta_rfx
         d_input_g = self.cfg.summarizer_l.d_output + d_meta_l_summary
-        self.summarizer_g = _buildSummarizer(self.cfg.summarizer_g, d_input_g)
+        self.summarizer_g = _build_summarizer(self.cfg.summarizer_g, d_input_g)
 
         # --- posteriors
         # global: fixed effects + variance params conditioned on global summary + metadata
         d_prior = (
             2 * d_ffx + d_rfx + d_sigma_eps + 1
         )  # nu_ffx, tau_ffx, tau_rfx, [tau_eps], eta_rfx
-        d_meta_g = 2 + d_prior + self.family_encoder.d_output + self._analyticsGlobalDim()
+        d_meta_g = 2 + d_prior + self.family_encoder.d_output + self._analytics_global_dim()
         d_context_g = self.cfg.summarizer_g.d_output + d_meta_g
         d_target_g = d_ffx + d_var + self.d_corr
-        self.posterior_g = _buildPosterior(self.cfg.posterior_g, d_target_g, d_context_g)
+        self.posterior_g = _build_posterior(self.cfg.posterior_g, d_target_g, d_context_g)
         # local: random effects conditioned on global samples + local summary + local metadata
         # global params now include d_corr extra dims that the local flow also receives as context
-        d_meta_l_context = 2 + self._analyticsLocalDim()
+        d_meta_l_context = 2 + self._analytics_local_dim()
         d_context_l = (
             d_ffx + d_var + self.d_corr + self.cfg.summarizer_l.d_output + d_meta_l_context
         )
-        self.posterior_l = _buildPosterior(self.cfg.posterior_l, max(d_rfx, 2), d_context_l)
+        self.posterior_l = _build_posterior(self.cfg.posterior_l, max(d_rfx, 2), d_context_l)
 
     def compile(self) -> None:
         # Only compile the posteriors: Set Transformers use variable-length masked sequences
@@ -188,10 +188,10 @@ class Approximator(nn.Module):
             'ffx': data['ffx'][..., : self.d_ffx],
             'sigma_rfx': data['sigma_rfx'][..., : self.d_rfx],
         }
-        targets = joinGlobals(sliced)
+        targets = join_globals(sliced)
         if self.d_corr > 0:
             corr = data['corr_rfx'][..., : self.d_rfx, : self.d_rfx]  # (B, q, q)
-            r_corr = corrToLower(corr)  # (B, d_corr) - constrained lower triangle
+            r_corr = corr_to_lower(corr)  # (B, d_corr) - constrained lower triangle
             targets = torch.cat([targets, r_corr], dim=-1)
         return targets
 
@@ -202,9 +202,9 @@ class Approximator(nn.Module):
             if mask_l.shape[-1] == 1:  # handle 1D local params for flow
                 mask_l = F.pad(mask_l, (0, 1))
             return mask_l
-        return globalMask(data, self.d_ffx, self.d_rfx, self.has_sigma_eps, self.d_corr)
+        return global_mask(data, self.d_ffx, self.d_rfx, self.has_sigma_eps, self.d_corr)
 
-    def _dataStatistics(self, data: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def _data_statistics(self, data: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """Compute sufficient statistics: GLS/GLMM β̂, σ̂, BLUPs.
 
         A CUDA batch up to CPU_STATS_MAX_OBS padded observations fits on the CPU, and the
@@ -253,7 +253,7 @@ class Approximator(nn.Module):
             stats = {k: v.to(device) if torch.is_tensor(v) else v for k, v in stats.items()}
         return stats
 
-    def _addMetadata(
+    def _add_metadata(
         self,
         summary: torch.Tensor,
         data: dict[str, torch.Tensor],
@@ -269,7 +269,7 @@ class Approximator(nn.Module):
           - Global posterior context (local=False, stats=stats):
               n_total, n_groups, prior params + families + [beta_est, sigma_rfx, sigma_eps/phi, psi_corr if stats]
           - Local posterior context (local=True, stats=None):
-              n_obs, eta_rfx only - REML BLUPs intentionally omitted; _localContext injects
+              n_obs, eta_rfx only - REML BLUPs intentionally omitted; _local_context injects
               analytically exact BLUPs conditioned on the current global-param sample instead.
         """
         out = [summary]
@@ -323,7 +323,7 @@ class Approximator(nn.Module):
                 if self.has_sigma_eps:
                     out.append(stats['sigma_eps_est'].clamp(max=CLAMP))   # (B, 1)
                 else:
-                    # phi_pearson fills the reserved +1 slot in _analyticsGlobalDim for GLMM
+                    # phi_pearson fills the reserved +1 slot in _analytics_global_dim for GLMM
                     out.append(stats['phi_pearson'].clamp(max=CLAMP).unsqueeze(-1))  # (B, 1)
                 if self.d_corr > 0:
                     Psi = stats['Psi'] if 'Psi' in stats else stats['Psi_lap']  # (B, q, q)
@@ -338,10 +338,10 @@ class Approximator(nn.Module):
                     alpha = (G_mom / (G_mom + 10.0)).view(-1, 1, 1)        # (B, 1, 1)
                     eye = torch.eye(q_rfx, dtype=Psi.dtype, device=Psi.device)
                     psi_corr = (psi_corr * alpha + eye * (1 - alpha)).clamp(-1 + 1e-6, 1 - 1e-6)
-                    out.append(corrToUnconstrained(psi_corr))
+                    out.append(corr_to_unconstrained(psi_corr))
         return torch.cat(out, dim=-1)
 
-    def _localContext(
+    def _local_context(
         self,
         local_summary: torch.Tensor,
         global_params: torch.Tensor,
@@ -360,10 +360,10 @@ class Approximator(nn.Module):
             raise ValueError(f'global_params has {ndim} dims, expected 2 or 3')
         ctx = torch.cat([local_summary_exp, global_params_exp], dim=-1)
         if data is not None and self.analytical_context and self.likelihood_family == 0:
-            ctx = torch.cat([ctx, self._analyticalBLUPContext(data, global_params)], dim=-1)
+            ctx = torch.cat([ctx, self._analytical_blup_context(data, global_params)], dim=-1)
         return ctx
 
-    def _analyticalBLUPContext(
+    def _analytical_blup_context(
         self,
         data: dict[str, torch.Tensor],
         global_params: torch.Tensor,
@@ -379,16 +379,16 @@ class Approximator(nn.Module):
         d, q = self.d_ffx, self.d_rfx
         q_var = q + 1  # sigma_rfx (q) + sigma_eps (1); lf==0 always has sigma_eps
         beta = gp[..., :d]
-        # padding from mask_q, not from a zero draw (see constrainGlobals)
+        # padding from mask_q, not from a zero draw (see constrain_globals)
         sigma_rfx = softplus(gp[..., d : d + q]) * data['mask_q'][..., None, :q].to(gp.dtype)
         sigma_eps = softplus(gp[..., d + q])
         corr_rfx = None
         if self.d_corr > 0:
             z_corr = gp[..., d + q_var : d + q_var + self.d_corr]
-            L_corr = unconstrainedToCholesky(z_corr, q)
+            L_corr = unconstrained_to_cholesky(z_corr, q)
             corr_rfx = L_corr @ L_corr.mT
-        Sigma_rfx_inv = _correlationPrecision(sigma_rfx, corr_rfx, data.get('eta_rfx'))
-        mean, std, lambda_g = analyticalBLUPStats(
+        Sigma_rfx_inv = _correlation_precision(sigma_rfx, corr_rfx, data.get('eta_rfx'))
+        mean, std, lambda_g = analytical_blup_stats(
             data['y'],
             data['X'][..., :d],
             data['Z'][..., :q],
@@ -411,7 +411,7 @@ class Approximator(nn.Module):
         """constrain target parameters"""
         if local:
             return targets
-        return unconstrainGlobals(targets, self.d_ffx, self.d_rfx, self.has_sigma_eps, self.d_corr)
+        return unconstrain_globals(targets, self.d_ffx, self.d_rfx, self.has_sigma_eps, self.d_corr)
 
     def _postprocess(self, proposed: dict[str, dict[str, torch.Tensor]], mask_g: torch.Tensor):
         """reverse _preprocess for samples; mask_g marks the active global dims"""
@@ -430,13 +430,13 @@ class Approximator(nn.Module):
         _debug_corr: dict | None = None  # DEBUG: Jacobian diagnostics
         if 'global' in proposed:
             samples = proposed['global']['samples']
-            samples_out, log_det = constrainGlobals(
+            samples_out, log_det = constrain_globals(
                 samples, mask_g, d, q, self.has_sigma_eps, d_corr
             )
             log_prob_g = proposed['global']['log_prob'] - log_det
             if d_corr > 0:
                 z_corr = samples[..., d + q_var : d + q_var + d_corr]
-                ldj_corr = logDetJacobianCorr(z_corr, q)  # DEBUG
+                ldj_corr = log_det_jacobian_corr(z_corr, q)  # DEBUG
                 _debug_corr = {  # DEBUG
                     'ldj_corr_mean': ldj_corr.mean().item(),
                     'log_prob_g_pre_corr': (log_prob_g + ldj_corr).mean().item(),
@@ -449,7 +449,7 @@ class Approximator(nn.Module):
         proposal.debug_stats = _debug_corr  # DEBUG
         return proposal
 
-    def _resolveStats(
+    def _resolve_stats(
         self,
         data: dict[str, torch.Tensor],
         stats: dict[str, torch.Tensor] | None = None,
@@ -470,7 +470,7 @@ class Approximator(nn.Module):
                 self.cfg.analytical_refinement = 'full'
                 self._refinement_upgraded = True
             return data['stats']
-        return self._dataStatistics(data)
+        return self._data_statistics(data)
 
     def summarize(
         self,
@@ -479,17 +479,17 @@ class Approximator(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         inputs = self._inputs(data)
         summary_l_raw = self.summarizer_l(inputs, mask=data['mask_n'])
-        stats = self._resolveStats(data, stats)
+        stats = self._resolve_stats(data, stats)
 
         # Global path: augment per-group summaries with REML point estimates before pooling.
-        summary_l_with_stats = self._addMetadata(summary_l_raw, data, local=True, stats=stats)
+        summary_l_with_stats = self._add_metadata(summary_l_raw, data, local=True, stats=stats)
         summary_g = self.summarizer_g(summary_l_with_stats, mask=data['mask_m'])
-        summary_g = self._addMetadata(summary_g, data, local=False, stats=stats)
+        summary_g = self._add_metadata(summary_g, data, local=False, stats=stats)
 
         # Local posterior path: either keep REML BLUP features in the summary or
-        # re-inject sample-conditioned Gaussian BLUPs in _localContext.
+        # re-inject sample-conditioned Gaussian BLUPs in _local_context.
         inject_analytical_blups = self.analytical_context and self.likelihood_family == 0
-        summary_l = self._addMetadata(
+        summary_l = self._add_metadata(
             summary_l_raw, data, local=True, stats=None if inject_analytical_blups else stats
         )
 
@@ -514,7 +514,7 @@ class Approximator(nn.Module):
         targets_g = self._targets(data, local=False)
         mask_g = self._masks(data, local=False)
         targets_g = self._preprocess(targets_g, local=False)
-        log_probs['global'] = self.posterior_g.logProb(  # type: ignore
+        log_probs['global'] = self.posterior_g.log_prob(  # type: ignore
             targets_g, context=summary_g, mask=mask_g
         )
 
@@ -530,13 +530,13 @@ class Approximator(nn.Module):
             context_g = samples_g.squeeze(-2)
         else:
             context_g = targets_g
-        context_l = self._localContext(summary_l, context_g, data)
-        log_probs['local'] = self.posterior_l.logProb(  # type: ignore
+        context_l = self._local_context(summary_l, context_g, data)
+        log_probs['local'] = self.posterior_l.log_prob(  # type: ignore
             targets_l, context=context_l, mask=mask_l
         )
         return log_probs
 
-    def _localPlaceholder(
+    def _local_placeholder(
         self,
         data: dict[str, torch.Tensor],
         samples_g: torch.Tensor,
@@ -577,7 +577,7 @@ class Approximator(nn.Module):
 
         # analytical statistics: needed for the summaries (unless given) and the local placeholder
         if summaries is None or not local:
-            stats = self._resolveStats(data, stats)
+            stats = self._resolve_stats(data, stats)
         if summaries is None:
             summary_g, summary_l = self.summarize(data, stats=stats)
         else:
@@ -602,7 +602,7 @@ class Approximator(nn.Module):
             mask_l = self._masks(data, local=True)
             b, m, q = mask_l.shape
             mask_l = mask_l.unsqueeze(-2).expand(b, m, n_samples, q)
-            context_l = self._localContext(summary_l, samples_g, data)
+            context_l = self._local_context(summary_l, samples_g, data)
             samples_l, log_prob_l = self.posterior_l.sample(  # type: ignore
                 1, context=context_l, mask=mask_l
             )
@@ -611,12 +611,12 @@ class Approximator(nn.Module):
                 'log_prob': log_prob_l.squeeze(-1),
             }
         else:
-            proposed['local'] = self._localPlaceholder(data, samples_g, n_samples, stats)
+            proposed['local'] = self._local_placeholder(data, samples_g, n_samples, stats)
 
         # postprocess samples
         proposal = self._postprocess(proposed, mask_g)
         if local and self.analytical_local_posterior:
-            hybrid = gaussianHybrid(proposal, data)
+            hybrid = gaussian_hybrid(proposal, data)
             hybrid.debug_stats = proposal.debug_stats
             return hybrid
         return proposal
@@ -639,21 +639,21 @@ class Approximator(nn.Module):
 if __name__ == '__main__':
     from pathlib import Path
     from metabeta.utils.dataloader import Dataloader
-    from metabeta.utils.config import dataFromYaml, modelFromYaml
+    from metabeta.utils.config import data_from_yaml, model_from_yaml
 
     DIR = Path(__file__).resolve().parent
     torch.manual_seed(0)
 
     # load toy data
     data_cfg_path = Path(DIR, '..', 'simulation', 'configs', 'small-n-sampled.yaml')
-    data_fname = dataFromYaml(data_cfg_path, 'test')
+    data_fname = data_from_yaml(data_cfg_path, 'test')
     data_path = Path(DIR, '..', 'outputs', 'data', data_fname)
     dl = Dataloader(data_path, batch_size=8)
     batch = next(iter(dl))
 
     # init toy model
     model_cfg_path = Path(DIR, '..', 'models', 'configs', 'toy.yaml')
-    model_cfg = modelFromYaml(model_cfg_path, dl.dataset.d, dl.dataset.q)  # type: ignore
+    model_cfg = model_from_yaml(model_cfg_path, dl.dataset.d, dl.dataset.q)  # type: ignore
     model = Approximator(model_cfg)
     # model.compile()
 

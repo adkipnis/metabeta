@@ -12,9 +12,9 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
-from metabeta.utils.names import datasetFilename
+from metabeta.utils.names import dataset_filename
 from metabeta.utils.constants import FAMILY_NAMES_REVERSE
-from metabeta.utils.templates import generateSimulationConfig, PRESETS
+from metabeta.utils.templates import generate_simulation_config, PRESETS
 
 
 class SummarizerConfig(BaseModel):
@@ -85,7 +85,7 @@ class ApproximatorConfig(BaseModel):
         }
 
 
-def modelFromYaml(
+def model_from_yaml(
     cfg_path: Path, d_ffx: int, d_rfx: int, likelihood_family: int = 0
 ) -> ApproximatorConfig:
     with open(cfg_path, 'r') as f:
@@ -121,14 +121,14 @@ def modelFromYaml(
     )
 
 
-def dataFromYaml(cfg_path: Path, partition: str, epoch: int = 0) -> str:
+def data_from_yaml(cfg_path: Path, partition: str, epoch: int = 0) -> str:
     with open(cfg_path, 'r') as f:
         data_cfg = yaml.safe_load(f)
     data_id = data_cfg.get('data_id', cfg_path.stem)
-    return str(Path(data_id) / datasetFilename(partition, epoch))
+    return str(Path(data_id) / dataset_filename(partition, epoch))
 
 
-def loadDataConfig(data_id: str) -> dict:
+def load_data_config(data_id: str) -> dict:
     """
     Load data configuration by data_id.
 
@@ -163,7 +163,7 @@ def loadDataConfig(data_id: str) -> dict:
 
             if family is not None and family in PRESETS['families']:
                 # Generate from template
-                return generateSimulationConfig(
+                return generate_simulation_config(
                     size=size,
                     family=family,
                     ds_type=ds_type,
@@ -185,6 +185,6 @@ def loadDataConfig(data_id: str) -> dict:
     )
 
 
-def assimilateConfig(big: argparse.Namespace, small: dict) -> None:
+def assimilate_config(big: argparse.Namespace, small: dict) -> None:
     for k, v in small.items():
         setattr(big, k, v)

@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 
-from metabeta.simulation.fit import Fitter, tagMethodLevel
-from metabeta.utils.fits import FIT_TAGS, availableFits
-from metabeta.utils.names import datasetFilename
+from metabeta.simulation.fit import Fitter, tag_method_level
+from metabeta.utils.fits import FIT_TAGS, available_fits
+from metabeta.utils.names import dataset_filename
 
 # tags a fit run writes; the composite `nuts` is composed from the level files, not fitted
 FITTED_TAGS = tuple(tag for tag in FIT_TAGS if tag != 'nuts')
@@ -69,13 +69,13 @@ def _report(
         print(f'  broken   {p}: {err}')
 
 
-def _failedIndices(missing: list[Path], broken: list[tuple[Path, str]]) -> list[int]:
+def _failed_indices(missing: list[Path], broken: list[tuple[Path, str]]) -> list[int]:
     paths = [*missing, *(p for p, _ in broken)]
     return sorted({int(p.stem.rsplit('_', maxsplit=1)[-1]) for p in paths})
 
 
-def _printRefitCommand(data_id: str, tag: str, failed_idx: list[int], partition: str) -> None:
-    method, level = tagMethodLevel(tag)
+def _print_refit_command(data_id: str, tag: str, failed_idx: list[int], partition: str) -> None:
+    method, level = tag_method_level(tag)
     idx_args = ' '.join(str(idx) for idx in failed_idx)
     print('  rerun with:')
     print(
@@ -84,9 +84,9 @@ def _printRefitCommand(data_id: str, tag: str, failed_idx: list[int], partition:
     )
 
 
-def _checkTrain(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
+def _check_train(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
     paths = [
-        srcdir / data_id / datasetFilename(partition='train', epoch=e) for e in range(1, cfg.b + 1)
+        srcdir / data_id / dataset_filename(partition='train', epoch=e) for e in range(1, cfg.b + 1)
     ]
     missing, broken = _check(paths, 'train partitions', inspect=cfg.inspect)
     _report(
@@ -95,9 +95,9 @@ def _checkTrain(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
     return not missing and not broken
 
 
-def _checkFits(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
+def _check_fits(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
     """Check every started fit tag of the partition; reintegrate the complete ones."""
-    data_path = srcdir / data_id / datasetFilename(partition=cfg.partition)
+    data_path = srcdir / data_id / dataset_filename(partition=cfg.partition)
     fits_dir = data_path.parent / 'fits'
     with np.load(data_path, allow_pickle=True) as raw:
         n = int(raw['m'].shape[0])
@@ -119,13 +119,13 @@ def _checkFits(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
         missing, broken = _check(paths, f'{tag} fits', inspect=cfg.inspect)
         _report(f'{tag} fits', n - len(missing) - len(broken), n, missing, broken)
         if missing or broken:
-            _printRefitCommand(data_id, tag, _failedIndices(missing, broken), cfg.partition)
+            _print_refit_command(data_id, tag, _failed_indices(missing, broken), cfg.partition)
             ok = False
         elif fitter is not None:
             fitter.reintegrate(tags=(tag,))
-    if ok and fitter is not None and any(t.startswith('nuts') for t in availableFits(data_path)):
-        fitter.composeNuts()
-    done = availableFits(data_path)
+    if ok and fitter is not None and any(t.startswith('nuts') for t in available_fits(data_path)):
+        fitter.compose_nuts()
+    done = available_fits(data_path)
     if done:
         print(f'reintegrated: {" ".join(done)}')
     return ok
@@ -134,7 +134,7 @@ def _checkFits(data_id: str, cfg: argparse.Namespace, srcdir: Path) -> bool:
 def main() -> int:
     cfg = setup()
     srcdir = Path(cfg.srcdir).resolve()
-    check_fn = _checkTrain if cfg.partition == 'train' else _checkFits
+    check_fn = _check_train if cfg.partition == 'train' else _check_fits
 
     results = {}
     for i, data_id in enumerate(cfg.data_id):

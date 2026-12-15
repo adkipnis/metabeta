@@ -4,7 +4,7 @@ from matplotlib import pyplot as plt
 import seaborn as sns
 
 
-def plotDataset(
+def plot_dataset(
     x: np.ndarray | pd.DataFrame,
     names: list[str] | None = None,
     color: str = 'green',

@@ -22,8 +22,8 @@ import metabeta
 from metabeta.datasets.preprocessor import DataPreprocessor, PreprocessReport
 from metabeta.evaluation import predictive as _predictive
 from metabeta.models.approximator import Approximator
-from metabeta.posthoc.evidence import tEvidence
-from metabeta.posthoc.laplace_glmm import exactImportanceSampler
+from metabeta.posthoc.evidence import t_evidence
+from metabeta.posthoc.laplace_glmm import exact_importance_sampler
 from metabeta.posthoc.metropolis import (
     IMH_ACCEPT_WARN,
     IMH_BURNIN,
@@ -31,52 +31,52 @@ from metabeta.posthoc.metropolis import (
     IMH_N_CHAINS,
     LocalMoves,
     MetropolisSampler,
-    suggestPoolSize,
+    suggest_pool_size,
 )
-from metabeta.posthoc.warmnuts import nutsRows
+from metabeta.posthoc.warmnuts import nuts_rows
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.families import familyDist
+from metabeta.utils.families import family_dist
 from metabeta.utils.constants import (
     FFX_FAMILIES,
     LIKELIHOOD_FAMILIES,
     SIGMA_FAMILIES,
     STUDENT_DF,
-    hasSigmaEps,
+    has_sigma_eps,
 )
 from metabeta.utils.dataloader import (
     Dataloader,
-    chunkRows,
-    collateGrouped,
-    concatBatches,
-    rowSizes,
-    sliceBatch,
-    toDevice,
-    trimBatchPadding,
+    chunk_rows,
+    collate_grouped,
+    concat_batches,
+    row_sizes,
+    slice_batch,
+    to_device,
+    trim_batch_padding,
 )
-from metabeta.utils.priors import TRAINED_RANGE, outsideTrainedRange
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.priors import TRAINED_RANGE, outside_trained_range
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.utils.api import (
     JOINT_CHECKPOINT_VERSION,
     ScaleInfo,
-    attachPreprocessorMetadata,
-    buildProducts,
-    buildRandomDesign,
-    defaultRandomTerms,
-    isCollatedBatch,
-    isModelDataset,
-    isPreprocessedDict,
-    padModelDataset,
-    padVector,
-    parseFormula,
-    preprocessedSdY,
-    resolveFixedIndices,
-    resolveLikelihoodFamily,
-    resolveOriginalPriors,
-    resolvePriors,
-    restoreColumnCase,
-    routeValue,
-    routingSortKey,
-    returnPreparedStage,
+    attach_preprocessor_metadata,
+    build_products,
+    build_random_design,
+    default_random_terms,
+    is_collated_batch,
+    is_model_dataset,
+    is_preprocessed_dict,
+    pad_model_dataset,
+    pad_vector,
+    parse_formula,
+    preprocessed_sd_y,
+    resolve_fixed_indices,
+    resolve_likelihood_family,
+    resolve_original_priors,
+    resolve_priors,
+    restore_column_case,
+    route_value,
+    routing_sort_key,
+    return_prepared_stage,
 )
 
 REQUIRED_BATCH_KEYS = (
@@ -123,7 +123,7 @@ RANDOM_WALK_DEFAULT = {
 INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabeta, torch))
 
 # rows (dataset × prior) per chunk of ``sample`` when ``batch_size`` is None, fewer where the
-# chunk would pass the element budget (``chunkRows``); the CUDA value is measured in #42
+# chunk would pass the element budget (``chunk_rows``); the CUDA value is measured in #42
 CHUNK_ROWS = {'cpu': 64, 'cuda': 256}
 # warnings list at most this many datasets or rows, then the count
 LISTED_ROWS = 10
@@ -147,7 +147,7 @@ K = TypeVar('K', bound=Hashable)
 Note = tuple[type[Warning], str]
 
 
-def mapZScores(
+def map_z_scores(
     proposal: 'Proposal',
     stats: dict[str, torch.Tensor],
     batch: dict[str, torch.Tensor],
@@ -202,7 +202,7 @@ class RouterResult:
     evidence: dict[str, Any] | None = None
     # the fitted preprocessor of a DataFrame call, through which predict and log_lik take new rows
     preprocessor: DataPreprocessor | None = None
-    # the draws before _rescaleProposal and _restoreFixedOrder, i.e. on the model's standardized
+    # the draws before _rescale_proposal and _restore_fixed_order, i.e. on the model's standardized
     # scale and in its layout, from which plot_ppd and posterior_predictive build the posterior
     # predictive on demand
     _model_draws: Proposal | None = field(default=None, repr=False)
@@ -338,7 +338,7 @@ class MetaBeta:
         self.submodels = list(payload['submodels'])
         if not self.submodels:
             raise ValueError('joint checkpoint contains no submodels')
-        self.submodels.sort(key=routingSortKey)
+        self.submodels.sort(key=routing_sort_key)
         self._submodel_by_id = {str(entry['id']): entry for entry in self.submodels}
         if len(self._submodel_by_id) != len(self.submodels):
             raise ValueError('joint checkpoint contains duplicate submodel ids')
@@ -347,7 +347,7 @@ class MetaBeta:
         if warmup:
             # the first call's cost is paid once per process, not per submodel, so one pass on
             # the smallest submodel suffices; building the others spares their first batch (#19)
-            self._warmupSubmodel(self.submodels[0])
+            self._warmup_submodel(self.submodels[0])
             for entry in self.submodels:
                 self.model(str(entry['id']))
 
@@ -393,7 +393,7 @@ class MetaBeta:
         - DataFrames/parquet paths are tabular inputs.
         - ``DataPreprocessor`` turns tabular inputs into numpy dictionaries.
         - Formula/prior handling turns numpy dictionaries into model datasets.
-        - ``collateGrouped`` turns model datasets into the tensor batch consumed
+        - ``collate_grouped`` turns model datasets into the tensor batch consumed
           by the router and approximator.
 
         A batch built from a formula carries the prior index and name of each row.
@@ -411,7 +411,7 @@ class MetaBeta:
             stage=stage,
             dry_run=dry_run,
         )
-        _warnNotes(notes)
+        _warn_notes(notes)
         return prepared
 
     def _prepare(
@@ -437,23 +437,23 @@ class MetaBeta:
             raise ValueError(
                 f"prior_scale must be 'standardized' or 'original', got {prior_scale!r}"
             )
-        if prior_scale == 'original' and not _hasUnits(data):
+        if prior_scale == 'original' and not _has_units(data):
             raise ValueError(
                 "prior_scale='original' needs a DataFrame, a parquet path or preprocessed data "
                 'that carry the means and SDs of the data, not a model dataset or a batch'
             )
 
         if isinstance(data, Dataloader):
-            batch = data.fullBatch()
-            return returnPreparedStage(batch, stage), _Metadata(), []
+            batch = data.full_batch()
+            return return_prepared_stage(batch, stage), _Metadata(), []
         fitted: tuple[DataPreprocessor, pd.Series] | None = None
 
         if isinstance(data, (str, Path)):
             path = Path(data)
             if path.suffix == '.npz':
                 loader = Dataloader(path, batch_size=self.batch_size)
-                batch = loader.fullBatch()
-                return returnPreparedStage(batch, stage), _Metadata(), []
+                batch = loader.full_batch()
+                return return_prepared_stage(batch, stage), _Metadata(), []
             if path.suffix == '.parquet':
                 data = pd.read_parquet(path)
             else:
@@ -463,9 +463,9 @@ class MetaBeta:
             # a requested family resolves without the response type
             poisson = (
                 likelihood_family is not None
-                and resolveLikelihoodFamily(likelihood_family, y_type='count') == 2
+                and resolve_likelihood_family(likelihood_family, y_type='count') == 2
             )
-            preprocessed = self._preprocessTabular(
+            preprocessed = self._preprocess_tabular(
                 data,
                 formula=formula,
                 preprocessor=preprocessor,
@@ -483,20 +483,20 @@ class MetaBeta:
             fitted = (prep, pd.Series(data.index[positions], index=positions))
             data = preprocessed
 
-        if isinstance(data, Mapping) and isCollatedBatch(data):
-            return returnPreparedStage(dict(data), stage), _Metadata(), []
+        if isinstance(data, Mapping) and is_collated_batch(data):
+            return return_prepared_stage(dict(data), stage), _Metadata(), []
 
-        if isinstance(data, Mapping) and isModelDataset(data):
+        if isinstance(data, Mapping) and is_model_dataset(data):
             dataset = {str(k): v for k, v in data.items()}
             if stage == 'dataset':
                 return dataset, _Metadata(), []
-            batch = collateGrouped([dataset])
-            return returnPreparedStage(batch, stage), _Metadata(), []
+            batch = collate_grouped([dataset])
+            return return_prepared_stage(batch, stage), _Metadata(), []
 
-        if isinstance(data, Mapping) and isPreprocessedDict(data):
+        if isinstance(data, Mapping) and is_preprocessed_dict(data):
             if stage == 'preprocessed':
                 return {str(k): v for k, v in data.items()}, _Metadata(), []
-            datasets, metadata, notes = self._buildModelDatasets(
+            datasets, metadata, notes = self._build_model_datasets(
                 data,
                 formula=formula,
                 priors=priors,
@@ -508,8 +508,8 @@ class MetaBeta:
                 metadata.preprocessor, metadata.rows = fitted
             if stage == 'dataset':
                 return (datasets[0] if len(datasets) == 1 else datasets), metadata, notes
-            batch = self._collateForSelectedSubmodel(datasets)
-            return returnPreparedStage(batch, stage), metadata, notes
+            batch = self._collate_for_selected_submodel(datasets)
+            return return_prepared_stage(batch, stage), metadata, notes
 
         if not isinstance(data, Mapping):
             raise TypeError('router input must be tabular, path-backed, preprocessed, or collated')
@@ -520,10 +520,10 @@ class MetaBeta:
         lies outside what its submodel was trained on, as ``sample`` does."""
 
         batch, _, notes = self._prepare(data, **prepare_kwargs)
-        if not isinstance(batch, dict) or not isCollatedBatch(batch):
+        if not isinstance(batch, dict) or not is_collated_batch(batch):
             raise TypeError('route requires data prepared to batch stage')
-        routes, validation = self._routeBatch(batch)
-        self._warnSafeguards(_routingFlags(validation), None, _priorLabels(validation), notes)
+        routes, validation = self._route_batch(batch)
+        self._warn_safeguards(_routing_flags(validation), None, _prior_labels(validation), notes)
         return routes
 
     def prior_table(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
@@ -541,16 +541,16 @@ class MetaBeta:
         a normal prior on the intercept and on a product's main effects to the predictors at 0
         instead, to describe the parameters it prints there.
         """
-        if not _hasUnits(data):
+        if not _has_units(data):
             raise ValueError(
                 'prior_table needs a DataFrame, a parquet path or preprocessed data that carry '
                 'the means and SDs of the data'
             )
         datasets, metadata, notes = self._prepare(data, stage='dataset', **prepare_kwargs)
-        _warnNotes(notes)
+        _warn_notes(notes)
         datasets = [datasets] if isinstance(datasets, dict) else datasets
         rows = [
-            row for k, dataset in enumerate(datasets) for row in _priorRows(dataset, k, metadata)
+            row for k, dataset in enumerate(datasets) for row in _prior_rows(dataset, k, metadata)
         ]
         return pd.DataFrame(
             rows,
@@ -649,7 +649,7 @@ class MetaBeta:
         on the flagged datasets with pseudo-marginal random-walk moves on the same target
         (posthoc/metropolis.py, ``LocalMoves``; ``RANDOM_WALK_DEFAULT``, by device).  The
         moves may not close the gap, so the datasets they ran on still warn, recommending a
-        check against NUTS (``nuts``): both modes flag the same datasets (``imhFlagged``).  A
+        check against NUTS (``nuts``): both modes flag the same datasets (``imh_flagged``).  A
         ``LocalMoves`` instance sets them, and its own gate, explicitly.  Per dataset, the safeguards record
         the flag ('ess_flag'), whether the moves ran ('random_walk_ran') and their acceptance
         ('random_walk_accept', NaN where they did not run).
@@ -708,10 +708,10 @@ class MetaBeta:
         if n_samples < MIN_SAFEGUARD_SAMPLES:
             method = None
 
-        labels = _asContainer(data)
+        labels = _as_container(data)
         container = labels is not None
         frames = [data[label] for label in labels] if container else [data]
-        prepared = self._prepareDatasets(
+        prepared = self._prepare_datasets(
             labels if container else [0], frames, container, prepare_kwargs
         )
         # a model's random initialization would draw from the seeded stream on its first use
@@ -720,9 +720,11 @@ class MetaBeta:
 
         # every stage runs per chunk of at most batch_size rows of one submodel, sorted by size,
         # and within the element budget
-        order = sorted(prepared, key=lambda label: self._sizeKey(prepared[label]))
+        order = sorted(prepared, key=lambda label: self._size_key(prepared[label]))
         max_rows = self.batch_size or CHUNK_ROWS[preset]
-        chunks = _cutChunks(prepared, order, draws=_poolSize(n_samples, method), max_rows=max_rows)
+        chunks = _cut_chunks(
+            prepared, order, draws=_pool_size(n_samples, method), max_rows=max_rows
+        )
         pieces: dict[Hashable, list[dict[str, Any]]] = {label: [] for label in prepared}
         results: dict[Hashable, RouterResult] = {}
         n_rows = sum(item.rows for item in prepared.values())
@@ -730,9 +732,9 @@ class MetaBeta:
         silent = {'disable': True} if len(chunks) == 1 else {}
         with _seeded(seed), tqdm(total=n_rows, unit='dataset', leave=False, **silent) as bar:
             for chunk in chunks:
-                batch = self._chunkBatch(prepared, chunk)
+                batch = self._chunk_batch(prepared, chunk)
                 routes = [route for label, _, _ in chunk for route in prepared[label].routes]
-                out = self._sampleChunk(
+                out = self._sample_chunk(
                     batch,
                     routes,
                     n_samples=n_samples,
@@ -745,20 +747,20 @@ class MetaBeta:
                 )
                 offset = 0
                 for label, start, end in chunk:
-                    pieces[label].append(_sliceRows(out, offset, offset + end - start))
+                    pieces[label].append(_slice_rows(out, offset, offset + end - start))
                     offset += end - start
                     if end == prepared[label].rows:  # its last slice: free the chunk's tensors
-                        results[label] = self._assembleResult(
+                        results[label] = self._assemble_result(
                             prepared[label], pieces.pop(label), prepare_kwargs
                         )
                 bar.update(offset)
 
         ordered = [results[label] for label in prepared]  # input order
-        self._warnSafeguards(
-            _flagRows(ordered, 'safeguards'),
-            _flagRows(ordered, 'evidence'),
-            _rowLabels(list(prepared.values()), with_dataset=container),
-            _groupNotes(list(prepared.values()), with_dataset=container),
+        self._warn_safeguards(
+            _flag_rows(ordered, 'safeguards'),
+            _flag_rows(ordered, 'evidence'),
+            _row_labels(list(prepared.values()), with_dataset=container),
+            _group_notes(list(prepared.values()), with_dataset=container),
         )
         if not container:
             return results[0]
@@ -766,7 +768,7 @@ class MetaBeta:
             return {label: results.get(label) for label in labels}
         return [results.get(label) for label in labels]
 
-    def _prepareDatasets(
+    def _prepare_datasets(
         self,
         labels: list[Hashable],
         frames: list[Any],
@@ -782,7 +784,7 @@ class MetaBeta:
         skipped: list[tuple[Hashable, Exception]] = []
         for label, frame in zip(labels, frames):
             try:
-                prepared[label] = self._prepareDataset(frame, label, prepare_kwargs)
+                prepared[label] = self._prepare_dataset(frame, label, prepare_kwargs)
             except (ValueError, KeyError) as exc:
                 skipped.append((label, exc))
         if not prepared:
@@ -804,49 +806,49 @@ class MetaBeta:
             )
         return prepared
 
-    def _prepareDataset(
+    def _prepare_dataset(
         self, data: Any, label: Hashable, prepare_kwargs: dict[str, Any]
     ) -> _Prepared:
         """One dataset prepared to a batch at its own padding, validated and routed; the batch
-        stays on the CPU, and ``_chunkBatch`` moves each chunk to the device."""
+        stays on the CPU, and ``_chunk_batch`` moves each chunk to the device."""
         batch, metadata, notes = self._prepare(data, **prepare_kwargs)
-        if not isinstance(batch, dict) or not isCollatedBatch(batch):
+        if not isinstance(batch, dict) or not is_collated_batch(batch):
             raise TypeError('sample requires data prepared to batch stage')
-        notes += self._validateBatchFormat(batch)
-        routes, validation = self._routeBatch(batch)
+        notes += self._validate_batch_format(batch)
+        routes, validation = self._route_batch(batch)
         for entry in validation:
             entry['dataset'] = label
         return _Prepared(label, batch, routes, validation, metadata, notes)
 
-    def _sizeKey(self, item: _Prepared) -> tuple[tuple[float, str], int, int]:
+    def _size_key(self, item: _Prepared) -> tuple[tuple[float, str], int, int]:
         """Submodel, then number of groups, then largest group (the batch's own padding)."""
-        submodel = routingSortKey(self._submodel_by_id[item.routes[0]])
+        submodel = routing_sort_key(self._submodel_by_id[item.routes[0]])
         return submodel, item.batch['mask_n'].shape[1], item.batch['mask_n'].shape[2]
 
-    def _chunkBatch(
+    def _chunk_batch(
         self, items: dict[Hashable, _Prepared], chunk: list[tuple[Hashable, int, int]]
     ) -> dict[str, torch.Tensor]:
         """A chunk's batch at its own padding on the device: the slices of its datasets'
         batches, joined.  A formula batch is at its own padding already; a slice of collated
         input (a Dataloader batch) keeps its parent's and shrinks."""
-        slices = [sliceBatch(items[label].batch, start, end) for label, start, end in chunk]
-        return toDevice(trimBatchPadding(concatBatches(slices)), self.device)
+        slices = [slice_batch(items[label].batch, start, end) for label, start, end in chunk]
+        return to_device(trim_batch_padding(concat_batches(slices)), self.device)
 
-    def _assembleResult(
+    def _assemble_result(
         self, item: _Prepared, pieces: list[dict[str, Any]], prepare_kwargs: dict[str, Any]
     ) -> RouterResult:
         """One dataset's result from its slices of the chunk outputs."""
         batch = item.batch
-        out = _joinRows(pieces)
-        proposal = out['proposal'].resizeGroups(batch['mask_n'].shape[1])
+        out = _join_rows(pieces)
+        proposal = out['proposal'].resize_groups(batch['mask_n'].shape[1])
         # the rescaling and the reordering below replace these tensors and leave them intact
         model_draws = Proposal(
             {'global': {'samples': proposal.samples_g}, 'local': {'samples': proposal.samples_l}},
             has_sigma_eps=proposal.has_sigma_eps,
             d_corr=proposal.d_corr,
         )
-        diags = self._finishDiagnostics(batch, out['diags'])
-        self._rescaleProposal(proposal, batch)
+        diags = self._finish_diagnostics(batch, out['diags'])
+        self._rescale_proposal(proposal, batch)
         prior_params: dict[str, np.ndarray] = {
             key: batch[key].float().cpu().numpy()
             for key in ('tau_ffx', 'nu_ffx', 'tau_rfx', 'eta_rfx', 'tau_eps')
@@ -855,9 +857,9 @@ class MetaBeta:
         for key in ('family_ffx', 'family_sigma_rfx', 'family_sigma_eps'):
             if key in batch:
                 prior_params[key] = batch[key].long().cpu().numpy()
-        safeguards = out['safeguards'] | _routingFlags(item.validation)
+        safeguards = out['safeguards'] | _routing_flags(item.validation)
         meta = item.metadata
-        self._restoreFixedOrder(proposal, prior_params, diags, safeguards, meta.ffx_order)
+        self._restore_fixed_order(proposal, prior_params, diags, safeguards, meta.ffx_order)
         return RouterResult(
             proposal=proposal,
             routes=item.routes,
@@ -865,7 +867,7 @@ class MetaBeta:
             diagnostics=diags,
             param_names=meta.param_names,
             formula=prepare_kwargs.get('formula'),
-            priors_str=_priorStr(prepare_kwargs.get('priors')),
+            priors_str=_prior_str(prepare_kwargs.get('priors')),
             group_names=meta.group_names,
             prior_params=prior_params or None,
             scale_info=meta.scale_info,
@@ -879,7 +881,7 @@ class MetaBeta:
             _rows=meta.rows,
         )
 
-    def _sampleChunk(
+    def _sample_chunk(
         self,
         batch: dict[str, torch.Tensor],
         routes: list[str],
@@ -894,15 +896,15 @@ class MetaBeta:
     ) -> dict[str, Any]:
         """Today's pipeline on one chunk: network pass, refinement (``method`` None skips it),
         evidence, MAP check and per-row diagnostics.  Returns the chunk's proposal and its
-        per-row numbers and flags; ``_joinRows`` concatenates them and ``_warnSafeguards``
+        per-row numbers and flags; ``_join_rows`` concatenates them and ``_warn_safeguards``
         turns the flags into warnings."""
         # both refinements redraw the rfx from their conditional, so the local posterior is
         # skipped for them
-        pool = _poolSize(n_samples, method)
-        proposal, stats = self._runRouted(batch, routes, n_samples=pool, local=method is None)
+        pool = _pool_size(n_samples, method)
+        proposal, stats = self._run_routed(batch, routes, n_samples=pool, local=method is None)
         safeguards: dict[str, Any] = {}
         if method is not None:
-            proposal, safeguards = self._refineAndCheck(
+            proposal, safeguards = self._refine_and_check(
                 proposal,
                 batch,
                 method=method,
@@ -915,12 +917,12 @@ class MetaBeta:
             pool_k = safeguards.get('psis_k')  # None without refinement
             log_ev = self._evidence(proposal, batch, k_threshold=k_threshold, pool_k=pool_k)
         if n_samples >= MIN_SAFEGUARD_SAMPLES:
-            safeguards |= self._mapConsistency(proposal, stats, batch, threshold=map_z_threshold)
-        diags = self._computeDiagnostics(proposal, batch, loo=loo)
+            safeguards |= self._map_consistency(proposal, stats, batch, threshold=map_z_threshold)
+        diags = self._compute_diagnostics(proposal, batch, loo=loo)
         return {'proposal': proposal, 'safeguards': safeguards, 'evidence': log_ev, 'diags': diags}
 
     @staticmethod
-    def _warnSafeguards(
+    def _warn_safeguards(
         safeguards: dict[str, Any],
         evidence: dict[str, Any] | None,
         labels: list[Any],
@@ -929,7 +931,7 @@ class MetaBeta:
         """The preparation ``notes``, then at most one warning per type for the rows the
         safeguards flagged, named by their ``labels``; values are printed for the first
         ``LISTED_ROWS`` of them."""
-        _warnNotes(notes)
+        _warn_notes(notes)
         sg = safeguards
 
         def listed(rows: np.ndarray, values: np.ndarray, spec: str) -> str:
@@ -1047,7 +1049,7 @@ class MetaBeta:
             )
 
     @staticmethod
-    def _restoreFixedOrder(
+    def _restore_fixed_order(
         proposal: Proposal,
         prior_params: dict[str, np.ndarray],
         diags: dict[str, Any],
@@ -1078,7 +1080,7 @@ class MetaBeta:
             }
 
     @staticmethod
-    def _dummyResponse(family: int | None, n: int, rng: np.random.Generator) -> np.ndarray:
+    def _dummy_response(family: int | None, n: int, rng: np.random.Generator) -> np.ndarray:
         """``n`` responses the family's checkpoint accepts: 0/1, counts, else Gaussian."""
         if family == 1:
             return rng.integers(0, 2, size=n).astype(float)
@@ -1086,7 +1088,7 @@ class MetaBeta:
             return rng.integers(0, 10, size=n).astype(float)
         return rng.standard_normal(n)
 
-    def _warmupSubmodel(self, entry: dict) -> None:
+    def _warmup_submodel(self, entry: dict) -> None:
         """Warm the default sampling path on minimal dummy data routed to ``entry``."""
         r = entry.get('routing', {})
         d = max(int(r.get('min_d', 1)), 2)  # at least intercept + one covariate
@@ -1099,7 +1101,7 @@ class MetaBeta:
         n = min_m * min_n
 
         rng = np.random.default_rng(0)
-        dummy: dict[str, Any] = {'_y': self._dummyResponse(fam, n, rng)}
+        dummy: dict[str, Any] = {'_y': self._dummy_response(fam, n, rng)}
         for j in range(d - 1):
             dummy[f'_x{j}'] = rng.standard_normal(n)
         dummy['_g'] = np.repeat(np.arange(min_m), min_n)
@@ -1126,9 +1128,9 @@ class MetaBeta:
             formula = prepare_kwargs.get('formula')
             if not formula:
                 raise ValueError('warmup requires either data or a formula= kwarg')
-            from metabeta.utils.api import parseFormula
+            from metabeta.utils.api import parse_formula
 
-            spec = parseFormula(formula)
+            spec = parse_formula(formula)
             d = len(spec.fixed_terms) + (1 if spec.intercept else 0)
             q = len(spec.random_terms)
 
@@ -1150,7 +1152,7 @@ class MetaBeta:
             n = min_m * min_n
             dummy: dict[str, Any] = {}
             if spec.target:
-                dummy[spec.target] = self._dummyResponse(fam, n, rng)
+                dummy[spec.target] = self._dummy_response(fam, n, rng)
             for term in spec.fixed_terms:
                 if ':' not in term:  # sample builds each product from its main effects
                     dummy[term] = rng.standard_normal(n)
@@ -1172,10 +1174,10 @@ class MetaBeta:
         """
 
         batch, _, notes = self._prepare(data, **prepare_kwargs)
-        if not isinstance(batch, dict) or not isCollatedBatch(batch):
+        if not isinstance(batch, dict) or not is_collated_batch(batch):
             raise TypeError('forward requires data prepared to batch stage')
-        notes += self._validateBatchFormat(batch)
-        routes, validation = self._routeBatch(batch)
+        notes += self._validate_batch_format(batch)
+        routes, validation = self._route_batch(batch)
 
         unique_ids = list(dict.fromkeys(routes))
         if len(unique_ids) != 1:
@@ -1184,12 +1186,12 @@ class MetaBeta:
                 'dataset family at a time'
             )
         submodel_id = unique_ids[0]
-        batch = toDevice(batch, self.device)
+        batch = to_device(batch, self.device)
         model = self.model(submodel_id)
-        self._validateBatchMatchesModel(batch, model)
+        self._validate_batch_matches_model(batch, model)
         log_probs = model(batch)
-        flags = _routingFlags(validation)
-        self._warnSafeguards(flags, None, _priorLabels(validation), notes)
+        flags = _routing_flags(validation)
+        self._warn_safeguards(flags, None, _prior_labels(validation), notes)
         return RouterResult(
             proposal=None,
             routes=routes,
@@ -1215,11 +1217,11 @@ class MetaBeta:
         ``sample``.
         """
         batch, _, notes = self._prepare(data, **prepare_kwargs)
-        if not isinstance(batch, dict) or not isCollatedBatch(batch):
+        if not isinstance(batch, dict) or not is_collated_batch(batch):
             raise TypeError('log_prob requires data prepared to batch stage')
-        notes += self._validateBatchFormat(batch)
-        self._validateParameterKeys(batch)
-        routes, validation = self._routeBatch(batch)
+        notes += self._validate_batch_format(batch)
+        self._validate_parameter_keys(batch)
+        routes, validation = self._route_batch(batch)
 
         unique_ids = list(dict.fromkeys(routes))
         if len(unique_ids) != 1:
@@ -1228,12 +1230,12 @@ class MetaBeta:
                 'dataset family at a time'
             )
         submodel_id = unique_ids[0]
-        batch = toDevice(batch, self.device)
+        batch = to_device(batch, self.device)
         model = self.model(submodel_id)
-        self._validateBatchMatchesModel(batch, model)
+        self._validate_batch_matches_model(batch, model)
         log_probs = model(batch)
-        flags = _routingFlags(validation)
-        self._warnSafeguards(flags, None, _priorLabels(validation), notes)
+        flags = _routing_flags(validation)
+        self._warn_safeguards(flags, None, _prior_labels(validation), notes)
         return RouterResult(
             proposal=None,
             routes=routes,
@@ -1292,7 +1294,7 @@ class MetaBeta:
             raise ValueError('nuts needs a result with draws: pass the result of sample()')
 
         batch = result.batch
-        proposal, safeguards = nutsRows(
+        proposal, safeguards = nuts_rows(
             batch,
             result._model_draws,
             warmup=warmup,
@@ -1308,11 +1310,11 @@ class MetaBeta:
             d_corr=proposal.d_corr,
         )
         loo = 'loo_nll_vals' in (result.diagnostics or {})
-        diags = self._finishDiagnostics(batch, self._computeDiagnostics(proposal, batch, loo=loo))
-        self._rescaleProposal(proposal, batch)
+        diags = self._finish_diagnostics(batch, self._compute_diagnostics(proposal, batch, loo=loo))
+        self._rescale_proposal(proposal, batch)
         safeguards = {'refine_method': 'nuts'} | safeguards
         # the input's prior parameters are in the formula's order already
-        self._restoreFixedOrder(proposal, {}, diags, safeguards, result._ffx_order)
+        self._restore_fixed_order(proposal, {}, diags, safeguards, result._ffx_order)
         return replace(
             result,
             proposal=proposal,
@@ -1322,27 +1324,27 @@ class MetaBeta:
             _model_draws=model_draws,
         )
 
-    def _computeDiagnostics(
+    def _compute_diagnostics(
         self, proposal: Proposal, batch: dict[str, torch.Tensor], *, loo: bool
     ) -> dict[str, Any]:
-        """Per-row diagnostics of one chunk; ``_finishDiagnostics`` adds the whole's aggregates."""
+        """Per-row diagnostics of one chunk; ``_finish_diagnostics`` adds the whole's aggregates."""
         lf = int(batch['likelihood_family'].flatten()[0].item())
-        pp = _predictive.getPosteriorPredictive(proposal, batch, likelihood_family=lf)
+        pp = _predictive.get_posterior_predictive(proposal, batch, likelihood_family=lf)
 
         if lf == 0:
-            vals = _predictive.posteriorPredictiveR2(pp, batch, w=proposal.weights)
+            vals = _predictive.posterior_predictive_r2(pp, batch, w=proposal.weights)
         elif lf == 1:
-            vals = _predictive.posteriorPredictiveAUC(pp, batch, w=proposal.weights)
+            vals = _predictive.posterior_predictive_auc(pp, batch, w=proposal.weights)
         else:
-            vals = _predictive.posteriorPredictiveDeviance(pp, batch, w=proposal.weights)
+            vals = _predictive.posterior_predictive_deviance(pp, batch, w=proposal.weights)
         diags = {'fit_vals': vals}
         if not loo:
             return diags
 
         # PSIS over every observation, the costly part, then the PPC NLL and parameter summaries
         log_p = pp.log_prob(batch['y'].unsqueeze(-1))  # (B, m, n, S)
-        ppc_nll = _predictive.posteriorPredictiveNLL(pp, batch, mode='mixture', log_p=log_p)
-        loo_nll_vals, pareto_k_vals = _predictive.psisLooNLL(
+        ppc_nll = _predictive.posterior_predictive_nll(pp, batch, mode='mixture', log_p=log_p)
+        loo_nll_vals, pareto_k_vals = _predictive.psis_loo_nll(
             pp, batch, w=proposal.weights, reff=proposal.reff, log_p=log_p
         )
 
@@ -1369,7 +1371,9 @@ class MetaBeta:
         }
 
     @staticmethod
-    def _finishDiagnostics(batch: dict[str, torch.Tensor], diags: dict[str, Any]) -> dict[str, Any]:
+    def _finish_diagnostics(
+        batch: dict[str, torch.Tensor], diags: dict[str, Any]
+    ) -> dict[str, Any]:
         """The fit aggregates over the whole's rows."""
         lf = int(batch['likelihood_family'].flatten()[0].item())
         b = int(batch['X'].shape[0])
@@ -1383,7 +1387,7 @@ class MetaBeta:
             out |= {'loo_nll': agg(diags['loo_nll_vals']), 'pareto_k': agg(diags['pareto_k_vals'])}
         return diags | out
 
-    def _validateParameterKeys(self, batch: Mapping[str, Any]) -> None:
+    def _validate_parameter_keys(self, batch: Mapping[str, Any]) -> None:
         missing = [k for k in ('ffx', 'sigma_rfx', 'rfx') if k not in batch]
         if missing:
             raise KeyError(f'batch is missing parameter keys for log_prob: {missing}')
@@ -1402,7 +1406,7 @@ class MetaBeta:
             )
 
     @torch.no_grad()
-    def _runRouted(
+    def _run_routed(
         self,
         batch: dict[str, torch.Tensor],
         routes: list[str],
@@ -1428,12 +1432,12 @@ class MetaBeta:
             )
         submodel_id = unique_ids[0]
         model = self.model(submodel_id)
-        self._validateBatchMatchesModel(batch, model)
-        stats = model._dataStatistics(batch) if model.analytical_context else None
+        self._validate_batch_matches_model(batch, model)
+        stats = model._data_statistics(batch) if model.analytical_context else None
         proposal = model.estimate(batch, n_samples=n_samples, stats=stats, local=local)
         return proposal, stats
 
-    def _refineAndCheck(
+    def _refine_and_check(
         self,
         proposal: Proposal,
         batch: dict[str, torch.Tensor],
@@ -1467,13 +1471,13 @@ class MetaBeta:
         resampled back to ``n_samples`` equal-weight draws (an exact pass-through for
         fallback datasets).
 
-        The flags are emitted as warnings by ``_warnSafeguards`` once every chunk is done.
+        The flags are emitted as warnings by ``_warn_safeguards`` once every chunk is done.
         """
         lf = int(batch['likelihood_family'].flatten()[0].item())
         if method == 'imh':
-            return self._refineIMH(proposal, batch, lf=lf, n_samples=n_samples, moves=moves)
+            return self._refine_imh(proposal, batch, lf=lf, n_samples=n_samples, moves=moves)
 
-        sampler = exactImportanceSampler(
+        sampler = exact_importance_sampler(
             batch, lf, corr_prior=True, pareto=True, k_threshold=k_threshold
         )
         B = proposal.samples_g.shape[0]
@@ -1499,7 +1503,7 @@ class MetaBeta:
             'psis_fallback': fallback,
         }
 
-    def _refineIMH(
+    def _refine_imh(
         self,
         proposal: Proposal,
         batch: dict[str, torch.Tensor],
@@ -1508,7 +1512,7 @@ class MetaBeta:
         n_samples: int,
         moves: LocalMoves | None = None,
     ) -> tuple[Proposal, dict[str, Any]]:
-        """IMH-refine the flow posterior; see ``_refineAndCheck`` for the contract."""
+        """IMH-refine the flow posterior; see ``_refine_and_check`` for the contract."""
         sampler = MetropolisSampler(
             batch, n_steps=proposal.n_samples // IMH_N_CHAINS, likelihood_family=lf, moves=moves
         )
@@ -1530,7 +1534,7 @@ class MetaBeta:
             'accept_rate': a_bar,
             'accept_threshold': IMH_ACCEPT_WARN,
             'accept_flag': a_bar < IMH_ACCEPT_WARN,
-            'suggested_n_samples': suggestPoolSize(diag['accept_rate']).cpu().numpy(),
+            'suggested_n_samples': suggest_pool_size(diag['accept_rate']).cpu().numpy(),
             'ess': diag['ess'].numpy(),  # (B, D_g): the IMH chains', NaN = padding
             'ess_min': ess_min,
             'ess_threshold': IMH_ESS_WARN,
@@ -1540,7 +1544,7 @@ class MetaBeta:
             'psis_k': imh['imh_pool_k'],
         }
 
-    def _mapConsistency(
+    def _map_consistency(
         self,
         proposal: Proposal,
         stats: dict[str, torch.Tensor] | None,
@@ -1550,15 +1554,15 @@ class MetaBeta:
     ) -> dict[str, Any]:
         """Cross-check posterior means against the analytical MAP anchor.
 
-        See ``mapZScores`` for the statistic.  Datasets whose max-z exceeds
-        ``threshold`` are flagged (``_warnSafeguards`` recommends exact MCMC there).  A submodel
+        See ``map_z_scores`` for the statistic.  Datasets whose max-z exceeds
+        ``threshold`` are flagged (``_warn_safeguards`` recommends exact MCMC there).  A submodel
         without analytical statistics has no anchor: its z is NaN and never flagged, so the
         chunks of every submodel carry the same keys.
         """
         if stats is None:
             map_z = np.full(proposal.samples_g.shape[0], np.nan)
         else:
-            map_z = mapZScores(proposal, stats, batch)
+            map_z = map_z_scores(proposal, stats, batch)
         flag = map_z > threshold
         return {
             'map_z': map_z,
@@ -1581,7 +1585,7 @@ class MetaBeta:
         pool's gaps, which the t pass's own k̂ can miss.
         """
         lf = int(batch['likelihood_family'].flatten()[0].item())
-        t_pass = tEvidence(batch, proposal, lf, proposal.n_samples)
+        t_pass = t_evidence(batch, proposal, lf, proposal.n_samples)
         log_ev, psis_k, eff = (t_pass[k] for k in ('log_ev', 'k', 'eff'))
         k_max = psis_k if pool_k is None else np.maximum(psis_k, pool_k)
         return {
@@ -1594,14 +1598,14 @@ class MetaBeta:
             'psis_flag': k_max > k_threshold,
         }
 
-    def _rescaleProposal(self, proposal: Proposal, batch: dict[str, torch.Tensor]) -> None:
+    def _rescale_proposal(self, proposal: Proposal, batch: dict[str, torch.Tensor]) -> None:
         if 'sd_y' not in batch or 'likelihood_family' not in batch:
             return
         lf = int(batch['likelihood_family'].flatten()[0].item())
-        if hasSigmaEps(lf):
+        if has_sigma_eps(lf):
             proposal.rescale(batch['sd_y'].to(proposal.samples_g.device))
 
-    def _preprocessTabular(
+    def _preprocess_tabular(
         self,
         df: pd.DataFrame,
         *,
@@ -1614,7 +1618,7 @@ class MetaBeta:
     ) -> tuple[dict[str, np.ndarray], DataPreprocessor] | PreprocessReport:
         """The preprocessed data and the preprocessor that made them, or its audit on a dry
         run."""
-        spec = parseFormula(formula)
+        spec = parse_formula(formula)
         raw_columns = list(df.columns)
         df = df.copy()
         df.columns = df.columns.str.lower()
@@ -1660,11 +1664,11 @@ class MetaBeta:
                 'column of each collinear pair in the formula'
             )
         # every output name (parameters, summaries, plots) derives from these columns
-        columns = restoreColumnCase(preprocessed['columns'].tolist(), raw_columns)
+        columns = restore_column_case(preprocessed['columns'].tolist(), raw_columns)
         preprocessed['columns'] = np.array(columns, dtype=str)
-        return attachPreprocessorMetadata(preprocessed, prep), prep
+        return attach_preprocessor_metadata(preprocessed, prep), prep
 
-    def _buildModelDatasets(
+    def _build_model_datasets(
         self,
         preprocessed: Mapping[str, Any],
         *,
@@ -1683,7 +1687,7 @@ class MetaBeta:
         y_type = str(np.asarray(preprocessed['y_type']).item())
         if y_type == 'multiclass':
             raise ValueError('multiclass targets are not supported by the router')
-        likelihood = resolveLikelihoodFamily(likelihood_family, y_type)
+        likelihood = resolve_likelihood_family(likelihood_family, y_type)
         if likelihood == 2 and y_type != 'count':
             raise ValueError(
                 f"the 'poisson' family needs a count response, but it was read as {y_type}"
@@ -1707,22 +1711,22 @@ class MetaBeta:
         if X_pre.ndim != 2 or X_pre.shape[0] != len(y):
             raise ValueError('preprocessed X must have shape (n, d) aligned with y')
 
-        spec = parseFormula(formula)
-        X_pre, columns, products = buildProducts(X_pre, columns, spec)
+        spec = parse_formula(formula)
+        X_pre, columns, products = build_products(X_pre, columns, spec)
         # no formula: every column is a fixed effect; a formula without fixed terms
         # (y ~ 1 + (1 | g)) fits the intercept only, as in lme4
         fixed_indices = (
             list(range(len(columns)))
             if formula is None
-            else resolveFixedIndices(spec.fixed_terms, columns)
+            else resolve_fixed_indices(spec.fixed_terms, columns)
         )
-        notes += self._inconsistentColumns(X_pre, columns, fixed_indices)
+        notes += self._inconsistent_columns(X_pre, columns, fixed_indices)
         random_terms = spec.random_terms
         if not random_terms:
             if q is None:
                 random_terms = ('1',)
             else:
-                random_terms = defaultRandomTerms(q, columns)
+                random_terms = default_random_terms(q, columns)
         # the networks were trained with the random-effect design equal to the leading
         # fixed-effect columns, so a random intercept pairs with the fixed one and every
         # random slope is a fixed term
@@ -1739,7 +1743,7 @@ class MetaBeta:
             )
         # the model sees the random slopes first, in the random term's order; every output
         # is mapped back to the user's order (`fixed_names`) through `ffx_order`
-        slope_indices = resolveFixedIndices([t for t in random_terms if t != '1'], columns)
+        slope_indices = resolve_fixed_indices([t for t in random_terms if t != '1'], columns)
         missing = [columns[idx] for idx in slope_indices if idx not in fixed_indices]
         if missing:
             raise ValueError(
@@ -1754,15 +1758,17 @@ class MetaBeta:
         X_parts = [np.ones(len(y)) if idx < 0 else X_pre[:, idx] for idx in model_columns]
         X = np.column_stack(X_parts) if X_parts else np.empty((X_pre.shape[0], 0))
 
-        Z = buildRandomDesign(X_pre, columns, random_terms)
-        random_names = self._randomNames(random_terms, columns)
+        Z = build_random_design(X_pre, columns, random_terms)
+        random_names = self._random_names(random_terms, columns)
         levels = preprocessed.get('group_levels')  # the preprocessor's label of each group code
 
         # Build scale info for optional back-transformation to original X units
         # a product column has neither: ScaleInfo maps it from its record
         d_pre = X_pre.shape[1]
-        x_means_meta = padVector(np.asarray(preprocessed.get('x_means', []), dtype=float), d_pre)
-        x_stds_meta = padVector(np.asarray(preprocessed.get('x_stds', []), dtype=float), d_pre, 1.0)
+        x_means_meta = pad_vector(np.asarray(preprocessed.get('x_means', []), dtype=float), d_pre)
+        x_stds_meta = pad_vector(
+            np.asarray(preprocessed.get('x_stds', []), dtype=float), d_pre, 1.0
+        )
         y_mean_meta = float(np.asarray(preprocessed.get('y_mean', 0.0)).item())
         y_std_meta = float(np.asarray(preprocessed.get('sd_y', 1.0)).item())
 
@@ -1794,7 +1800,7 @@ class MetaBeta:
         if len(random_names) != actual_q:
             raise ValueError('random-effect names must align with Z columns')
 
-        sd_y = preprocessedSdY(preprocessed)
+        sd_y = preprocessed_sd_y(preprocessed)
         # priors are given in the user's order, by name or by position; the model takes its own
         to_model = [user_columns.index(idx) for idx in model_columns]
         prior_kwargs = dict(
@@ -1805,9 +1811,9 @@ class MetaBeta:
             correlated=spec.correlated,
         )
         resolved = (
-            resolveOriginalPriors(priors, scale_info, **prior_kwargs)
+            resolve_original_priors(priors, scale_info, **prior_kwargs)
             if prior_scale == 'original'
-            else resolvePriors(priors, **prior_kwargs)
+            else resolve_priors(priors, **prior_kwargs)
         )
         prior_variants = [
             (name, values | {key: values[key][to_model] for key in ('nu_ffx', 'tau_ffx')})
@@ -1840,7 +1846,7 @@ class MetaBeta:
             'corr_rfx': np.eye(actual_q, dtype=np.float64),
             'rfx': np.zeros((m, actual_q), dtype=np.float64),
         }
-        if hasSigmaEps(likelihood):
+        if has_sigma_eps(likelihood):
             base['sigma_eps'] = np.array(1.0)
 
         datasets = []
@@ -1852,28 +1858,28 @@ class MetaBeta:
             datasets.append(dataset)
         return datasets, metadata, notes
 
-    def _collateForSelectedSubmodel(
+    def _collate_for_selected_submodel(
         self, datasets: list[dict[str, np.ndarray]]
     ) -> dict[str, torch.Tensor]:
         """The batch of one dataset's priors, padded to the submodel they route to (the same
         for every prior, as routing reads the dimensions only)."""
-        tentative = collateGrouped(datasets[:1])
-        routes, _ = self._routeBatch(tentative)
+        tentative = collate_grouped(datasets[:1])
+        routes, _ = self._route_batch(tentative)
         selected = self._submodel_by_id[routes[0]]
-        max_d = routeValue(selected, 'max_d')
-        max_q = routeValue(selected, 'max_q')
+        max_d = route_value(selected, 'max_d')
+        max_q = route_value(selected, 'max_q')
         if max_d is None or max_q is None:
             raise ValueError(f'selected submodel {routes[0]} is missing max_d/max_q')
 
         padded = [
-            padModelDataset(dataset, max_d=int(max_d), max_q=int(max_q)) for dataset in datasets
+            pad_model_dataset(dataset, max_d=int(max_d), max_q=int(max_q)) for dataset in datasets
         ]
-        batch = collateGrouped(padded)
-        self._attachRouterMetadata(batch, padded)
+        batch = collate_grouped(padded)
+        self._attach_router_metadata(batch, padded)
         return batch
 
     @staticmethod
-    def _inconsistentColumns(
+    def _inconsistent_columns(
         X_pre: np.ndarray,
         columns: tuple[str, ...],
         fixed_indices: list[int],
@@ -1914,17 +1920,17 @@ class MetaBeta:
         return []
 
     @staticmethod
-    def _randomNames(random_terms: tuple[str, ...], columns: tuple[str, ...]) -> list[str]:
+    def _random_names(random_terms: tuple[str, ...], columns: tuple[str, ...]) -> list[str]:
         names = []
         for term in random_terms:
             if term == '1':
                 names.append('Intercept')
             else:
-                names.extend(columns[idx] for idx in resolveFixedIndices([term], columns))
+                names.extend(columns[idx] for idx in resolve_fixed_indices([term], columns))
         return names
 
     @staticmethod
-    def _attachRouterMetadata(
+    def _attach_router_metadata(
         batch: dict[str, Any],
         datasets: list[dict[str, np.ndarray]],
     ) -> None:
@@ -1939,21 +1945,21 @@ class MetaBeta:
             for dataset in datasets
         ]
 
-    def _routeBatch(
+    def _route_batch(
         self, batch: Mapping[str, torch.Tensor]
     ) -> tuple[list[str], list[dict[str, Any]]]:
         """Each row's submodel and its validation entry, which records where the row lies outside
         what that submodel was trained on: its size ('size_outside') and its prior
         ('prior_outside'), '' where inside."""
-        self._validateRoutingInputs(batch)
+        self._validate_routing_inputs(batch)
         routes = []
         validation = []
         batch_size = int(batch['X'].shape[0])
         for i in range(batch_size):
-            dims = self._datasetDimensions(batch, i)
+            dims = self._dataset_dimensions(batch, i)
             # a batch of one dataset names no row; sample labels its datasets itself
             which = 'the dataset' if batch_size == 1 else f'dataset {i}'
-            selected, failures, excess = self._selectSubmodel(dims, which)
+            selected, failures, excess = self._select_submodel(dims, which)
             submodel_id = str(selected['id'])
             routes.append(submodel_id)
             report = {
@@ -1971,17 +1977,17 @@ class MetaBeta:
             validation.append(report)
         # the hyperparameters outside the range the chosen submodel's family was trained on
         families = np.array(
-            [int(routeValue(self._submodel_by_id[r], 'likelihood_family')) for r in routes]
+            [int(route_value(self._submodel_by_id[r], 'likelihood_family')) for r in routes]
         )
         for family in map(int, np.unique(families)):
             rows = np.flatnonzero(families == family)
             keys = (*TRAINED_RANGE[family], 'mask_d', 'mask_q')
             hyper = {k: batch[k][rows].cpu().numpy() for k in keys if k in batch}
-            for row, outside in zip(rows, outsideTrainedRange(hyper, family)):
+            for row, outside in zip(rows, outside_trained_range(hyper, family)):
                 validation[row]['prior_outside'] = str(outside)
         return routes, validation
 
-    def _selectSubmodel(
+    def _select_submodel(
         self, dims: Mapping[str, int | None], which: str
     ) -> tuple[Mapping[str, Any], dict[str, list[str]], list[str]]:
         """The smallest submodel that fits a dataset of dimensions ``dims``, else the smallest
@@ -1990,7 +1996,7 @@ class MetaBeta:
         dataset in the error raised when no submodel fits."""
         checked: dict[str, tuple[list[str], list[str]]] = {}
         for entry in self.submodels:
-            hard, excess = self._compatibilityFailures(dims, entry)
+            hard, excess = self._compatibility_failures(dims, entry)
             if not hard and not excess:
                 return entry, {k: h + e for k, (h, e) in checked.items()}, []
             checked[str(entry['id'])] = hard, excess
@@ -2014,7 +2020,7 @@ class MetaBeta:
         misfits = []
         family = dims['likelihood_family']
         fitted = {
-            int(f) for e in self.submodels if (f := routeValue(e, 'likelihood_family')) is not None
+            int(f) for e in self.submodels if (f := route_value(e, 'likelihood_family')) is not None
         }
         if family is not None and fitted and family not in fitted:
             name = LIKELIHOOD_FAMILIES[family]
@@ -2028,9 +2034,9 @@ class MetaBeta:
             lows = [
                 int(v)
                 for e in self.submodels
-                if min_key and (v := routeValue(e, min_key)) is not None
+                if min_key and (v := route_value(e, min_key)) is not None
             ]
-            highs = [int(v) for e in self.submodels if (v := routeValue(e, max_key)) is not None]
+            highs = [int(v) for e in self.submodels if (v := route_value(e, max_key)) is not None]
             lo, hi = min(lows, default=None), max(highs, default=None)
             if (lo is not None and low < lo) or (hard_max and hi is not None and high > hi):
                 value = low if low == high else f'{low} to {high}'
@@ -2039,7 +2045,7 @@ class MetaBeta:
         return '; '.join(misfits or min(hard_by_submodel.values(), key=len))
 
     @staticmethod
-    def _compatibilityFailures(
+    def _compatibility_failures(
         dims: Mapping[str, int | None], entry: Mapping[str, Any]
     ) -> tuple[list[str], list[str]]:
         """Where a dataset of dimensions ``dims`` does not fit submodel ``entry``: the hard
@@ -2048,10 +2054,10 @@ class MetaBeta:
         routing = entry.get('routing', {})
         failures, excess = [], []
         for _, low_key, high_key, min_key, max_key, hard_max in ROUTING_LIMITS:
-            bound = routeValue(entry, min_key) if min_key else None
+            bound = route_value(entry, min_key) if min_key else None
             if bound is not None and dims[low_key] < int(bound):
                 failures.append(f'{low_key}={dims[low_key]} < {min_key}={bound}')
-            bound = routeValue(entry, max_key)
+            bound = route_value(entry, max_key)
             if bound is not None and dims[high_key] > int(bound):
                 found = f'{high_key}={dims[high_key]} > {max_key}={bound}'
                 (failures if hard_max else excess).append(found)
@@ -2076,12 +2082,12 @@ class MetaBeta:
                 )
 
         for key in ('max_d', 'max_q'):
-            if routeValue(entry, key) is None:
+            if route_value(entry, key) is None:
                 failures.append(f'missing hard {key} routing metadata')
 
         return failures, excess
 
-    def _datasetDimensions(
+    def _dataset_dimensions(
         self, batch: Mapping[str, torch.Tensor], i: int
     ) -> dict[str, int | None]:
         mask_m = batch['mask_m'][i].bool()
@@ -2101,7 +2107,7 @@ class MetaBeta:
             'likelihood_family': likelihood_family,
         }
 
-    def _validateBatchFormat(self, batch: Mapping[str, Any]) -> list[Note]:
+    def _validate_batch_format(self, batch: Mapping[str, Any]) -> list[Note]:
         """Raise on a batch the models cannot read; return the notes on one they can read, a
         Normal response that looks unstandardized."""
         missing = [key for key in REQUIRED_BATCH_KEYS if key not in batch]
@@ -2188,7 +2194,7 @@ class MetaBeta:
                         ]
         return []
 
-    def _validateRoutingInputs(self, batch: Mapping[str, Any]) -> None:
+    def _validate_routing_inputs(self, batch: Mapping[str, Any]) -> None:
         missing = [
             key
             for key in ('X', 'Z', 'ns', 'm', 'n', 'mask_d', 'mask_q', 'mask_m')
@@ -2197,7 +2203,7 @@ class MetaBeta:
         if missing:
             raise KeyError(f'batch is missing routing keys: {missing}')
 
-    def _validateBatchMatchesModel(
+    def _validate_batch_matches_model(
         self, batch: Mapping[str, torch.Tensor], model: Approximator
     ) -> None:
         d_file = int(batch['X'].shape[-1])
@@ -2222,13 +2228,13 @@ class MetaBeta:
         y is shown on the standardized scale used internally by the model.  ``seed`` works as in
         ``sample``.
         """
-        from metabeta.plotting.predictive import plotPPD as _plotPPD
+        from metabeta.plotting.predictive import plot_ppd as _plot_ppd
 
-        pp, batch = _posteriorPredictive(result)
+        pp, batch = _posterior_predictive(result)
         b = int(batch['y'].shape[0])
-        rows = range(b) if prior_ids is None else [_priorRow(result, p) for p in prior_ids]
+        rows = range(b) if prior_ids is None else [_prior_row(result, p) for p in prior_ids]
         with _seeded(seed):
-            _plotPPD(pp, batch, indices=list(rows), plot_dir=plot_dir)
+            _plot_ppd(pp, batch, indices=list(rows), plot_dir=plot_dir)
 
     def plot_parameters(
         self,
@@ -2243,22 +2249,22 @@ class MetaBeta:
         to plot_parameters.  If with_prior=True and prior_params are available,
         overlays prior marginal KDEs.
         """
-        from metabeta.plotting.parameters import plotParameters as _plotParameters
-        from metabeta.utils.evaluation import makePriorPDFs
+        from metabeta.plotting.parameters import plot_parameters as _plot_parameters
+        from metabeta.utils.evaluation import make_prior_pdfs
         from metabeta.utils.results import Proposal
 
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
         if result.scale_info is None:
             raise ValueError('RouterResult has no scale_info')
-        index = _priorRow(result, prior_id)
+        index = _prior_row(result, prior_id)
 
         prop = result.proposal
         si = result.scale_info
         has_eps = prop.has_sigma_eps
 
         # (S, d), (S, q), (S, q, q)
-        ffx_orig, srfx, corr_rfx = _globalDraws(prop, index, si, 'original')
+        ffx_orig, srfx, corr_rfx = _global_draws(prop, index, si, 'original')
         parts = [ffx_orig, srfx]
         if has_eps:
             parts.append(prop.sigma_eps[index].unsqueeze(-1))  # (S, 1)
@@ -2283,12 +2289,12 @@ class MetaBeta:
         )
 
         prior_pdfs = (
-            makePriorPDFs(result, batch_index=index)
+            make_prior_pdfs(result, batch_index=index)
             if with_prior and result.prior_params is not None
             else None
         )
 
-        return _plotParameters(
+        return _plot_parameters(
             post_orig,
             prior_pdfs=prior_pdfs,
             names=names,
@@ -2314,7 +2320,7 @@ class MetaBeta:
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
-        batch_index = _priorRow(result, prior_id)
+        batch_index = _prior_row(result, prior_id)
         d = result.diagnostics or {}
         dims = (
             result.validation[batch_index]['dimensions']
@@ -2349,7 +2355,7 @@ class MetaBeta:
             if sg.get('refine_method') == 'nuts'
             else None
         )
-        return posteriorTable(
+        return posterior_table(
             result.proposal,
             result.param_names,
             formula=result.formula,
@@ -2390,9 +2396,9 @@ class MetaBeta:
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
-        proposal, bi = result.proposal, _priorRow(result, prior_id)
-        x_scale = _resolveXScale(x_scale, result.scale_info)
-        ffx, srfx, corr = _globalDraws(proposal, bi, result.scale_info, x_scale)
+        proposal, bi = result.proposal, _prior_row(result, prior_id)
+        x_scale = _resolve_x_scale(x_scale, result.scale_info)
+        ffx, srfx, corr = _global_draws(proposal, bi, result.scale_info, x_scale)
         names = result.param_names or {}
         ffx_names = names.get('ffx') or [f'ffx_{i}' for i in range(ffx.shape[-1])]
         srfx_names = names.get('sigma_rfx') or [f'rfx_{i}' for i in range(srfx.shape[-1])]
@@ -2423,12 +2429,12 @@ class MetaBeta:
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
-        bi = _priorRow(result, prior_id)
-        x_scale = _resolveXScale(x_scale, result.scale_info)
-        ffx, _, _ = _globalDraws(result.proposal, bi, result.scale_info, x_scale)  # (S, d)
+        bi = _prior_row(result, prior_id)
+        x_scale = _resolve_x_scale(x_scale, result.scale_info)
+        ffx, _, _ = _global_draws(result.proposal, bi, result.scale_info, x_scale)  # (S, d)
         rfx = result.proposal.rfx[bi].float()  # (m, S, q)
         if x_scale == 'original':
-            rfx = result.scale_info.rfxToOriginal(rfx)
+            rfx = result.scale_info.rfx_to_original(rfx)
         names = result.param_names or {}
         terms = names['sigma_rfx']  # each has a fixed effect: prepare_data refuses others
         groups = result.group_names or [str(i) for i in range(rfx.shape[0])]
@@ -2449,11 +2455,11 @@ class MetaBeta:
         Both are in the data's units, with the rows grouped as the model sees them rather than
         in the data's order.  ``seed`` works as in ``sample``.
         """
-        pp, batch = _posteriorPredictive(result)
-        bi = _priorRow(result, prior_id)
+        pp, batch = _posterior_predictive(result)
+        bi = _prior_row(result, prior_id)
         with _seeded(seed):
             y_rep = pp.sample()[bi][batch['mask_n'][bi].bool()]  # (n, S)
-        return _observedY(result, bi).cpu().numpy(), _toDataUnits(result, y_rep).cpu().numpy()
+        return _observed_y(result, bi).cpu().numpy(), _to_data_units(result, y_rep).cpu().numpy()
 
     def predict(
         self,
@@ -2482,14 +2488,14 @@ class MetaBeta:
         """
         if kind not in PREDICTION_KINDS:
             raise ValueError(f'kind must be one of {PREDICTION_KINDS}, got {kind!r}')
-        bi = _priorRow(result, prior_id)
-        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=False)
+        bi = _prior_row(result, prior_id)
+        rows = _fitted_rows(result, bi) if data is None else _new_rows(result, data, response=False)
         with _seeded(seed):
-            values = _linearPredictor(result, rows, bi, random=random)
+            values = _linear_predictor(result, rows, bi, random=random)
             if kind != 'linear':
-                family = _familyDist(result, values, bi)
+                family = _family_dist(result, values, bi)
                 values = family.mean if kind == 'mean' else family.sample()
-        return _byRow(_toDataUnits(result, values), rows.labels)
+        return _by_row(_to_data_units(result, values), rows.labels)
 
     def log_lik(
         self,
@@ -2509,14 +2515,14 @@ class MetaBeta:
         ``seed`` work as in ``predict``: a group the fit did not see draws its effects from
         N(0, Σ), once per posterior draw, so its log-likelihood varies with ``seed``.
         """
-        bi = _priorRow(result, prior_id)
-        rows = _fittedRows(result, bi) if data is None else _newRows(result, data, response=True)
+        bi = _prior_row(result, prior_id)
+        rows = _fitted_rows(result, bi) if data is None else _new_rows(result, data, response=True)
         with _seeded(seed):
-            eta = _linearPredictor(result, rows, bi, random=random)
-        log_lik = _familyDist(result, eta, bi).log_prob(rows.y.to(eta.device))  # (S, n)
+            eta = _linear_predictor(result, rows, bi, random=random)
+        log_lik = _family_dist(result, eta, bi).log_prob(rows.y.to(eta.device))  # (S, n)
         if result.scale_info is not None:  # the Gaussian's density per unit of the response
             log_lik = log_lik - math.log(result.scale_info.y_std)
-        return _byRow(log_lik, rows.labels)
+        return _by_row(log_lik, rows.labels)
 
     def bayes_factor(self, result: RouterResult, reference: RouterResult) -> pd.DataFrame:
         """Return the Bayes factor (BF) of ``result``'s model over ``reference``'s, per prior.
@@ -2528,7 +2534,7 @@ class MetaBeta:
         """
         if result.evidence is None or reference.evidence is None:
             raise ValueError('bayes_factor needs results of sample(evidence=True)')
-        y, y_ref = _observedY(result, 0), _observedY(reference, 0)
+        y, y_ref = _observed_y(result, 0), _observed_y(reference, 0)
         if y.shape != y_ref.shape or not torch.allclose(y.sort().values, y_ref.sort().values):
             raise ValueError(
                 'a Bayes factor compares models of the same data; these results differ'
@@ -2540,10 +2546,10 @@ class MetaBeta:
             {
                 'log BF': log_bf,
                 'BF': np.exp(log_bf),
-                'strength': [_bfStrength(b) for b in log_bf],
+                'strength': [_bf_strength(b) for b in log_bf],
                 'PSIS k̂': np.maximum(result.evidence['psis_k'], reference.evidence['psis_k']),
             },
-            index=pd.Index(_priorLabels(rows.validation), name='prior'),
+            index=pd.Index(_prior_labels(rows.validation), name='prior'),
         )
 
     def rfx_summary(
@@ -2563,18 +2569,18 @@ class MetaBeta:
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
-        batch_index = _priorRow(result, prior_id)
+        batch_index = _prior_row(result, prior_id)
         fmt = 'github'
         alpha = (1 - ci) / 2
         lo_pct = f'{alpha * 100:g}%'
         hi_pct = f'{(1 - alpha) * 100:g}%'
 
         names = result.param_names or {}
-        x_scale = _resolveXScale(x_scale, result.scale_info)
-        _, sigma_rfx, _ = _globalDraws(result.proposal, batch_index, result.scale_info, x_scale)
+        x_scale = _resolve_x_scale(x_scale, result.scale_info)
+        _, sigma_rfx, _ = _global_draws(result.proposal, batch_index, result.scale_info, x_scale)
         rfx = result.proposal.rfx[batch_index].float()  # (m, S, q)
         if x_scale == 'original':
-            rfx = result.scale_info.rfxToOriginal(rfx)
+            rfx = result.scale_info.rfx_to_original(rfx)
         m, _, q_model = rfx.shape
         srfx_names = names.get('sigma_rfx') or [f'rfx_{i}' for i in range(q_model)]
         n_rfx = len(srfx_names)
@@ -2641,16 +2647,16 @@ class MetaBeta:
         return '\n'.join(parts)
 
 
-def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> list[tuple]:
+def _prior_rows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> list[tuple]:
     """prior_table's rows of one model dataset: its priors in the formula's order, mapped to
-    the data's units (ScaleInfo.priorToOriginal), and the means each holds at (_heldAt)."""
+    the data's units (ScaleInfo.prior_to_original), and the means each holds at (_held_at)."""
     si = metadata.scale_info
     ffx_names, rfx_names = metadata.param_names['ffx'], metadata.param_names['sigma_rfx']
     keys = ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps')
     values = {key: np.asarray(dataset[key], dtype=float) for key in keys if key in dataset}
     for key in ('nu_ffx', 'tau_ffx'):  # the model's order -> the formula's
         values[key] = values[key][metadata.ffx_order]
-    values = si.priorToOriginal(values)
+    values = si.prior_to_original(values)
     label = dataset['_router_prior_name'].item() if '_router_prior_name' in dataset else index
 
     def row(name, family, loc, scale, held=(), eta=np.nan) -> tuple:
@@ -2658,14 +2664,14 @@ def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> l
         at = f'mean {", ".join(held)}' if held else ''
         return (label, name, family, loc, scale, df, eta, at)
 
-    M, A = si.ffxMap(), si.rfxMap()
+    M, A = si.ffx_map(), si.rfx_map()
     family = FFX_FAMILIES[int(dataset['family_ffx'])]
     rows = [
-        row(name, family, values['nu_ffx'][i], values['tau_ffx'][i], _heldAt(M[i], i, ffx_names))
+        row(name, family, values['nu_ffx'][i], values['tau_ffx'][i], _held_at(M[i], i, ffx_names))
         for i, name in enumerate(ffx_names)
     ]
     family = SIGMA_FAMILIES[int(dataset['family_sigma_rfx'])]
-    held_rfx = [_heldAt(A[j], j, rfx_names) for j in range(len(rfx_names))]
+    held_rfx = [_held_at(A[j], j, rfx_names) for j in range(len(rfx_names))]
     rows += [
         row(f'σ_{name}', family, 0.0, values['tau_rfx'][j], held_rfx[j])
         for j, name in enumerate(rfx_names)
@@ -2685,16 +2691,16 @@ def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> l
     return rows
 
 
-def _hasUnits(data: Any) -> bool:
+def _has_units(data: Any) -> bool:
     """Whether ``data`` carries the scale information that priors in its units need."""
     if isinstance(data, pd.DataFrame):
         return True
     if isinstance(data, (str, Path)):
         return Path(data).suffix == '.parquet'
-    return isinstance(data, Mapping) and isPreprocessedDict(data) and 'x_means' in data
+    return isinstance(data, Mapping) and is_preprocessed_dict(data) and 'x_means' in data
 
 
-def _resolveXScale(x_scale: str, scale_info: 'ScaleInfo | None') -> str:
+def _resolve_x_scale(x_scale: str, scale_info: 'ScaleInfo | None') -> str:
     """The scale a summary can print: 'original' needs the preprocessing's scale info."""
     if x_scale == 'original' and scale_info is None:
         warnings.warn(
@@ -2707,7 +2713,7 @@ def _resolveXScale(x_scale: str, scale_info: 'ScaleInfo | None') -> str:
     return x_scale
 
 
-def _asContainer(data: Any) -> list[Hashable] | None:
+def _as_container(data: Any) -> list[Hashable] | None:
     """The labels (indices or keys) of a list, tuple or dict of DataFrames; None for one
     dataset."""
     if isinstance(data, (list, tuple)):
@@ -2729,19 +2735,19 @@ def _asContainer(data: Any) -> list[Hashable] | None:
     return labels
 
 
-def _cutChunks(
+def _cut_chunks(
     items: dict[Hashable, _Prepared], order: list[Hashable], *, draws: int, max_rows: int
 ) -> list[list[tuple[Hashable, int, int]]]:
     """Chunks over the items' rows in ``order`` as (label, start, end) slices, cut by
-    ``chunkRows``: a chunk never mixes submodels, and a dataset's rows may span chunks."""
+    ``chunk_rows``: a chunk never mixes submodels, and a dataset's rows may span chunks."""
     chunks: list[list[tuple[Hashable, int, int]]] = []
     for _, run in itertools.groupby(order, key=lambda label: items[label].routes[0]):
         labels = list(run)
         rows = [(label, i) for label in labels for i in range(items[label].rows)]
-        sizes = [rowSizes(items[label].batch['mask_n']) for label in labels]
+        sizes = [row_sizes(items[label].batch['mask_n']) for label in labels]
         m = np.concatenate([m_i for m_i, _ in sizes])
         n = np.concatenate([n_i for _, n_i in sizes])
-        for start, end in chunkRows(m, n, draws=draws, max_rows=max_rows):
+        for start, end in chunk_rows(m, n, draws=draws, max_rows=max_rows):
             chunk = []
             for label, cells in itertools.groupby(rows[start:end], key=lambda row: row[0]):
                 index = [i for _, i in cells]
@@ -2750,7 +2756,7 @@ def _cutChunks(
     return chunks
 
 
-def _poolSize(n_samples: int, method: str | None) -> int:
+def _pool_size(n_samples: int, method: str | None) -> int:
     """Flow draws per row: IMH consumes the first ``IMH_BURNIN`` steps of each chain, so it
     over-draws the pool to hand back exactly ``n_samples`` post-burn-in draws."""
     if method == 'imh':
@@ -2758,7 +2764,7 @@ def _poolSize(n_samples: int, method: str | None) -> int:
     return n_samples
 
 
-def _posteriorPredictive(
+def _posterior_predictive(
     result: RouterResult,
 ) -> tuple[torch.distributions.Distribution, dict[str, torch.Tensor]]:
     """A result's posterior predictive on the model's standardized scale, and its batch on the
@@ -2766,10 +2772,10 @@ def _posteriorPredictive(
     if result._model_draws is None or result.batch is None:
         raise ValueError('result has no posterior predictive; call sample() first')
     draws = result._model_draws
-    # a copy: toDevice moves the tensors of the dict it gets
-    batch = toDevice(dict(result.batch), draws.samples_g.device)
+    # a copy: to_device moves the tensors of the dict it gets
+    batch = to_device(dict(result.batch), draws.samples_g.device)
     lf = int(batch['likelihood_family'].flatten()[0].item())
-    return _predictive.getPosteriorPredictive(draws, batch, likelihood_family=lf), batch
+    return _predictive.get_posterior_predictive(draws, batch, likelihood_family=lf), batch
 
 
 @dataclass
@@ -2785,11 +2791,11 @@ class _Rows:
     labels: pd.Series
 
 
-def _fittedRows(result: RouterResult, row: int) -> _Rows:
+def _fitted_rows(result: RouterResult, row: int) -> _Rows:
     """The rows a batch row was fitted on, in the batch's order (grouped)."""
     if result._model_draws is None or result.batch is None:
         raise ValueError('result has no draws to predict from; call sample() first')
-    mask = _rowMask(result, row)  # (m, n_i)
+    mask = _row_mask(result, row)  # (m, n_i)
     n = int(mask.sum())
     labels = result._rows if result._rows is not None else pd.Series(range(n), index=range(n))
     return _Rows(
@@ -2801,21 +2807,21 @@ def _fittedRows(result: RouterResult, row: int) -> _Rows:
     )
 
 
-def _newRows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Rows:
+def _new_rows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Rows:
     """New rows through the fit's preprocessor and product centering, in the model's layout;
     a group the fit did not see gets an index past the fit's groups."""
     if result.preprocessor is None:
         raise ValueError('new data need a result of a DataFrame call')
     df = data.copy()
     df.columns = df.columns.str.lower()
-    target = parseFormula(result.formula).target or 'y'
+    target = parse_formula(result.formula).target or 'y'
     if response and (target not in df.columns or df[target].isna().any()):
         name = result.formula.split('~')[0].strip() if result.formula else 'y'
         raise ValueError(f'log_lik needs the response {name} in every row')
     df = df.rename(columns={target: 'y'})
     out = result.preprocessor.transform(df)
     n = len(out['rows'])
-    # the design by column name, products centered and scaled as in the fit (buildProducts)
+    # the design by column name, products centered and scaled as in the fit (build_products)
     columns = {name.lower(): out['X'][:, j] for j, name in enumerate(out['columns'])}
     columns['intercept'] = np.ones(n)
     for a, b, m, s in result.scale_info.products:
@@ -2842,7 +2848,7 @@ def _newRows(result: RouterResult, data: pd.DataFrame, *, response: bool) -> _Ro
     )
 
 
-def _linearPredictor(result: RouterResult, rows: _Rows, row: int, *, random: bool) -> torch.Tensor:
+def _linear_predictor(result: RouterResult, rows: _Rows, row: int, *, random: bool) -> torch.Tensor:
     """(S, n) linear predictors on the model's standardized scale: X β plus, unless ``random`` is
     False, Z b of each row's group."""
     draws = result._model_draws
@@ -2853,12 +2859,12 @@ def _linearPredictor(result: RouterResult, rows: _Rows, row: int, *, random: boo
         unseen = int(rows.groups.max()) + 1 - effects.shape[0]
         if unseen > 0:
             q = len(result.param_names['sigma_rfx'])
-            effects = torch.cat([effects, _populationDraws(draws, row, unseen, q)])
+            effects = torch.cat([effects, _population_draws(draws, row, unseen, q)])
         eta = eta + torch.einsum('nq,nsq->sn', rows.Z.to(device), effects[rows.groups.to(device)])
     return eta
 
 
-def _populationDraws(draws: Proposal, row: int, k: int, q: int) -> torch.Tensor:
+def _population_draws(draws: Proposal, row: int, k: int, q: int) -> torch.Tensor:
     """(k, S, q_padded) effects of k groups the fit did not see: per posterior draw, one draw
     from N(0, Σ) of that draw."""
     sigma = draws.sigma_rfx[row][:, :q]  # (S, q)
@@ -2869,36 +2875,36 @@ def _populationDraws(draws: Proposal, row: int, k: int, q: int) -> torch.Tensor:
     return torch.nn.functional.pad(sigma * eps, (0, draws.rfx.shape[-1] - q))
 
 
-def _familyDist(
+def _family_dist(
     result: RouterResult, eta: torch.Tensor, row: int
 ) -> torch.distributions.Distribution:
     """The family of a result's batch row at the linear predictors eta (S, n), on the model's
     standardized scale."""
     draws = result._model_draws
     sigma = draws.sigma_eps[row].unsqueeze(-1) if draws.has_sigma_eps else None  # (S, 1)
-    return familyDist(eta, sigma, int(result.batch['likelihood_family'].flatten()[0].item()))
+    return family_dist(eta, sigma, int(result.batch['likelihood_family'].flatten()[0].item()))
 
 
-def _byRow(values: torch.Tensor, labels: pd.Series) -> pd.DataFrame:
+def _by_row(values: torch.Tensor, labels: pd.Series) -> pd.DataFrame:
     """(S, n) values in the rows' prepared order ↦ a DataFrame in the data's order, one column
     per row, named by its label."""
     order = np.argsort(labels.index.to_numpy(), kind='stable')
     return pd.DataFrame(values.cpu().numpy()[:, order], columns=labels.iloc[order].to_numpy())
 
 
-def _sliceRows(out: Any, start: int, end: int) -> Any:
+def _slice_rows(out: Any, start: int, end: int) -> Any:
     """Rows [start, end) of a chunk's output: the proposal and its per-row arrays (numpy or
     torch, nested dicts included); scalars and None pass through."""
     if isinstance(out, Proposal):
         return out.slice_b(start, end)
     if isinstance(out, dict):
-        return {key: _sliceRows(value, start, end) for key, value in out.items()}
+        return {key: _slice_rows(value, start, end) for key, value in out.items()}
     if (torch.is_tensor(out) or isinstance(out, np.ndarray)) and out.ndim:
         return out[start:end]
     return out
 
 
-def _joinRows(parts: list[dict[str, Any]]) -> dict[str, Any]:
+def _join_rows(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """Concatenate the chunks' proposals and per-row arrays (numpy or torch, nested dicts
     included) along the row axis; scalars and None are the same in every chunk and come from the
     first."""
@@ -2906,10 +2912,10 @@ def _joinRows(parts: list[dict[str, Any]]) -> dict[str, Any]:
     for key, first in parts[0].items():
         values = [part[key] for part in parts]
         if isinstance(first, Proposal):
-            # one part passes through whole: concatProposalsBatch drops tpd and reff
-            out[key] = first if len(values) == 1 else concatProposalsBatch(values)
+            # one part passes through whole: concat_proposals_batch drops tpd and reff
+            out[key] = first if len(values) == 1 else concat_proposals_batch(values)
         elif isinstance(first, dict):
-            out[key] = _joinRows(values)
+            out[key] = _join_rows(values)
         elif torch.is_tensor(first) and first.ndim:
             out[key] = torch.cat(values)
         elif isinstance(first, np.ndarray) and first.ndim:
@@ -2919,14 +2925,14 @@ def _joinRows(parts: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _rowLabels(items: list[_Prepared], *, with_dataset: bool) -> list[Any]:
+def _row_labels(items: list[_Prepared], *, with_dataset: bool) -> list[Any]:
     """How the warnings name each row, in the items' order: by its dataset label, or by the
     pair of dataset label and prior (its name, else its index) when a dataset has several
     priors.  A single dataset drops the dataset half, so its rows read as its priors."""
     several = any(item.rows > 1 for item in items)
     labels = []
     for item in items:
-        for prior in _priorLabels(item.validation):
+        for prior in _prior_labels(item.validation):
             if not with_dataset:
                 labels.append(prior)
             else:
@@ -2934,7 +2940,7 @@ def _rowLabels(items: list[_Prepared], *, with_dataset: bool) -> list[Any]:
     return labels
 
 
-def _priorLabels(validation: list[dict[str, Any]]) -> list[Any]:
+def _prior_labels(validation: list[dict[str, Any]]) -> list[Any]:
     """Each row's prior by its name, else its index."""
     return [
         entry['index'] if entry.get('prior_name') is None else entry['prior_name']
@@ -2942,16 +2948,16 @@ def _priorLabels(validation: list[dict[str, Any]]) -> list[Any]:
     ]
 
 
-def _flagRows(results: list[RouterResult], attr: str) -> dict[str, Any] | None:
+def _flag_rows(results: list[RouterResult], attr: str) -> dict[str, Any] | None:
     """The results' safeguards or evidence joined row by row for the warnings, which read the
     per-row vectors only (``ess`` is (rows, globals) and differs in width across submodels)."""
     parts = [getattr(result, attr) for result in results]
     if parts[0] is None:
         return None
-    return _joinRows([{k: v for k, v in part.items() if np.ndim(v) <= 1} for part in parts])
+    return _join_rows([{k: v for k, v in part.items() if np.ndim(v) <= 1} for part in parts])
 
 
-def _groupNotes(items: list[_Prepared], *, with_dataset: bool) -> list[Note]:
+def _group_notes(items: list[_Prepared], *, with_dataset: bool) -> list[Note]:
     """The items' notes, one per message, each followed by the datasets that raised it (after
     the text, so a ``message=`` filter still matches); a single dataset is not named."""
     who: dict[Note, list[Hashable]] = {}
@@ -2966,13 +2972,13 @@ def _groupNotes(items: list[_Prepared], *, with_dataset: bool) -> list[Note]:
     ]
 
 
-def _warnNotes(notes: Sequence[Note]) -> None:
+def _warn_notes(notes: Sequence[Note]) -> None:
     """Emit the notes, attributed to the caller's line."""
     for category, message in notes:
         warnings.warn(message, category, skip_file_prefixes=INTERNAL_PREFIXES)
 
 
-def _routingFlags(validation: list[dict[str, Any]]) -> dict[str, np.ndarray]:
+def _routing_flags(validation: list[dict[str, Any]]) -> dict[str, np.ndarray]:
     """(rows,) where each row lies outside what its submodel was trained on, from its validation
     entry: its prior ('prior_flag', values in 'prior_outside') and its size ('size_flag', values
     in 'size_outside')."""
@@ -2993,7 +2999,7 @@ def _listed(labels: list[Any]) -> str:
     return f'{str(labels[:LISTED_ROWS])[:-1]}, ... {len(labels)} in all]'
 
 
-def _priorRow(result: RouterResult, prior_id: int | str) -> int:
+def _prior_row(result: RouterResult, prior_id: int | str) -> int:
     """The row of ``prior_id`` in ``result``: its index, or the name the prior had in
     ``sample(priors={name: ...})`` (#32)."""
     if not isinstance(prior_id, str):
@@ -3017,21 +3023,21 @@ def _seeded(seed: int | None) -> Iterator[None]:
         yield
 
 
-def _rowMask(result: RouterResult, row: int) -> torch.Tensor:
+def _row_mask(result: RouterResult, row: int) -> torch.Tensor:
     """Which (group, slot) cells of a batch row hold data, as a boolean (m, n_i) mask."""
     return result.batch['mask_n'][row].bool()
 
 
-def _toDataUnits(result: RouterResult, y: torch.Tensor) -> torch.Tensor:
+def _to_data_units(result: RouterResult, y: torch.Tensor) -> torch.Tensor:
     """Responses on the data's scale: the Gaussian response is standardized in the batch, and
     the scale info of the other families holds mean 0 and SD 1."""
     si = result.scale_info
     return y if si is None else y * si.y_std + si.y_mean
 
 
-def _observedY(result: RouterResult, row: int) -> torch.Tensor:
+def _observed_y(result: RouterResult, row: int) -> torch.Tensor:
     """A batch row's observed responses (n,) in the data's units, grouped as in the batch."""
-    return _toDataUnits(result, result.batch['y'][row][_rowMask(result, row)].float())
+    return _to_data_units(result, result.batch['y'][row][_row_mask(result, row)].float())
 
 
 # Kass and Raftery (1995), JASA 90:773, p. 777: upper BF bounds of each grade of evidence;
@@ -3039,13 +3045,13 @@ def _observedY(result: RouterResult, row: int) -> torch.Tensor:
 BF_STRENGTH = ((3, 'weak'), (20, 'positive'), (150, 'strong'))
 
 
-def _bfStrength(log_bf: float) -> str:
+def _bf_strength(log_bf: float) -> str:
     """How strongly a Bayes factor favors one of its two models, either way (#33)."""
     bf = math.exp(abs(log_bf))
     return next((label for bound, label in BF_STRENGTH if bf < bound), 'very strong')
 
 
-def _globalDraws(
+def _global_draws(
     proposal: 'Proposal', batch_index: int, scale_info: 'ScaleInfo | None', x_scale: str
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """One dataset's fixed-effect, random-effect SD and correlation draws on the scale a summary
@@ -3056,11 +3062,11 @@ def _globalDraws(
     corr_b = corr[batch_index].float() if corr is not None else None  # (S, q, q)
     if x_scale == 'original':
         ffx = scale_info.to_original_scale(ffx)
-        srfx, corr_b = scale_info.sdCorrToOriginal(srfx, corr_b)
+        srfx, corr_b = scale_info.sd_corr_to_original(srfx, corr_b)
     return ffx, srfx, corr_b
 
 
-def _priorStr(priors: Any) -> str:
+def _prior_str(priors: Any) -> str:
     if priors is None:
         return 'default'
     if isinstance(priors, str):
@@ -3075,7 +3081,7 @@ def _priorStr(priors: Any) -> str:
 SIGMA_PRIOR_SYMBOL = {'halfnormal': 'HN', 'halfstudent': 'HT₅', 'exponential': 'Exp'}
 
 
-def _buildPriorLines(
+def _build_prior_lines(
     ffx_names: list[str],
     srfx_names: list[str],
     prior_params: dict[str, np.ndarray],
@@ -3093,7 +3099,7 @@ def _buildPriorLines(
       Intercept location remains 0 (model is centred at mean y).
 
     - Original (x_scale='original', the default): each line describes the displayed parameter
-      (ScaleInfo.ffxPriorToOriginal): a slope's prior is scaled by σ_y/σ_{x_k}, the intercept
+      (ScaleInfo.ffx_prior_to_original): a slope's prior is scaled by σ_y/σ_{x_k}, the intercept
       at X = 0 collects the slopes' priors, and a main effect collects its products'.  A random
       slope's SD prior is scaled the same way.  Where the pushforward has no closed form (a
       Student-t coefficient whose row of the map mixes in others; a random-effect SD whose row
@@ -3105,7 +3111,7 @@ def _buildPriorLines(
     lines: list[str] = []
     n_ffx, n_rfx = len(ffx_names), len(srfx_names)
 
-    # the summary prints the draws in y units on both scales (MetaBeta._rescaleProposal), so the
+    # the summary prints the draws in y units on both scales (MetaBeta._rescale_proposal), so the
     # priors follow; the original scale also maps them to X units and moves the intercept to X = 0
     rescale = x_scale == 'original' and scale_info is not None
     y_std = scale_info.y_std if scale_info is not None else 1.0
@@ -3117,16 +3123,16 @@ def _buildPriorLines(
         fam = FFX_FAMILIES[fam_id] if fam_id < len(FFX_FAMILIES) else 'normal'
         locs, scales, notes = nu * y_std, tau * y_std, [''] * n_ffx
         if rescale:
-            locs, scales = scale_info.ffxPriorToOriginal(nu, tau)
-            M = scale_info.ffxMap()
+            locs, scales = scale_info.ffx_prior_to_original(nu, tau)
+            M = scale_info.ffx_map()
             for i, name in enumerate(ffx_names):
-                held = _heldAt(M[i], i, ffx_names)
+                held = _held_at(M[i], i, ffx_names)
                 if fam != 'normal' and held:
                     # a sum of Student-t terms is no Student-t: state the specified prior
                     y_mean = scale_info.y_mean if name == 'Intercept' else 0.0
                     locs[i] = nu[i] * M[i, i] * y_std + y_mean
                     scales[i] = tau[i] * abs(M[i, i]) * y_std
-                    notes[i] = _atMean(held)
+                    notes[i] = _at_mean(held)
         symbol = 'N' if fam == 'normal' else 't₅'
         for name, loc_j, scale_j, note in zip(ffx_names, locs, scales, notes):
             loc = f'{loc_j:.4g}' if abs(loc_j) > 1e-9 else '0'
@@ -3141,20 +3147,20 @@ def _buildPriorLines(
         )
         fam = SIGMA_FAMILIES[fam_id] if fam_id < len(SIGMA_FAMILIES) else 'halfnormal'
         # σ_rfx is always displayed in y units; in original mode an effect whose row of
-        # ScaleInfo.rfxMap has one entry A_jj has its SD scaled by |A_jj| (1/s_j for a slope),
+        # ScaleInfo.rfx_map has one entry A_jj has its SD scaled by |A_jj| (1/s_j for a slope),
         # and a row that mixes effects keeps the specified prior, as do the correlations, at the
         # means it holds at
-        A = scale_info.rfxMap() if rescale else np.eye(n_rfx)
-        held = [_heldAt(A[j], j, srfx_names) for j in range(n_rfx)]
+        A = scale_info.rfx_map() if rescale else np.eye(n_rfx)
+        held = [_held_at(A[j], j, srfx_names) for j in range(n_rfx)]
         for j, name in enumerate(srfx_names):
             tau_j = float(tau_r[j]) * y_std * abs(A[j, j])
-            note = _atMean(held[j])
+            note = _at_mean(held[j])
             lines.append(f'  σ_{name} ~ {SIGMA_PRIOR_SYMBOL[fam]}({tau_j:.4g}){note}')
         if 'eta_rfx' in prior_params and n_rfx > 1:
             eta = float(prior_params['eta_rfx'][batch_index])
             if eta > 0:
                 corr_held = {name for names in held for name in names}
-                note = _atMean([name for name in srfx_names if name in corr_held])
+                note = _at_mean([name for name in srfx_names if name in corr_held])
                 lines.append(f'  Corr ~ LKJ({eta:.2g}){note}')
 
     if 'tau_eps' in prior_params:
@@ -3170,20 +3176,20 @@ def _buildPriorLines(
     return lines
 
 
-def _atMean(predictors: list[str]) -> str:
+def _at_mean(predictors: list[str]) -> str:
     """Where a prior line without closed form applies: at the means of `predictors`."""
     return f' at mean {", ".join(predictors)}' if predictors else ''
 
 
-def _heldAt(row: np.ndarray, i: int, names: list[str]) -> list[str]:
+def _held_at(row: np.ndarray, i: int, names: list[str]) -> list[str]:
     """The predictors at whose means coefficient i is read, if `row`, its row of a map to the
-    original scale (ScaleInfo.ffxMap or rfxMap), mixes in other coefficients: those the mixing
+    original scale (ScaleInfo.ffx_map or rfx_map), mixes in other coefficients: those the mixing
     columns stand for, a product 'a:b' for a and b, other than i's own."""
     held = {f for k in np.flatnonzero(row) if k != i for f in names[k].split(':')} - {names[i]}
     return [name for name in names if name in held]
 
 
-def posteriorTable(
+def posterior_table(
     proposal: 'Proposal',
     param_names: dict[str, list[str]] | None = None,
     *,
@@ -3223,8 +3229,8 @@ def posteriorTable(
     lo_pct = f'{alpha * 100:g}%'
     hi_pct = f'{(1 - alpha) * 100:g}%'
 
-    x_scale = _resolveXScale(x_scale, scale_info)
-    ffx, srfx, corr_b = _globalDraws(proposal, batch_index, scale_info, x_scale)
+    x_scale = _resolve_x_scale(x_scale, scale_info)
+    ffx, srfx, corr_b = _global_draws(proposal, batch_index, scale_info, x_scale)
     S = ffx.shape[0]
 
     names = param_names or {}
@@ -3252,7 +3258,7 @@ def posteriorTable(
         tau_arr = prior_params['tau_ffx'][batch_index, :n_ffx_active].astype(float)
         if x_scale == 'original':
             nu_arr = prior_params['nu_ffx'][batch_index, :n_ffx_active]
-            tau_arr = scale_info.ffxPriorToOriginal(nu_arr, tau_arr)[1]
+            tau_arr = scale_info.ffx_prior_to_original(nu_arr, tau_arr)[1]
         elif scale_info is not None:
             tau_arr = tau_arr * scale_info.y_std
         if 'family_ffx' in prior_params:
@@ -3284,7 +3290,7 @@ def posteriorTable(
     if x_scale == 'standardized':
         parts.append('Scale:    standardized covariates')
     prior_lines = (
-        _buildPriorLines(
+        _build_prior_lines(
             ffx_names,
             srfx_names,
             prior_params,

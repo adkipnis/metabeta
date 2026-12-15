@@ -18,12 +18,12 @@ MODEL_CONFIG_DIR = METABETA_DIR / 'configs' / 'models'
 CHECKPOINT_DIR = OUTPUTS_DIR / 'checkpoints'
 
 
-def experimentResultsPath(*parts: str) -> Path:
+def experiment_results_path(*parts: str) -> Path:
     """Return a path under the shared experiments/results directory."""
     return RESULTS_DIR.joinpath(*parts)
 
 
-def evaluationConfigPath(name: str | Path) -> Path:
+def evaluation_config_path(name: str | Path) -> Path:
     """Return an evaluation config path from either a name or explicit path."""
     path = Path(name)
     if path.suffix:
@@ -31,42 +31,42 @@ def evaluationConfigPath(name: str | Path) -> Path:
     return EVALUATION_CONFIG_DIR / f'{path.name}.yaml'
 
 
-def dataDir(data_id: str) -> Path:
+def data_dir(data_id: str) -> Path:
     """Return the output directory for a generated dataset id."""
     return DATA_DIR / data_id
 
 
-def dataFilePath(data_id: str, partition: str = 'test', epoch: int = 0) -> Path:
+def data_file_path(data_id: str, partition: str = 'test', epoch: int = 0) -> Path:
     """Return a generated dataset file path."""
-    from metabeta.utils.names import datasetFilename
+    from metabeta.utils.names import dataset_filename
 
-    return dataDir(data_id) / datasetFilename(partition, epoch)
+    return data_dir(data_id) / dataset_filename(partition, epoch)
 
 
-def modelConfigPath(model_id: str) -> Path:
+def model_config_path(model_id: str) -> Path:
     """Return the model YAML path for a model id."""
     return MODEL_CONFIG_DIR / f'{model_id}.yaml'
 
 
-def checkpointFilePath(checkpoint_dir: str | Path, prefix: str) -> Path:
+def checkpoint_file_path(checkpoint_dir: str | Path, prefix: str) -> Path:
     """Return a checkpoint file path."""
     return Path(checkpoint_dir) / f'{prefix}.pt'
 
 
-def loadModelConfig(cfg: Namespace | dict[str, Any]):
+def load_model_config(cfg: Namespace | dict[str, Any]):
     """Load an ApproximatorConfig from an experiment namespace or dict."""
-    from metabeta.utils.config import modelFromYaml
+    from metabeta.utils.config import model_from_yaml
 
     values = vars(cfg) if isinstance(cfg, Namespace) else cfg
-    return modelFromYaml(
-        modelConfigPath(values['model_id']),
+    return model_from_yaml(
+        model_config_path(values['model_id']),
         d_ffx=values['max_d'],
         d_rfx=values['max_q'],
         likelihood_family=values.get('likelihood_family', 0),
     )
 
 
-def loadApproximator(
+def load_approximator(
     cfg: Namespace | dict[str, Any],
     device: torch.device,
     checkpoint_dir: str | Path,
@@ -77,10 +77,10 @@ def loadApproximator(
     """Build an Approximator and restore checkpoint weights."""
     from metabeta.models.approximator import Approximator
 
-    model = Approximator(loadModelConfig(cfg)).to(device)
+    model = Approximator(load_model_config(cfg)).to(device)
     model.eval()
 
-    path = checkpointFilePath(checkpoint_dir, prefix)
+    path = checkpoint_file_path(checkpoint_dir, prefix)
     assert path.exists(), f'checkpoint not found: {path}'
     payload = torch.load(path, map_location=device, weights_only=False)
     model.load_state_dict(payload['model_state'])

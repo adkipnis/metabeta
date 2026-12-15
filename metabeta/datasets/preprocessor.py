@@ -10,7 +10,7 @@ from sklearn.preprocessing import OneHotEncoder
 
 from metabeta.utils.preprocessing import (
     NumericTransformer,
-    checkCountLike,
+    check_count_like,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,13 +87,13 @@ def numerical(df: pd.DataFrame) -> pd.Index:
 # ---------------------------------------------------------------------------
 
 
-def _sentinelReplace(df: pd.DataFrame, sentinels: list[float]) -> pd.DataFrame:
+def _sentinel_replace(df: pd.DataFrame, sentinels: list[float]) -> pd.DataFrame:
     for s in sentinels:
         df = df.replace(s, np.nan)
     return df
 
 
-def _dropHeavyColumns(df: pd.DataFrame, col_miss_threshold: float = 0.25) -> pd.DataFrame:
+def _drop_heavy_columns(df: pd.DataFrame, col_miss_threshold: float = 0.25) -> pd.DataFrame:
     """Drop columns whose fraction of missing values exceeds col_miss_threshold."""
     miss_frac = df.isnull().mean()
     heavy = miss_frac[miss_frac > col_miss_threshold].index.tolist()
@@ -103,7 +103,7 @@ def _dropHeavyColumns(df: pd.DataFrame, col_miss_threshold: float = 0.25) -> pd.
     return df
 
 
-def _computeWinsorBounds(
+def _compute_winsor_bounds(
     df: pd.DataFrame, threshold: float = 4.0
 ) -> dict[str, tuple[float, float]]:
     """Compute per-column winsorization bounds (mean ± threshold * std) on numeric columns."""
@@ -120,7 +120,7 @@ def _computeWinsorBounds(
     return bounds
 
 
-def _applyWinsor(df: pd.DataFrame, bounds: dict[str, tuple[float, float]]) -> pd.DataFrame:
+def _apply_winsor(df: pd.DataFrame, bounds: dict[str, tuple[float, float]]) -> pd.DataFrame:
     """Clip numeric columns to pre-computed winsorization bounds."""
     for col, (lo, hi) in bounds.items():
         if col in df.columns:
@@ -128,7 +128,7 @@ def _applyWinsor(df: pd.DataFrame, bounds: dict[str, tuple[float, float]]) -> pd
     return df
 
 
-def _computeImputeStats(
+def _compute_impute_stats(
     df: pd.DataFrame,
     groups: np.ndarray | None,
     numeric_cols: list[str],
@@ -163,7 +163,7 @@ def _computeImputeStats(
     return num_stats, cat_stats
 
 
-def _applyImputation(
+def _apply_imputation(
     df: pd.DataFrame,
     groups: np.ndarray | None,
     num_stats: dict[str, dict],
@@ -202,7 +202,7 @@ def _applyImputation(
 # ---------------------------------------------------------------------------
 
 
-def coerceTargetToNumeric(y: pd.Series) -> tuple[np.ndarray, bool]:
+def coerce_target_to_numeric(y: pd.Series) -> tuple[np.ndarray, bool]:
     if len(y) == 0:
         raise ValueError('Target y is empty.')
 
@@ -240,7 +240,7 @@ def coerceTargetToNumeric(y: pd.Series) -> tuple[np.ndarray, bool]:
     raise ValueError(f'Cannot convert target y to numeric. dtype={y.dtype}, sample=[{sample}]')
 
 
-def detectYType(y: np.ndarray, y_is_binary: bool, is_multiclass: bool = False) -> str:
+def detect_y_type(y: np.ndarray, y_is_binary: bool, is_multiclass: bool = False) -> str:
     """Return 'binary', 'count', 'continuous', or 'multiclass'."""
     if y_is_binary:
         return 'binary'
@@ -249,7 +249,7 @@ def detectYType(y: np.ndarray, y_is_binary: bool, is_multiclass: bool = False) -
     finite = y[np.isfinite(y)]
     if len(finite) == 0:
         return 'continuous'
-    is_count = checkCountLike(finite.reshape(-1, 1), axis=0)[0]
+    is_count = check_count_like(finite.reshape(-1, 1), axis=0)[0]
     # Integer arrays whose minimum is above 0 are more likely to be discretised
     # measurements (scores, ratings, diameters) than genuine event counts; only
     # classify as 'count' when values start at zero.
@@ -258,7 +258,7 @@ def detectYType(y: np.ndarray, y_is_binary: bool, is_multiclass: bool = False) -
     return 'count' if is_count else 'continuous'
 
 
-def detectMulticlassY(y: pd.Series) -> bool:
+def detect_multiclass_y(y: pd.Series) -> bool:
     """Return True if y is a non-numeric string column with more than 2 unique values.
 
     Used to identify multiclass classification targets (e.g. PMLB datasets where
@@ -283,7 +283,7 @@ def detectMulticlassY(y: pd.Series) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def detectGroupCandidates(
+def detect_group_candidates(
     df: pd.DataFrame,
     min_groups: int = 5,
     max_frac_unique: float = 0.5,
@@ -384,19 +384,19 @@ def detectGroupCandidates(
 # ---------------------------------------------------------------------------
 
 
-def _corrFilter(df: pd.DataFrame, threshold: float = 0.95) -> tuple[pd.DataFrame, set[str]]:
+def _corr_filter(df: pd.DataFrame, threshold: float = 0.95) -> tuple[pd.DataFrame, set[str]]:
     """Drop one column from each highly correlated pair (|r| > threshold).
 
     Greedy: at each step, remove the column with the higher mean absolute
     correlation to all remaining columns.
     """
-    dropped = _correlatedColumnsToDrop(df, threshold=threshold)
+    dropped = _correlated_columns_to_drop(df, threshold=threshold)
     if dropped:
         logger.warning(f'Dropping correlated columns {sorted(dropped)}.')
     return df.drop(columns=list(dropped)), dropped
 
 
-def _correlatedColumnsToDrop(df: pd.DataFrame, threshold: float = 0.95) -> set[str]:
+def _correlated_columns_to_drop(df: pd.DataFrame, threshold: float = 0.95) -> set[str]:
     num_cols = numerical(df).tolist()
     if len(num_cols) < 2:
         return set()
@@ -432,7 +432,7 @@ def _correlatedColumnsToDrop(df: pd.DataFrame, threshold: float = 0.95) -> set[s
 # ---------------------------------------------------------------------------
 
 
-def lumpCategories(
+def lump_categories(
     series: pd.Series,
     max_categories: int = 10,
     min_prevalence: float = 0.05,
@@ -560,7 +560,7 @@ class DataPreprocessor:
         df = df.copy()
         df.columns = df.columns.str.lower()
         df = df.reset_index(drop=True)
-        df = _sentinelReplace(df, self.sentinels)
+        df = _sentinel_replace(df, self.sentinels)
         rows = np.arange(len(df))  # each output row's position in the input
 
         # --- extract y if present ---
@@ -571,7 +571,7 @@ class DataPreprocessor:
                 codes, _ = pd.factorize(y_raw)
                 y = codes.astype(float)
             else:
-                y, _ = coerceTargetToNumeric(y_raw)
+                y, _ = coerce_target_to_numeric(y_raw)
 
         # --- group extraction ---
         groups: np.ndarray | None = None
@@ -607,7 +607,7 @@ class DataPreprocessor:
         if groups is not None and self._impute_levels is not None:
             codes = {label: k for k, label in enumerate(self._impute_levels)}
             impute_groups = np.array([codes.get(label, -1) for label in group_levels[groups]])
-        df = _applyImputation(df, impute_groups, self._num_impute_stats, self._cat_impute_stats)
+        df = _apply_imputation(df, impute_groups, self._num_impute_stats, self._cat_impute_stats)
 
         # --- refuse a level the fit did not see, which the encoder would code as the reference ---
         if self._encoder is not None:
@@ -633,7 +633,7 @@ class DataPreprocessor:
             df = df.drop(columns=drop_present)
 
         # --- winsorize (consistent with training path) ---
-        df = _applyWinsor(df, self._winsor_bounds)
+        df = _apply_winsor(df, self._winsor_bounds)
 
         # --- numeric transform ---
         x_parts: list[np.ndarray] = []
@@ -694,9 +694,9 @@ class DataPreprocessor:
     # Core fit logic (single pass)
     # ------------------------------------------------------------------
 
-    def _yType(self, y: np.ndarray, y_is_binary: bool, y_is_multiclass: bool) -> str:
+    def _infer_y_type(self, y: np.ndarray, y_is_binary: bool, y_is_multiclass: bool) -> str:
         if not self.count_y:
-            return detectYType(y, y_is_binary, y_is_multiclass)
+            return detect_y_type(y, y_is_binary, y_is_multiclass)
         finite = y[np.isfinite(y)]
         if np.any(finite < 0) or np.any(finite != np.round(finite)):
             raise ValueError('a count response needs non-negative integers')
@@ -706,7 +706,7 @@ class DataPreprocessor:
         df = df.copy()
         df.columns = df.columns.str.lower()
         df = df.reset_index(drop=True)
-        df = _sentinelReplace(df, self.sentinels)
+        df = _sentinel_replace(df, self.sentinels)
 
         n_before = len(df)
         warnings_: list[str] = []
@@ -730,14 +730,14 @@ class DataPreprocessor:
             y = None
             warnings_.append('target y is entirely missing')
         else:
-            y_is_multiclass = detectMulticlassY(y_col)
+            y_is_multiclass = detect_multiclass_y(y_col)
             if y_is_multiclass:
                 codes, _ = pd.factorize(y_col)
                 y = codes.astype(float)
                 y_is_binary = False
             else:
-                y, y_is_binary = coerceTargetToNumeric(y_col)
-            y_type = self._yType(y, y_is_binary, y_is_multiclass)
+                y, y_is_binary = coerce_target_to_numeric(y_col)
+            y_type = self._infer_y_type(y, y_is_binary, y_is_multiclass)
 
             y_valid = np.isfinite(y)
             if not np.all(y_valid):
@@ -749,7 +749,7 @@ class DataPreprocessor:
 
         group_name = self.group_name
         if not group_name:
-            candidates = detectGroupCandidates(df)
+            candidates = detect_group_candidates(df)
             if candidates and candidates[0].score > 0:
                 group_name = candidates[0].name
 
@@ -786,18 +786,18 @@ class DataPreprocessor:
         }
         num_cols_for_imp = numerical(df).tolist()
         cat_cols_for_imp = categorical(df).tolist()
-        num_stats, cat_stats = _computeImputeStats(df, groups, num_cols_for_imp, cat_cols_for_imp)
-        df = _applyImputation(df, groups, num_stats, cat_stats)
+        num_stats, cat_stats = _compute_impute_stats(df, groups, num_cols_for_imp, cat_cols_for_imp)
+        df = _apply_imputation(df, groups, num_stats, cat_stats)
         if imputed_columns:
             warnings_.append(f'would impute missing values in: {sorted(imputed_columns)}')
 
-        winsor_bounds = _computeWinsorBounds(df[numerical(df)], threshold=self.outlier_threshold)
+        winsor_bounds = _compute_winsor_bounds(df[numerical(df)], threshold=self.outlier_threshold)
         winsorized_columns: dict[str, int] = {}
         for col, (lo, hi) in winsor_bounds.items():
             clipped = int(((df[col] < lo) | (df[col] > hi)).sum())
             if clipped > 0:
                 winsorized_columns[col] = clipped
-        df = _applyWinsor(df, winsor_bounds)
+        df = _apply_winsor(df, winsor_bounds)
         if winsorized_columns:
             warnings_.append(f'would winsorize numeric columns: {sorted(winsorized_columns)}')
 
@@ -812,7 +812,7 @@ class DataPreprocessor:
             warnings_.append(f'would drop near-constant columns: {bad_const}')
             df = df.drop(columns=bad_const)
 
-        corr_dropped = sorted(_correlatedColumnsToDrop(df, threshold=self.corr_threshold))
+        corr_dropped = sorted(_correlated_columns_to_drop(df, threshold=self.corr_threshold))
         if corr_dropped:
             warnings_.append(f'would drop correlated columns: {corr_dropped}')
             df = df.drop(columns=corr_dropped)
@@ -900,7 +900,7 @@ class DataPreprocessor:
         df = df.copy()
         df.columns = df.columns.str.lower()
         df = df.reset_index(drop=True)
-        df = _sentinelReplace(df, self.sentinels)
+        df = _sentinel_replace(df, self.sentinels)
         rows = np.arange(len(df))  # each output row's position in the input
 
         # --- pop y so it doesn't influence column-level decisions ---
@@ -909,7 +909,7 @@ class DataPreprocessor:
         y_col = df.pop('y')
 
         # --- drop heavily-missing columns (only columns are removed here) ---
-        df = _dropHeavyColumns(df, self.col_miss_threshold)
+        df = _drop_heavy_columns(df, self.col_miss_threshold)
 
         # --- coerce and detect y type ---
         # When the entire target column is missing (e.g. UCI datasets with no
@@ -923,14 +923,14 @@ class DataPreprocessor:
             self._y_std = 1.0
             y = None
         else:
-            y_is_multiclass = detectMulticlassY(y_col)
+            y_is_multiclass = detect_multiclass_y(y_col)
             if y_is_multiclass:
                 codes, _ = pd.factorize(y_col)
                 y = codes.astype(float)
                 y_is_binary = False
             else:
-                y, y_is_binary = coerceTargetToNumeric(y_col)
-            self._y_type = self._yType(y, y_is_binary, y_is_multiclass)
+                y, y_is_binary = coerce_target_to_numeric(y_col)
+            self._y_type = self._infer_y_type(y, y_is_binary, y_is_multiclass)
 
             # remove rows with non-finite y (listwise on the target is non-negotiable)
             y_valid = np.isfinite(y)
@@ -947,7 +947,7 @@ class DataPreprocessor:
         # inform within-group imputation statistics.
         group_name = self.group_name
         if not group_name:
-            candidates = detectGroupCandidates(df)
+            candidates = detect_group_candidates(df)
             if candidates and candidates[0].score > 0:
                 group_name = candidates[0].name
                 logger.info(
@@ -1005,20 +1005,20 @@ class DataPreprocessor:
         num_cols_for_imp = numerical(df).tolist()
         cat_cols_for_imp = categorical(df).tolist()
         self._impute_levels = group_levels
-        self._num_impute_stats, self._cat_impute_stats = _computeImputeStats(
+        self._num_impute_stats, self._cat_impute_stats = _compute_impute_stats(
             df, groups, num_cols_for_imp, cat_cols_for_imp
         )
-        df = _applyImputation(df, groups, self._num_impute_stats, self._cat_impute_stats)
+        df = _apply_imputation(df, groups, self._num_impute_stats, self._cat_impute_stats)
 
         # --- winsorize numeric columns ---
         # Extreme values are clipped to [mean ± outlier_threshold * std] rather than
         # deleted, so no rows are lost and the same bounds can be applied in transform().
         num_cols_now = numerical(df).tolist()
         if num_cols_now:
-            self._winsor_bounds = _computeWinsorBounds(
+            self._winsor_bounds = _compute_winsor_bounds(
                 df[num_cols_now], threshold=self.outlier_threshold
             )
-            df = _applyWinsor(df, self._winsor_bounds)
+            df = _apply_winsor(df, self._winsor_bounds)
         else:
             self._winsor_bounds: dict[str, tuple[float, float]] = {}
 
@@ -1035,7 +1035,7 @@ class DataPreprocessor:
         df = df.drop(columns=bad_const)
 
         # --- correlation filter ---
-        df, corr_dropped = _corrFilter(df, threshold=self.corr_threshold)
+        df, corr_dropped = _corr_filter(df, threshold=self.corr_threshold)
         dropped |= corr_dropped
         self._dropped_cols = dropped
 
@@ -1044,7 +1044,7 @@ class DataPreprocessor:
         self._lump_maps: dict[str, set] = {}
         self._lump_has_other: dict[str, bool] = {}
         for col in cat_cols:
-            lumped, lump_levels, has_other = lumpCategories(
+            lumped, lump_levels, has_other = lump_categories(
                 df[col], self.max_categories, self.min_prevalence
             )
             df[col] = lumped
@@ -1077,7 +1077,7 @@ class DataPreprocessor:
                 exclude_binary=True,
                 transform_counts=True,
             )
-            x_num = self._num_transformer.fitTransform(x_num)
+            x_num = self._num_transformer.fit_transform(x_num)
         else:
             self._num_transformer = None
             x_num = np.empty((len(df), 0))
@@ -1163,7 +1163,7 @@ def preprocess(
     ).fit_transform(df)
 
 
-def preprocessAllGroups(
+def preprocess_all_groups(
     df: pd.DataFrame,
     col_miss_threshold: float = 0.25,
     constant_threshold: float = 0.95,
@@ -1173,7 +1173,7 @@ def preprocessAllGroups(
     df.columns = df.columns.str.lower()
 
     df_no_y = df.drop(columns=['y'], errors='ignore')
-    candidates = detectGroupCandidates(df_no_y)
+    candidates = detect_group_candidates(df_no_y)
     if len(candidates) > MAX_GROUP_CANDIDATES:
         logger.warning(f'{len(candidates)} group candidates; keeping top {MAX_GROUP_CANDIDATES}.')
         candidates = candidates[:MAX_GROUP_CANDIDATES]

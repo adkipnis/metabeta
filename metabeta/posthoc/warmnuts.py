@@ -52,9 +52,9 @@ now passed to the NUTS constructor directly.
 Output
 ------
 WarmNuts.__call__ returns a Proposal with b=1 and n_chains * draws samples.
-runWarmNuts refines the flow proposal with IMH first (mode='marginal' for
+run_warm_nuts refines the flow proposal with IMH first (mode='marginal' for
 Normal, 'laplace' for GLMMs), then stacks per-dataset proposals along the
-batch dimension.  nutsRows (behind MetaBeta.nuts) runs every row of a collated batch
+batch dimension.  nuts_rows (behind MetaBeta.nuts) runs every row of a collated batch
 once, without the cold rerun, and returns the draws at the batch's padding.
 """
 
@@ -68,9 +68,9 @@ import torch
 from torch import Tensor
 
 from metabeta.models.approximator import Approximator
-from metabeta.utils.constants import hasSigmaEps
-from metabeta.utils.pymc import buildPymc, extractAll
-from metabeta.utils.regularization import corrToLower
+from metabeta.utils.constants import has_sigma_eps
+from metabeta.utils.pymc import build_pymc, extract_all
+from metabeta.utils.regularization import corr_to_lower
 from metabeta.utils.results import Proposal
 
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ ESCALATE_RHAT = 1.05
 ESCALATE_ESS = 100.0
 
 
-def needsEscalation(
+def needs_escalation(
     max_rhat: float,
     min_ess: float,
     rhat_thresh: float = ESCALATE_RHAT,
@@ -175,10 +175,10 @@ class WarmNuts:
         self.q = int(ds['q'])
         self.m = int(ds['m'])
         self.correlated = float(ds.get('eta_rfx', 0)) > 0 and self.q >= 2
-        self.has_sigma_eps = hasSigmaEps(int(ds.get('likelihood_family', 0)))
+        self.has_sigma_eps = has_sigma_eps(int(ds.get('likelihood_family', 0)))
 
         # Build PyMC model once; reused across __call__ invocations.
-        self.model = buildPymc(ds)
+        self.model = build_pymc(ds)
         # Transformed (unconstrained) defaults: template for mass-matrix points -
         # fixes coordinate order, shapes, and dtypes.
         self._ip = self.model.initial_point(random_seed=seed)
@@ -197,7 +197,7 @@ class WarmNuts:
         property access when no cache is attached (e.g. IMH output) - hoist it
         here instead of touching the property per draw.
         """
-        # full flow layout of this proposal, used by _ivFromSample to locate
+        # full flow layout of this proposal, used by _iv_from_sample to locate
         # sigma_rfx/sigma_eps in the global sample vector
         self._proposal_d = proposal.d
         self._proposal_q = proposal.q
@@ -207,7 +207,7 @@ class WarmNuts:
         corr_b = corr_all[b_idx].cpu() if corr_all is not None else None
         return sg, sl, corr_b
 
-    def _selectIndices(self, proposal: Proposal, b_idx: int, sg: Tensor) -> list[int]:
+    def _select_indices(self, proposal: Proposal, b_idx: int, sg: Tensor) -> list[int]:
         """Select n_chains diverse start indices from the proposal.
 
         Quantiles of the global log density when available; evenly spaced
@@ -239,7 +239,7 @@ class WarmNuts:
             out.append(j)
         return out
 
-    def _ivFromSample(self, sg: Tensor, sl: Tensor, corr_b: Tensor | None, s_idx: int) -> dict:
+    def _iv_from_sample(self, sg: Tensor, sl: Tensor, corr_b: Tensor | None, s_idx: int) -> dict:
         """Back-transform one proposal draw to a PyMC initval dict (constrained space)."""
         d, q, m = self.d, self.q, self.m
         # The flow always outputs d_ffx fixed effects and d_rfx sigma values; the
@@ -283,20 +283,20 @@ class WarmNuts:
 
         return iv
 
-    def _initVals(self, proposal: Proposal, b_idx: int) -> list[dict]:
+    def _init_vals(self, proposal: Proposal, b_idx: int) -> list[dict]:
         """Select n_chains diverse start points from proposal and back-transform."""
         sg, sl, corr_b = self._prep(proposal, b_idx)
-        indices = self._selectIndices(proposal, b_idx, sg)
-        return [self._ivFromSample(sg, sl, corr_b, i) for i in indices]
+        indices = self._select_indices(proposal, b_idx, sg)
+        return [self._iv_from_sample(sg, sl, corr_b, i) for i in indices]
 
     # ------------------------------------------------------------------
     # Mass-matrix warm start
     # ------------------------------------------------------------------
 
-    def _transformedPoint(self, iv: dict) -> dict[str, np.ndarray]:
+    def _transformed_point(self, iv: dict) -> dict[str, np.ndarray]:
         """Map a constrained initval dict to PyMC's transformed (unconstrained) space.
 
-        buildPymc only produces identity-, log-, and cholesky-packed-transformed
+        build_pymc only produces identity-, log-, and cholesky-packed-transformed
         free RVs, so the value transforms are applied numerically by value-var
         suffix instead of compiling per-draw pytensor graphs.  Entries missing
         from iv keep the model's transformed default.
@@ -317,7 +317,7 @@ class WarmNuts:
             point[vname] = v.reshape(template.shape).astype(template.dtype)
         return point
 
-    def _warmPotential(self, sg: Tensor, sl: Tensor, corr_b: Tensor | None):
+    def _warm_potential(self, sg: Tensor, sl: Tensor, corr_b: Tensor | None):
         """QuadPotentialDiagAdapt initialised at the proposal draws' mean/variance.
 
         Mirrors what PyMC's 'adapt_diag' init estimates from early tuning
@@ -331,7 +331,7 @@ class WarmNuts:
         picks = np.unique(np.linspace(0, n_s - 1, min(self.mass_draws, n_s)).astype(int))
         flats = []
         for s_idx in picks:
-            point = self._transformedPoint(self._ivFromSample(sg, sl, corr_b, int(s_idx)))
+            point = self._transformed_point(self._iv_from_sample(sg, sl, corr_b, int(s_idx)))
             flats.append(DictToArrayBijection.map(point).data)
         arr = np.stack(flats)   # (K, n_flat)
 
@@ -345,12 +345,12 @@ class WarmNuts:
     # Trace -> Proposal conversion
     # ------------------------------------------------------------------
 
-    def _traceToProposal(self, trace: az.InferenceData) -> Proposal:
+    def _trace_to_proposal(self, trace: az.InferenceData) -> Proposal:
         """Convert a PyMC NUTS trace to a Proposal with b=1."""
         d, q = self.d, self.q
-        out = extractAll(trace, self.ds, d, q, 'wn')
+        out = extract_all(trace, self.ds, d, q, 'wn')
 
-        # Shapes from extractAll:
+        # Shapes from extract_all:
         #   wn_ffx:       (d, n_s)
         #   wn_sigma_rfx: (q, n_s)
         #   wn_sigma_eps: (1, n_s)   - if Normal
@@ -386,7 +386,7 @@ class WarmNuts:
             },
         }
 
-        # extractAll always stores corr_rfx (identity for non-correlated datasets)
+        # extract_all always stores corr_rfx (identity for non-correlated datasets)
         corr_rfx = _f32(out['wn_corr_rfx'])   # (1, n_s, q, q)
         proposal = Proposal(proposed, has_sigma_eps=self.has_sigma_eps, corr_rfx=corr_rfx)
         return proposal
@@ -403,7 +403,7 @@ class WarmNuts:
         proposal : Proposal
             Proposal used to seed chains and mass matrix (samples at b_idx) -
             MB-IMH output preferred, raw flow draws also work.  Must be in the
-            *standardized* space that buildPymc models.
+            *standardized* space that build_pymc models.
         b_idx : int
             Dataset index within the batch.
 
@@ -414,26 +414,26 @@ class WarmNuts:
             'min_ess_t', 'reff', and 'escalated'.
         """
         sg, sl, corr_b = self._prep(proposal, b_idx)
-        indices = self._selectIndices(proposal, b_idx, sg)
-        initvals = [self._ivFromSample(sg, sl, corr_b, i) for i in indices]
-        potential = self._warmPotential(sg, sl, corr_b) if self.warm_mass else None
+        indices = self._select_indices(proposal, b_idx, sg)
+        initvals = [self._iv_from_sample(sg, sl, corr_b, i) for i in indices]
+        potential = self._warm_potential(sg, sl, corr_b) if self.warm_mass else None
 
         trace = self._sample(self.tune, self.seed, initvals=initvals, potential=potential)
-        diag = self._diagFromTrace(trace)
+        diag = self._diag_from_trace(trace)
         diag['escalated'] = False
 
-        if self.escalate and self._needsEscalation(diag):
+        if self.escalate and self._needs_escalation(diag):
             # cold rescue: default init and unit metric, so a poor seed proposal
             # cannot poison the re-run; longer tune covers slow-mixing geometry
             trace_esc = self._sample(self.escalate_tune, self.seed + 1)
-            diag_esc = self._diagFromTrace(trace_esc)
+            diag_esc = self._diag_from_trace(trace_esc)
             diag_esc['escalated'] = True
-            if self._diagImproves(diag_esc, diag):
+            if self._diag_improves(diag_esc, diag):
                 trace, diag = trace_esc, diag_esc
             else:
                 diag['escalated'] = True
 
-        proposal = self._traceToProposal(trace)
+        proposal = self._trace_to_proposal(trace)
         proposal.reff = diag['reff']
         return proposal, diag
 
@@ -445,14 +445,14 @@ class WarmNuts:
         potential=None,
     ) -> az.InferenceData:
         try:
-            return self._pmSample(tune, seed, initvals, potential)
+            return self._pm_sample(tune, seed, initvals, potential)
         except EOFError:
             # rare model-specific worker crashes in PyMC's multiprocess path (the pipe closes,
             # logged in the Poisson ablation); the same model samples fine in-process
             print('  parallel sampling failed (EOFError); retrying with cores=1')
-            return self._pmSample(tune, seed, initvals, potential, cores=1)
+            return self._pm_sample(tune, seed, initvals, potential, cores=1)
 
-    def _pmSample(
+    def _pm_sample(
         self,
         tune: int,
         seed: int,
@@ -491,7 +491,7 @@ class WarmNuts:
                 **kwargs,
             )
 
-    def _diagFromTrace(self, trace: az.InferenceData) -> dict:
+    def _diag_from_trace(self, trace: az.InferenceData) -> dict:
         import arviz as az
 
         n_draws_total = self.n_chains * self.draws
@@ -507,13 +507,13 @@ class WarmNuts:
             'reff': float(df['ess_bulk'].mean() / n_draws_total),
         }
 
-    def _needsEscalation(self, diag: dict) -> bool:
-        return needsEscalation(
+    def _needs_escalation(self, diag: dict) -> bool:
+        return needs_escalation(
             diag['max_rhat'], diag['min_ess'], self.escalate_rhat, self.escalate_ess
         )
 
     @staticmethod
-    def _diagImproves(new: dict, old: dict) -> bool:
+    def _diag_improves(new: dict, old: dict) -> bool:
         """Prefer the fit with higher min_ess; a non-finite old always loses."""
         if not np.isfinite(old['min_ess']):
             return True
@@ -527,14 +527,14 @@ class WarmNuts:
 # ---------------------------------------------------------------------------
 
 
-def _stackProposals(
+def _stack_proposals(
     proposals: list[Proposal],
     target_d: int | None = None,
     target_q: int | None = None,
 ) -> Proposal:
     """Stack per-dataset proposals (b=1 each) into a batch proposal along dim 0.
 
-    Unlike concatProposalsBatch (which concatenates along the sample dim),
+    Unlike concat_proposals_batch (which concatenates along the sample dim),
     this stacks along the batch dim, padding d/q/m dims as needed.
 
     WarmNuts proposals have actual d and q (from unpadded individual datasets),
@@ -628,8 +628,8 @@ def _stackProposals(
 # ---------------------------------------------------------------------------
 
 
-def _rowDataset(batch: dict[str, torch.Tensor], row: int) -> dict[str, np.ndarray]:
-    """One row of a collated batch, unpadded, as the dict buildPymc reads."""
+def _row_dataset(batch: dict[str, torch.Tensor], row: int) -> dict[str, np.ndarray]:
+    """One row of a collated batch, unpadded, as the dict build_pymc reads."""
     d, q = int(batch['mask_d'][row].sum()), int(batch['mask_q'][row].sum())
     mask = batch['mask_n'][row].bool()   # (m, n)
     groups = torch.arange(mask.shape[0]).unsqueeze(-1).expand_as(mask)[mask]   # (n_obs,)
@@ -654,7 +654,7 @@ def _rowDataset(batch: dict[str, torch.Tensor], row: int) -> dict[str, np.ndarra
     return ds
 
 
-def nutsRows(
+def nuts_rows(
     batch: dict[str, torch.Tensor],
     model_draws: Proposal,
     *,
@@ -678,7 +678,7 @@ def nutsRows(
     fits, diags = [], []
     for row in range(rows):
         fit, diag = WarmNuts(
-            _rowDataset(batch, row),
+            _row_dataset(batch, row),
             n_chains=chains,
             tune=warmup,
             draws=draws,
@@ -690,10 +690,10 @@ def nutsRows(
         fits.append(fit)
         diags.append(diag)
 
-    stacked = _stackProposals(fits, target_d=model_draws.d, target_q=model_draws.q)
+    stacked = _stack_proposals(fits, target_d=model_draws.d, target_q=model_draws.q)
     samples_g = stacked.samples_g   # (B, S, d + q (+ 1))
     if model_draws.d_corr:
-        samples_g = torch.cat([samples_g, corrToLower(stacked.corr_rfx)], dim=-1)
+        samples_g = torch.cat([samples_g, corr_to_lower(stacked.corr_rfx)], dim=-1)
     out = Proposal(
         {
             'global': {'samples': samples_g, 'log_prob': stacked.log_prob_g},
@@ -701,7 +701,7 @@ def nutsRows(
         },
         has_sigma_eps=stacked.has_sigma_eps,
         d_corr=model_draws.d_corr,
-    ).resizeGroups(int(batch['mask_n'].shape[1]))
+    ).resize_groups(int(batch['mask_n'].shape[1]))
     out.reff = stacked.reff
     return out, {
         'rhat_max': np.array([diag['max_rhat'] for diag in diags]),
@@ -716,7 +716,7 @@ def nutsRows(
 # ---------------------------------------------------------------------------
 
 
-def runWarmNuts(
+def run_warm_nuts(
     model: Approximator,
     data: dict[str, torch.Tensor],
     ds_list: list[dict[str, np.ndarray]],
@@ -760,7 +760,7 @@ def runWarmNuts(
     escalate = getattr(cfg, 'wn_escalate', True)
 
     # Everything up to the stacked output stays in standardized space -
-    # buildPymc (via WarmNuts) models standardized ds['y']/ds['X'] (from
+    # build_pymc (via WarmNuts) models standardized ds['y']/ds['X'] (from
     # col.raw / Fitter._getSingle), and the IMH weights must be computed on the
     # same data the chain start points describe.  Rescale afterward if set.
     proposal = model.estimate(data, n_samples=imh_chains * imh_steps)
@@ -788,7 +788,7 @@ def runWarmNuts(
             escalate=escalate,
         )(refined, b_idx=b)
         proposals.append(wn_proposal)
-    merged = _stackProposals(proposals)
+    merged = _stack_proposals(proposals)
     if cfg.rescale:
         merged.rescale(data['sd_y'])
     return merged

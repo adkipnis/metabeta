@@ -4,12 +4,18 @@ import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 
-from metabeta.evaluation.sbc import getFractionalRanks, simultaneousBands
-from metabeta.utils.plot import DPI, paramColors, savePlot, niceify
-from metabeta.utils.results import getAllNames, getCorrRfxNames, getMasks, Proposal, joinSigmas
+from metabeta.evaluation.sbc import get_fractional_ranks, simultaneous_bands
+from metabeta.utils.plot import DPI, param_colors, save_plot, niceify
+from metabeta.utils.results import (
+    get_all_names,
+    get_corr_rfx_names,
+    get_masks,
+    Proposal,
+    join_sigmas,
+)
 
 
-def _plotSbcEcdf(
+def _plot_sbc_ecdf(
     ax: Axes,
     ranks: torch.Tensor,
     names: list[str],
@@ -57,7 +63,7 @@ def _plotSbcEcdf(
     niceify(ax, info)
 
 
-def _nEff(mask: torch.Tensor | None, n_datasets: int) -> int:
+def _n_eff(mask: torch.Tensor | None, n_datasets: int) -> int:
     if mask is None:
         return n_datasets
     dims = tuple(range(mask.dim() - 1))
@@ -68,7 +74,7 @@ def _nEff(mask: torch.Tensor | None, n_datasets: int) -> int:
     return int(active_counts.min())
 
 
-def _plotSbcRow(
+def _plot_sbc_row(
     ax: Axes,
     proposal: Proposal,
     data: dict[str, torch.Tensor],
@@ -82,22 +88,22 @@ def _plotSbcRow(
     draw_legend: bool = True,
     line_alpha: float = 1.0,
 ) -> None:
-    ranks = getFractionalRanks(proposal, data)
-    ranks['sigmas'] = joinSigmas(ranks)
+    ranks = get_fractional_ranks(proposal, data)
+    ranks['sigmas'] = join_sigmas(ranks)
     has_eps = proposal.has_sigma_eps
-    names = getAllNames(proposal.d, proposal.q, has_sigma_eps=has_eps)
-    masks = getMasks(data, has_sigma_eps=has_eps)
+    names = get_all_names(proposal.d, proposal.q, has_sigma_eps=has_eps)
+    masks = get_masks(data, has_sigma_eps=has_eps)
 
     n_datasets = len(data['X'])
 
     # Global parameters: ffx, sigmas, corr_rfx
     n_eff_global = n_datasets
     for k in ('ffx', 'sigmas'):
-        _plotSbcEcdf(
+        _plot_sbc_ecdf(
             ax,
             ranks[k],
             names[k],
-            paramColors(names[k]),
+            param_colors(names[k]),
             masks[k],
             diff=diff,
             title=title,
@@ -105,13 +111,13 @@ def _plotSbcRow(
             show_x=show_x,
             line_alpha=line_alpha,
         )
-        n_eff_global = min(n_eff_global, _nEff(masks[k], n_datasets))
+        n_eff_global = min(n_eff_global, _n_eff(masks[k], n_datasets))
     if show_corr_rfx and 'corr_rfx' in ranks:
-        _plotSbcEcdf(
+        _plot_sbc_ecdf(
             ax,
             ranks['corr_rfx'],
-            getCorrRfxNames(proposal.q),
-            paramColors(getCorrRfxNames(proposal.q)),
+            get_corr_rfx_names(proposal.q),
+            param_colors(get_corr_rfx_names(proposal.q)),
             mask=None,
             diff=diff,
             title=title,
@@ -121,16 +127,16 @@ def _plotSbcRow(
         )
         # corr_rfx only present for q > 1 datasets; no per-entry mask
         n_eff_global = min(n_eff_global, n_datasets)
-    p, low, high = simultaneousBands(n_eff=n_eff_global, diff=diff, smooth=smooth)
+    p, low, high = simultaneous_bands(n_eff=n_eff_global, diff=diff, smooth=smooth)
     global_label = '95% CB (global)' if show_band_legend else '_nolegend_'
     ax.fill_between(p, low, high, color='grey', alpha=0.15, label=global_label)
 
     # Local parameters: rfx
-    _plotSbcEcdf(
+    _plot_sbc_ecdf(
         ax,
         ranks['rfx'],
         names['rfx'],
-        paramColors(names['rfx']),
+        param_colors(names['rfx']),
         masks['rfx'],
         diff=diff,
         title=title,
@@ -138,8 +144,8 @@ def _plotSbcRow(
         show_x=show_x,
         line_alpha=line_alpha,
     )
-    n_eff_local = _nEff(masks['rfx'], n_datasets)
-    p, low, high = simultaneousBands(n_eff=n_eff_local, diff=diff, smooth=smooth)
+    n_eff_local = _n_eff(masks['rfx'], n_datasets)
+    p, low, high = simultaneous_bands(n_eff=n_eff_local, diff=diff, smooth=smooth)
     local_label = '95% CB (local)' if show_band_legend else '_nolegend_'
     ax.fill_between(p, low, high, color='steelblue', alpha=0.20, label=local_label)
 
@@ -152,7 +158,7 @@ def _plotSbcRow(
         ax.legend(handles=handles, labels=labels, fontsize=18, markerscale=2.5, loc='upper left')
 
 
-def plotSBC(
+def plot_sbc(
     proposals: Proposal | list[Proposal],
     data: dict[str, torch.Tensor],
     labels: list[str] | None = None,
@@ -173,7 +179,7 @@ def plotSBC(
     axs = axs.flatten()
 
     for i, (proposal, label) in enumerate(zip(proposals, labels)):
-        _plotSbcRow(
+        _plot_sbc_row(
             axs[i],
             proposal,
             data,
@@ -192,7 +198,7 @@ def plotSBC(
     # store
     saved_path = None
     if plot_dir is not None:
-        saved_path = savePlot(plot_dir, 'sbc', epoch=epoch)
+        saved_path = save_plot(plot_dir, 'sbc', epoch=epoch)
     if show:
         plt.show()
     plt.close(fig)

@@ -3,7 +3,7 @@ import numpy as np
 from metabeta.utils.fits import FIT_TAGS
 
 
-def maxShapes(batch: list[dict[str, np.ndarray]]) -> dict[str, tuple[int, ...]]:
+def max_shapes(batch: list[dict[str, np.ndarray]]) -> dict[str, tuple[int, ...]]:
     """for each array in dataset, get the maximal shape over the whole batch"""
     out = {}
     for dataset in batch:
@@ -25,11 +25,11 @@ def aggregate(batch: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     """collate list of datasets to single batched dataset
     note: assumes consistency in keys and dtypes in batch"""
     out = {}
-    max_shapes = maxShapes(batch)
+    shapes = max_shapes(batch)
     batch_size = len(batch)
 
     # init with zeros
-    for key, shape in max_shapes.items():
+    for key, shape in shapes.items():
         dtype = batch[0][key].dtype
         out[key] = np.zeros((batch_size, *shape), dtype=dtype)
 
@@ -42,7 +42,7 @@ def aggregate(batch: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     return out
 
 
-def padToModel(
+def pad_to_model(
     ds: dict[str, np.ndarray],
     max_d: int,
     max_q: int,
@@ -193,7 +193,7 @@ def unpad(ds: dict[str, np.ndarray], sizes: dict[str, int]) -> dict[str, np.ndar
     return ds
 
 
-# def extractSingle(
+# def extract_single(
 #     batch: dict[str, np.ndarray],
 #     idx: int,
 # ) -> dict[str, np.ndarray]:

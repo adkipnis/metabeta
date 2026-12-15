@@ -1,7 +1,7 @@
 import torch
 
 
-def choleskySolve(B: torch.Tensor, L: torch.Tensor) -> torch.Tensor:
+def chol_solve(B: torch.Tensor, L: torch.Tensor) -> torch.Tensor:
     """Solve (L Lᵀ) X = B for X given the lower Cholesky factor L, like torch.cholesky_solve.
 
     Two triangular solves replace torch's routine: Colab's torch 2.11.0+cu130 ships no kernel for

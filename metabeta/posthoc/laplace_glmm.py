@@ -6,18 +6,18 @@ likelihood, so the exact Rao-Blackwellised SNIS of posthoc/importance.py (margin
 does not apply. This module provides the Laplace analog, fully vectorized over
 (datasets b, groups m, posterior samples s):
 
-1. `laplaceRfxModes` - damped-Newton per-group conditional modes b*_j and Hessians
+1. `laplace_rfx_modes` - damped-Newton per-group conditional modes b*_j and Hessians
    H_j = ZᵀWZ + Σ⁻¹ of p(rfx_j | θ_g, y_j), started from the proposal's rfx: the flow's
    draws, or the analytical rfx estimate when the local flow was skipped at inference
    (Approximator.estimate(local=False)). The log-concave target converges from either;
    the start affects only speed and, at the finite budget, the guard-pinned tail.
-2. `sampleRfxLaplace` - rfx ~ N(b*_j, H_j⁻¹): the Laplace conditional redraw, the
-   non-conjugate analog of families.sampleRfxConditionalNormal.
-3. `logMarginalLikelihoodLaplace` - log p̂(y_j | θ_g) = ℓ_j(b*) + log N(b*; 0, Σ_rfx)
+2. `sample_rfx_laplace` - rfx ~ N(b*_j, H_j⁻¹): the Laplace conditional redraw, the
+   non-conjugate analog of families.sample_rfx_conditional_normal.
+3. `log_marginal_likelihood_laplace` - log p̂(y_j | θ_g) = ℓ_j(b*) + log N(b*; 0, Σ_rfx)
    + (q/2)·log 2π − ½·log det H_j, the Laplace-approximated integrated likelihood
    (the same approximation lme4 uses at nAGQ=1). The two (q/2)·log 2π terms cancel,
    and padded rfx dims cancel between log det Σ and log det H exactly as in
-   families.logMarginalLikelihoodNormal.
+   families.log_marginal_likelihood_normal.
 4. `LaplaceImportanceSampler` - SNIS with Laplace marginal weights + Laplace
    conditional rfx redraw. With attach_only=True the weights stay uniform and only
    the flow's rfx are replaced by conditional draws: zero weight bias (cannot fix
@@ -30,7 +30,7 @@ tiny Bernoulli groups - but crucially independent of flow quality, unlike the IM
 failure modes documented in metropolis.py.
 
 For likelihood_family=0 (Normal) the Laplace approximation is exact; that path exists
-to test this machinery end-to-end against logMarginalLikelihoodNormal.
+to test this machinery end-to-end against log_marginal_likelihood_normal.
 
 Findings (2026-07 posthoc ablation, 128 validation datasets, small models)
 --------------------------------------------------------------------------
@@ -60,7 +60,7 @@ from torch.nn import functional as F
 
 from metabeta.posthoc.importance import ImportanceSampler
 from metabeta.utils.families import POISSON_ETA_CLIP_MAX
-from metabeta.utils.linalg import choleskySolve
+from metabeta.utils.linalg import chol_solve
 from metabeta.utils.results import Proposal
 
 # IS² draws per group of the exact GLMM target (pseudo-marginal IMH, IS weights):
@@ -68,11 +68,11 @@ from metabeta.utils.results import Proposal
 IS2_N_INNER = 8
 
 AGQ_N_BACKTRACK = (
-    30  # step halvings of the AGQ reference's mode search (see logMarginalLikelihoodAGQ)
+    30  # step halvings of the AGQ reference's mode search (see log_marginal_likelihood_agq)
 )
 
 
-def _sigmaChol(sigma_rfx: Tensor, L_corr: Tensor | None) -> Tensor:
+def _sigma_chol(sigma_rfx: Tensor, L_corr: Tensor | None) -> Tensor:
     """Cholesky factor of Σ_rfx = D L_corr L_corrᵀ D (or diag(σ²)). (b, s, q, q)."""
     s = sigma_rfx.clamp(min=1e-6)
     if L_corr is None:
@@ -80,7 +80,7 @@ def _sigmaChol(sigma_rfx: Tensor, L_corr: Tensor | None) -> Tensor:
     return s.unsqueeze(-1) * L_corr
 
 
-def _llPerGroup(
+def _ll_per_group(
     eta: Tensor,  # (b, m, n, s)
     y: Tensor,  # (b, m, n, 1)
     sigma_eps: Tensor,  # (b, s)
@@ -101,14 +101,14 @@ def _llPerGroup(
     return (ll * mask_n).sum(dim=2)  # (b, m, s)
 
 
-def _llScoreWeight(
+def _ll_score_weight(
     eta: Tensor,  # (b, m, n, s)
     y: Tensor,  # (b, m, n, 1)
     sigma_eps: Tensor,  # (b, s)
     mask_n: Tensor,  # (b, m, n, 1)
     likelihood_family: int,
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Fused _llPerGroup + _meanWeightScore: (ll (b, m, s), score_res, w) from one pass over η.
+    """Fused _ll_per_group + _meanWeightScore: (ll (b, m, s), score_res, w) from one pass over η.
 
     The Newton step needs the score and weights at the current modes and the backtracking
     line search needs the objective there; computing both from the same μ saves a full
@@ -133,7 +133,7 @@ def _llScoreWeight(
     return (ll * mask_n).sum(dim=2), score_res, w
 
 
-def _cholFloat64(
+def _chol_float64(
     Z: Tensor,  # (K, n, q), padded observations zeroed
     w: Tensor,  # (K, n)
     Sigma_inv: Tensor,  # (K, q, q)
@@ -155,7 +155,7 @@ def _cholFloat64(
     return torch.linalg.cholesky(H).to(Z.dtype)
 
 
-def laplaceRfxModes(
+def laplace_rfx_modes(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     sigma_eps: Tensor,  # (b, s); ignored unless likelihood_family == 0
@@ -194,9 +194,9 @@ def laplaceRfxModes(
     b, s, q = sigma_rfx.shape
     m = X.shape[1]
 
-    L_rfx = _sigmaChol(sigma_rfx, L_corr)
+    L_rfx = _sigma_chol(sigma_rfx, L_corr)
     eye = torch.eye(q, dtype=L_rfx.dtype, device=L_rfx.device)
-    Sigma_inv = choleskySolve(eye.expand_as(L_rfx), L_rfx)  # (b, s, q, q)
+    Sigma_inv = chol_solve(eye.expand_as(L_rfx), L_rfx)  # (b, s, q, q)
 
     Z_m = Z * mask_n  # zero out padded observations
     mu_ffx = torch.einsum('bmnd,bsd->bmns', X, ffx)  # (b, m, n, s)
@@ -217,7 +217,7 @@ def laplaceRfxModes(
     def objective(cand: Tensor) -> Tensor:
         """Per-group log target (up to θ_g-constants): ℓ_j(cand) − ½ candᵀΣ⁻¹cand."""
         eta = mu_ffx + torch.einsum('bmnq,bmsq->bmns', Z_m, cand)
-        ll = _llPerGroup(eta, y, sigma_eps, mask_n, likelihood_family)
+        ll = _ll_per_group(eta, y, sigma_eps, mask_n, likelihood_family)
         quad = torch.einsum('bmsq,bsqr,bmsr->bms', cand, Sigma_inv, cand)
         return ll - 0.5 * quad
 
@@ -228,17 +228,17 @@ def laplaceRfxModes(
     # remaining objective error) is below it - well under the 1-nat pinning guard downstream
     for t in range(n_newton + 1):
         eta = mu_ffx + torch.einsum('bmnq,bmsq->bmns', Z_m, modes)
-        ll0, score_res, w = _llScoreWeight(eta, y, sigma_eps, mask_n, likelihood_family)
+        ll0, score_res, w = _ll_score_weight(eta, y, sigma_eps, mask_n, likelihood_family)
         score = torch.einsum('bmnq,bmns->bmsq', Z_m, score_res * mask_n)
         score = score - torch.einsum('bsqr,bmsr->bmsq', Sigma_inv, modes)
         chol_H, info = torch.linalg.cholesky_ex(hessian(w) + 1e-6 * eye)
-        if bool(info.any()):  # float32 H indefinite, see _cholFloat64
+        if bool(info.any()):  # float32 H indefinite, see _chol_float64
             bi, mi, si = info.nonzero(as_tuple=True)
             wk = w[bi, mi, :, si] * mask_n[bi, mi, :, 0]  # (K, n)
             chol_H = chol_H.index_put(
-                (bi, mi, si), _cholFloat64(Z_m[bi, mi], wk, Sigma_inv[bi, si])
+                (bi, mi, si), _chol_float64(Z_m[bi, mi], wk, Sigma_inv[bi, si])
             )
-        delta = choleskySolve(score.unsqueeze(-1), chol_H).squeeze(-1)
+        delta = chol_solve(score.unsqueeze(-1), chol_H).squeeze(-1)
         decrement = (0.5 * (score * delta).sum(-1)).nan_to_num(nan=torch.inf) * mask_m
         if t == n_newton or (t >= n_newton - 1 and float(decrement.max()) <= tol):
             break
@@ -262,7 +262,7 @@ def laplaceRfxModes(
     # every entry stepping until the last one resolved cost ~3x the whole pass.
     unresolved = decrement > tol
     if n_newton_extra > 0 and bool(unresolved.any()):
-        modes, chol_H, decrement = _refineUnresolved(
+        modes, chol_H, decrement = _refine_unresolved(
             unresolved,
             modes,
             chol_H,
@@ -283,7 +283,7 @@ def laplaceRfxModes(
     return modes, chol_H, Sigma_inv, L_rfx, decrement
 
 
-def _refineUnresolved(
+def _refine_unresolved(
     unresolved: Tensor,  # (b, m, s) bool
     modes: Tensor,  # (b, m, s, q)
     chol_H: Tensor,  # (b, m, s, q, q)
@@ -300,7 +300,7 @@ def _refineUnresolved(
     n_backtrack: int,
     tol: float,
 ) -> tuple[Tensor, Tensor, Tensor]:
-    """Continue the damped Newton search of laplaceRfxModes on the unresolved entries only.
+    """Continue the damped Newton search of laplace_rfx_modes on the unresolved entries only.
 
     The K unresolved (b, m, s) entries are gathered into (K, n, ·) tensors - each entry's
     group data, fixed-effect offset and Σ⁻¹ - and iterated with the same step, backtracking
@@ -322,7 +322,7 @@ def _refineUnresolved(
     def fused(eta_k: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         """(ll (K,), score_res (K, n), w (K, n)) at η via the family helper in its
         (b=K, m=1, s=1) layout, so the per-entry σ_eps broadcasts like a (b, s) tensor."""
-        ll, r, w = _llScoreWeight(
+        ll, r, w = _ll_score_weight(
             eta_k[:, None, :, None],
             yk[:, None, :, None],
             sek[:, None],
@@ -343,10 +343,10 @@ def _refineUnresolved(
         )
         H = torch.einsum('kn,knq,knr->kqr', w * nk, Zk, Zk) + Sik
         chol, info = torch.linalg.cholesky_ex(H + 1e-6 * eye)
-        if bool(info.any()):  # float32 H indefinite, see _cholFloat64
+        if bool(info.any()):  # float32 H indefinite, see _chol_float64
             k = info.nonzero(as_tuple=True)[0]
-            chol = chol.index_put((k,), _cholFloat64(Zk[k], (w * nk)[k], Sik[k]))
-        delta = choleskySolve(score.unsqueeze(-1), chol).squeeze(-1)
+            chol = chol.index_put((k,), _chol_float64(Zk[k], (w * nk)[k], Sik[k]))
+        delta = chol_solve(score.unsqueeze(-1), chol).squeeze(-1)
         dec = (0.5 * (score * delta).sum(-1)).nan_to_num(nan=torch.inf)
         active = dec > tol
         if t == n_extra or not bool(active.any()):
@@ -368,7 +368,7 @@ def _refineUnresolved(
     return modes, chol_H, decrement
 
 
-def sampleRfxLaplace(modes: Tensor, chol_H: Tensor, mask_m: Tensor) -> Tensor:
+def sample_rfx_laplace(modes: Tensor, chol_H: Tensor, mask_m: Tensor) -> Tensor:
     """Draw rfx ~ N(b*_j, H_j⁻¹) per group. Returns (b, m, s, q).
 
     chol_H is Chol(H) = Chol(V⁻¹), so Chol(V) = chol_H⁻ᵀ (upper-triangular solve).
@@ -378,7 +378,7 @@ def sampleRfxLaplace(modes: Tensor, chol_H: Tensor, mask_m: Tensor) -> Tensor:
     return (modes + centered) * mask_m.unsqueeze(-1)
 
 
-def logMarginalLikelihoodLaplace(
+def log_marginal_likelihood_laplace(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     sigma_eps: Tensor,  # (b, s)
@@ -390,7 +390,7 @@ def logMarginalLikelihoodLaplace(
     likelihood_family: int,
     L_corr: Tensor | None = None,
     init: Tensor | None = None,
-    n_newton: int = 3,  # see laplaceRfxModes: 3 == 5 to <=0.002 on all metrics, ~15-35% cheaper
+    n_newton: int = 3,  # see laplace_rfx_modes: 3 == 5 to <=0.002 on all metrics, ~15-35% cheaper
     guard_nats: float | None = 1.0,
 ) -> tuple[Tensor, Tensor, Tensor]:
     """Laplace-approximated marginal log-likelihood Σ_j log p̂(y_j | θ_g).
@@ -399,7 +399,7 @@ def logMarginalLikelihoodLaplace(
                    = ℓ_j(b*) − ½ (log det Σ + b*ᵀ Σ⁻¹ b* + log det H_j)
 
     (the two (q/2)·log 2π terms cancel; padded rfx dims cancel between the two
-    log-dets exactly as in logMarginalLikelihoodNormal). Exact for Normal.
+    log-dets exactly as in log_marginal_likelihood_normal). Exact for Normal.
 
     Samples whose summed Newton decrement exceeds guard_nats get their ll pinned to −1e10:
     an unresolved mode search makes the weight meaningless, and such samples otherwise
@@ -408,7 +408,7 @@ def logMarginalLikelihoodLaplace(
     Returns (ll (b, s), modes, chol_H) - modes/chol_H reusable for the
     conditional redraw so the weights and rfx draws share one target.
     """
-    modes, chol_H, Sigma_inv, L_rfx, decrement = laplaceRfxModes(
+    modes, chol_H, Sigma_inv, L_rfx, decrement = laplace_rfx_modes(
         ffx,
         sigma_rfx,
         sigma_eps,
@@ -424,7 +424,7 @@ def logMarginalLikelihoodLaplace(
     )
     Z_m = Z * mask_n
     eta = torch.einsum('bmnd,bsd->bmns', X, ffx) + torch.einsum('bmnq,bmsq->bmns', Z_m, modes)
-    ll_g = _llPerGroup(eta, y, sigma_eps, mask_n, likelihood_family)  # (b, m, s)
+    ll_g = _ll_per_group(eta, y, sigma_eps, mask_n, likelihood_family)  # (b, m, s)
 
     diag_L = L_rfx.diagonal(dim1=-2, dim2=-1).clamp(min=1e-8)
     log_det_Sigma = 2.0 * diag_L.log().sum(-1)  # (b, s)
@@ -444,9 +444,9 @@ class _GroupIntegrand:
     Gaussian N(b*_j, H_j⁻¹), shared by the IS² estimate and AGQ.
 
     Owns the whitening: candidates are b = b* + U⁻ᵀ z (H = U Uᵀ) or prior draws L z, and
-    `logWeight` returns log p(y_j, b | θ_g) − log r(b) for the proposal r = (1 − α) Laplace +
+    `log_weight` returns log p(y_j, b | θ_g) − log r(b) for the proposal r = (1 − α) Laplace +
     α prior. The two Gaussians' (q/2)·log 2π terms cancel, and padded rfx dims cancel between
-    their log-dets as in logMarginalLikelihoodLaplace. `laplace` = (modes, chol_H) from an
+    their log-dets as in log_marginal_likelihood_laplace. `laplace` = (modes, chol_H) from an
     earlier pass at the same θ_g skips the Newton search, the dominant cost.
     """
 
@@ -469,7 +469,7 @@ class _GroupIntegrand:
         n_backtrack: int = 3,
     ) -> None:
         if laplace is None:
-            self.modes, self.chol_H, _, L_rfx, _ = laplaceRfxModes(
+            self.modes, self.chol_H, _, L_rfx, _ = laplace_rfx_modes(
                 ffx,
                 sigma_rfx,
                 sigma_eps,
@@ -486,7 +486,7 @@ class _GroupIntegrand:
             )
         else:
             self.modes, self.chol_H = laplace
-            L_rfx = _sigmaChol(sigma_rfx, L_corr)
+            L_rfx = _sigma_chol(sigma_rfx, L_corr)
         self.y, self.sigma_eps, self.mask_n = y, sigma_eps, mask_n
         self.likelihood_family = likelihood_family
         self.defensive = defensive
@@ -502,15 +502,15 @@ class _GroupIntegrand:
         self.L_inv = torch.linalg.solve_triangular(L_rfx, eye.expand_as(L_rfx), upper=False)
         self.L_inv = self.L_inv.unsqueeze(1)  # (b, 1, s, q, q)
 
-    def laplaceDraw(self, z: Tensor) -> Tensor:
+    def laplace_draw(self, z: Tensor) -> Tensor:
         """b* + U⁻ᵀ z for standard-normal (or quadrature-node) z (b, m, s, q)."""
         shift = torch.linalg.solve_triangular(self.chol_H.mT, z.unsqueeze(-1), upper=True)
         return self.modes + shift.squeeze(-1)
 
-    def priorDraw(self, z: Tensor) -> Tensor:
+    def prior_draw(self, z: Tensor) -> Tensor:
         return (self.L_rfx @ z.unsqueeze(-1)).squeeze(-1)
 
-    def logWeight(self, cand: Tensor) -> Tensor:
+    def log_weight(self, cand: Tensor) -> Tensor:
         """log p(y_j, cand | θ_g) − log r(cand), (b, m, s)."""
         white_lap = (self.chol_H.mT @ (cand - self.modes).unsqueeze(-1)).squeeze(-1)
         white_pri = self.L_inv @ cand.unsqueeze(-1)
@@ -522,11 +522,11 @@ class _GroupIntegrand:
                 math.log1p(-self.defensive) + log_lap, math.log(self.defensive) + log_pri
             )
         eta = self.mu_ffx + torch.einsum('bmnq,bmsq->bmns', self.Z_m, cand)
-        ll = _llPerGroup(eta, self.y, self.sigma_eps, self.mask_n, self.likelihood_family)
+        ll = _ll_per_group(eta, self.y, self.sigma_eps, self.mask_n, self.likelihood_family)
         return ll + log_pri - log_r
 
 
-def logMarginalLikelihoodIS2(
+def log_marginal_likelihood_is2(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     sigma_eps: Tensor,  # (b, s)
@@ -558,7 +558,7 @@ def logMarginalLikelihoodIS2(
     Returns (ll (b, s), rfx (b, m, s, q), modes, chol_H); rfx holds one inner draw per group
     chosen with probability ∝ its weight (single-item weighted reservoir sampling over k), an
     exact draw from p(rfx_j | θ_g, y_j) under the pseudo-marginal extended target; modes and
-    chol_H are the Laplace factors, reusable by refreshRfxIS2 as in logMarginalLikelihoodLaplace.
+    chol_H are the Laplace factors, reusable by refresh_rfx_is2 as in log_marginal_likelihood_laplace.
     """
     f = _GroupIntegrand(
         ffx,
@@ -580,8 +580,8 @@ def logMarginalLikelihoodIS2(
     for _ in range(n_inner):
         z = torch.randn_like(f.modes)
         from_prior = torch.rand_like(f.log_det_U) < defensive  # (b, m, s)
-        cand = torch.where(from_prior.unsqueeze(-1), f.priorDraw(z), f.laplaceDraw(z))
-        log_w = f.logWeight(cand)
+        cand = torch.where(from_prior.unsqueeze(-1), f.prior_draw(z), f.laplace_draw(z))
+        log_w = f.log_weight(cand)
         log_sum_new = torch.logaddexp(log_sum, log_w)
         take = torch.rand_like(log_w) < torch.exp(log_w - log_sum_new)  # NaN (both −inf) -> keep
         rfx = torch.where(take.unsqueeze(-1), cand, rfx)
@@ -591,7 +591,7 @@ def logMarginalLikelihoodIS2(
     return ll, rfx * mask_m.unsqueeze(-1), f.modes, f.chol_H
 
 
-def refreshRfxIS2(
+def refresh_rfx_is2(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     sigma_eps: Tensor,  # (b, s)
@@ -633,13 +633,13 @@ def refreshRfxIS2(
         defensive,
         laplace,
     )
-    log_sum = f.logWeight(rfx)  # (b, m, s)
+    log_sum = f.log_weight(rfx)  # (b, m, s)
     out = rfx
     for _ in range(n_inner - 1):
         z = torch.randn_like(f.modes)
         from_prior = torch.rand_like(f.log_det_U) < defensive
-        cand = torch.where(from_prior.unsqueeze(-1), f.priorDraw(z), f.laplaceDraw(z))
-        log_w = f.logWeight(cand)
+        cand = torch.where(from_prior.unsqueeze(-1), f.prior_draw(z), f.laplace_draw(z))
+        log_w = f.log_weight(cand)
         log_sum_new = torch.logaddexp(log_sum, log_w)
         take = torch.rand_like(log_w) < torch.exp(log_w - log_sum_new)
         out = torch.where(take.unsqueeze(-1), cand, out)
@@ -647,7 +647,7 @@ def refreshRfxIS2(
     return out * mask_m.unsqueeze(-1)
 
 
-def _saturatedInit(
+def _saturated_init(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     y: Tensor,  # (b, m, n, 1)
@@ -671,18 +671,18 @@ def _saturatedInit(
         eta0, w0 = torch.log(y + 0.5), y + 0.5
     else:  # Normal: the objective is quadratic, any start converges in one Newton step
         eta0, w0 = y, torch.ones_like(y)
-    L_rfx = _sigmaChol(sigma_rfx, L_corr)  # (b, s, q, q)
+    L_rfx = _sigma_chol(sigma_rfx, L_corr)  # (b, s, q, q)
     eye = torch.eye(L_rfx.shape[-1], dtype=L_rfx.dtype, device=L_rfx.device)
-    Sigma_inv = choleskySolve(eye.expand_as(L_rfx), L_rfx)
+    Sigma_inv = chol_solve(eye.expand_as(L_rfx), L_rfx)
     Zw = Z * (w0 * mask_n)  # (b, m, n, q)
     ZWZ = torch.einsum('bmnq,bmnr->bmqr', Zw, Z)[:, :, None] + Sigma_inv[:, None]  # (b, m, s, q, q)
     resid = eta0 - torch.einsum('bmnd,bsd->bmns', X, ffx)  # (b, m, n, s)
     rhs = torch.einsum('bmnq,bmns->bmsq', Zw, resid)
-    init = choleskySolve(rhs.unsqueeze(-1), torch.linalg.cholesky(ZWZ)).squeeze(-1)
+    init = chol_solve(rhs.unsqueeze(-1), torch.linalg.cholesky(ZWZ)).squeeze(-1)
     return init.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
 
 
-def logMarginalLikelihoodAGQ(
+def log_marginal_likelihood_agq(
     ffx: Tensor,  # (b, s, d)
     sigma_rfx: Tensor,  # (b, s, q)
     sigma_eps: Tensor,  # (b, s)
@@ -721,7 +721,7 @@ def logMarginalLikelihoodAGQ(
         L_corr,
         init
         if init is not None
-        else _saturatedInit(ffx, sigma_rfx, y, X, Z, mask_n, likelihood_family, L_corr),
+        else _saturated_init(ffx, sigma_rfx, y, X, Z, mask_n, likelihood_family, L_corr),
         n_newton,
         defensive=0.0,
         # the reference must find every mode: from b = 0, 3 halvings leave extreme-count Poisson
@@ -740,8 +740,8 @@ def logMarginalLikelihoodAGQ(
 
     log_sum = torch.full_like(f.log_det_U, -torch.inf)  # (b, m, s)
     for z, lw in zip(nodes, log_nu):
-        cand = f.laplaceDraw(z.expand_as(f.modes))
-        log_sum = torch.logaddexp(log_sum, lw + f.logWeight(cand))
+        cand = f.laplace_draw(z.expand_as(f.modes))
+        log_sum = torch.logaddexp(log_sum, lw + f.log_weight(cand))
     return (log_sum * mask_m).sum(dim=1)
 
 
@@ -756,7 +756,7 @@ class LaplaceImportanceSampler(ImportanceSampler):
     parameters uncorrected.
 
     n_inner=K > 0 swaps the Laplace marginal for its unbiased IS² estimate
-    (logMarginalLikelihoodIS2): the weights then target the exact marginal posterior,
+    (log_marginal_likelihood_is2): the weights then target the exact marginal posterior,
     log_evidence is unbiased on the evidence scale, and the rfx are the estimate's
     weight-selected inner draws instead of Laplace-Gaussian redraws.
     """
@@ -765,7 +765,7 @@ class LaplaceImportanceSampler(ImportanceSampler):
         self,
         data: dict[str, Tensor],
         attach_only: bool = False,
-        n_newton: int = 3,  # see laplaceRfxModes: 3 == 5 to <=0.002 on all metrics, ~15-35% cheaper
+        n_newton: int = 3,  # see laplace_rfx_modes: 3 == 5 to <=0.002 on all metrics, ~15-35% cheaper
         n_inner: int = 0,  # IS² draws per group; 0 keeps the Laplace marginal
         **kwargs,
     ) -> None:
@@ -781,10 +781,10 @@ class LaplaceImportanceSampler(ImportanceSampler):
         self._chol_H: Tensor | None = None
         self._rfx: Tensor | None = None  # IS² inner draws, (b, m, s, q)
 
-    def unnormalizedPosterior(self, proposal: Proposal) -> tuple[Tensor, Tensor]:
-        lp, ffx, sigma_eps = self._logPriorGlobals(proposal)
+    def unnormalized_posterior(self, proposal: Proposal) -> tuple[Tensor, Tensor]:
+        lp, ffx, sigma_eps = self._log_prior_globals(proposal)
         if self.n_inner > 0:
-            ll, self._rfx, self._modes, self._chol_H = logMarginalLikelihoodIS2(
+            ll, self._rfx, self._modes, self._chol_H = log_marginal_likelihood_is2(
                 ffx,
                 proposal.sigma_rfx,
                 sigma_eps,
@@ -795,12 +795,12 @@ class LaplaceImportanceSampler(ImportanceSampler):
                 self.mask_m,
                 self.likelihood_family,
                 self.n_inner,
-                L_corr=self._getLCorr(proposal),
+                L_corr=self._get_l_corr(proposal),
                 init=proposal.rfx,
                 n_newton=self.n_newton,
             )
             return ll, lp
-        ll, modes, chol_H = logMarginalLikelihoodLaplace(
+        ll, modes, chol_H = log_marginal_likelihood_laplace(
             ffx,
             proposal.sigma_rfx,
             sigma_eps,
@@ -810,18 +810,18 @@ class LaplaceImportanceSampler(ImportanceSampler):
             self.mask_n,
             self.mask_m,
             self.likelihood_family,
-            L_corr=self._getLCorr(proposal),
+            L_corr=self._get_l_corr(proposal),
             init=proposal.rfx,
             n_newton=self.n_newton,
         )
         self._modes, self._chol_H = modes, chol_H
         return ll, lp
 
-    def _redrawRfx(self, proposal: Proposal) -> None:
+    def _redraw_rfx(self, proposal: Proposal) -> None:
         if self.n_inner > 0:
             rfx = self._rfx
         else:
-            rfx = sampleRfxLaplace(self._modes, self._chol_H, self.mask_m)
+            rfx = sample_rfx_laplace(self._modes, self._chol_H, self.mask_m)
         proposal.data['local']['samples'] = rfx
         proposal.data['local']['log_prob'] = torch.zeros_like(proposal.log_prob_l)
 
@@ -834,7 +834,7 @@ class LaplaceImportanceSampler(ImportanceSampler):
         return proposal
 
 
-def exactImportanceSampler(
+def exact_importance_sampler(
     data: dict[str, Tensor], likelihood_family: int, **kwargs
 ) -> ImportanceSampler:
     """Importance weights on the exact rfx-marginalized posterior, the IMH chain's default

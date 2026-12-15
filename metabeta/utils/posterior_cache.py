@@ -13,7 +13,7 @@ from metabeta.utils.results import Proposal
 POSTERIOR_SAMPLE_CACHE_VERSION = 2
 
 
-def maskTag(mask: np.ndarray | None) -> str:
+def mask_tag(mask: np.ndarray | None) -> str:
     """Short hash identifying which datasets (of the full test file) survived filtering."""
     if mask is None:
         return 'all'
@@ -21,7 +21,7 @@ def maskTag(mask: np.ndarray | None) -> str:
     return hashlib.sha1(packed).hexdigest()[:12]
 
 
-def cacheRefMtime(
+def cache_ref_mtime(
     data_path: Path,
     ckpt_dir: Path | None = None,
     prefix: str | None = None,
@@ -36,7 +36,7 @@ def cacheRefMtime(
     return ref_mtime
 
 
-def posteriorSampleCacheName(
+def posterior_sample_cache_name(
     partition: str,
     method: str,
     checkpoint_name: str,
@@ -51,7 +51,7 @@ def posteriorSampleCacheName(
     )
 
 
-def saveProposalCache(
+def save_proposal_cache(
     path: Path | str,
     proposal: Proposal,
     metadata: dict[str, Any] | None = None,
@@ -87,7 +87,7 @@ def saveProposalCache(
     return path
 
 
-def loadProposalCache(path: Path | str) -> tuple[Proposal, dict[str, Any]]:
+def load_proposal_cache(path: Path | str) -> tuple[Proposal, dict[str, Any]]:
     metadata: dict[str, Any] = {}
     with np.load(path, allow_pickle=False) as raw:
         version = int(raw['_version'])
