@@ -1,5 +1,95 @@
 # End-to-end tests with the pretrained networks (downloaded from Hugging Face on first use).
 
+# Api.sample on what brm() hands it, written by hand: the draws and each group's coefficients.
+python_fit <- function(family, data, formula, priors, n_samples, seed) {
+  api <- network(family)
+  result <- api$sample(
+    data, formula = formula, priors = priors, prior_scale = "original",
+    likelihood_family = LIKELIHOOD_CODES[[family]], n_samples = as.integer(n_samples),
+    seed = as.integer(seed)
+  )
+  groups <- reticulate::py_call(reticulate::py_get_attr(api, "groupDraws"), result)
+  list(
+    draws = api$posteriorDraws(result),
+    groups = reticulate::py_to_r(groups$to_numpy()),
+    group = unlist(reticulate::py_to_r(groups$columns$get_level_values("group")$tolist())),
+    term = unlist(reticulate::py_to_r(groups$columns$get_level_values("term")$tolist()))
+  )
+}
+
+# r_<g>[level,term]: Python's group coefficient minus the fixed effect
+python_r <- function(py, level, term) py$groups[, py$group == level & py$term == term] - py$draws[[term]]
+
+test_that("brm() and Api.sample give equal draws of a Gaussian model with a product", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  pr <- prior(normal(0, 2), class = b, coef = x) + prior(exponential(0.2), class = sd) +
+    prior(normal(0, 10), class = sigma)
+  # the chains are short, so the ESS warns
+  fit <- suppressWarnings(brm(y ~ x * z + (1 + x | g), data = data, prior = pr, iter = 300, warmup = 200, seed = 11))
+  py <- python_fit("gaussian", data[c("y", "x", "z", "g")], "y ~ x + z + x:z + (1 + x | g)",
+    list(
+      fixed = list(family = "normal", x = list(nu = 0, tau = 2)),
+      random_sd = list(family = "exponential", Intercept = list(tau = 5), x = list(tau = 5)),
+      sigma_eps = list(family = "halfnormal", tau = 10)
+    ),
+    n_samples = 400, seed = 11
+  )
+  draws <- as.matrix(fit)
+  python_names <- c("Intercept", "x", "z", "x:z", "\u03c3_Intercept", "\u03c3_x", "Corr(Intercept, x)", "\u03c3_Residual")
+  expect_equal(
+    unname(draws[, c("b_Intercept", "b_x", "b_z", "b_x:z", "sd_g__Intercept", "sd_g__x", "cor_g__Intercept__x", "sigma")]),
+    unname(as.matrix(py$draws[python_names])), tolerance = 1e-12
+  )
+  expect_equal(unname(draws[, "r_g[s07,x]"]), python_r(py, "s07", "x"), tolerance = 1e-12)
+  expect_equal(unname(draws[, "r_g[s20,Intercept]"]), python_r(py, "s20", "Intercept"), tolerance = 1e-12)
+})
+
+test_that("brm() and Api.sample give equal draws of a Bernoulli model with a factor", {
+  skip_if_no_python()
+  data <- sim_data(m = 30, n_i = 10, seed = 4)
+  data$f <- factor(rep(c("a", "a", "b c", "d-e"), length.out = nrow(data)))
+  pr <- prior(student_t(5, 0, 1), class = b) + prior(student_t(5, 0, 0.1), class = b, coef = x)
+  fit <- suppressWarnings(brm(yb ~ x + f + (1 | g), data = data, family = bernoulli(), prior = pr, iter = 300, warmup = 200, seed = 3))
+  py <- python_fit("bernoulli", data[c("yb", "x", "f", "g")], "yb ~ x + f + (1 | g)",
+    list(fixed = list(family = "student", x = list(nu = 0, tau = 0.1), f = list(nu = 0, tau = 1))),
+    n_samples = 400, seed = 3
+  )
+  draws <- as.matrix(fit)
+  expect_identical(colnames(py$draws), c("Intercept", "x", "f_b c", "f_d-e", "\u03c3_Intercept"))
+  expect_equal(
+    unname(draws[, c("b_Intercept", "b_x", "b_fbc", "b_fdMe", "sd_g__Intercept")]),
+    unname(as.matrix(py$draws)), tolerance = 1e-12
+  )
+  expect_equal(unname(draws[, "r_g[s13,Intercept]"]), python_r(py, "s13", "Intercept"), tolerance = 1e-12)
+})
+
+test_that("get_prior() lists Api.priorTable's rows in brms' terms", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  gp <- get_prior(y ~ x * z + (1 + x | g), data = data)
+  table <- network("gaussian")$priorTable(
+    data[c("y", "x", "z", "g")], formula = "y ~ x + z + x:z + (1 + x | g)", likelihood_family = 0L
+  )
+  rows <- gp[nzchar(gp$prior) & !(gp$class == "cor" & !nzchar(gp$group)), ]
+  expect_identical(nrow(rows), nrow(table) - 0L)
+  x <- table[table$parameter == "x", ]
+  expect_identical(gp$prior[gp$class == "b" & gp$coef == "x"], sprintf("normal(0, %s)", signif(x$scale, 4)))
+  expect_identical(gp$at[gp$class == "Intercept"], table$at[table$parameter == "Intercept"])
+})
+
+test_that("one warning names the columns Python imputed, winsorized and pooled", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  data$x[3] <- NA
+  data$x[5] <- 1000
+  data$h <- c(paste0("c", 1:11), rep("c0", nrow(data) - 11))
+  warnings <- testthat::capture_warnings(brm(y ~ x + h + (1 | g), data = data, iter = 300, warmup = 200, seed = 1))
+  report <- grep("preprocessing changed the data", warnings, value = TRUE)
+  expect_length(report, 1)
+  expect_match(report, "imputed missing values in 'x'; winsorized 'x' at the mean \u00b1 4 SD; pooled rare levels of 'h'", fixed = TRUE)
+})
+
 test_that("sleepstudy matches lme4 and yields valid MCMC diagnostics", {
   skip_if_no_python()
   skip_if_not_installed("lme4")
@@ -62,8 +152,9 @@ test_that("data outside the trained range fail with an explanation", {
 test_that("too many group-level coefficients for the design report the binding limit", {
   skip_if_no_python()
   data <- sim_data(m = 20, n_i = 10)
+  data$w <- rnorm(nrow(data))
   expect_error(
-    brm(y ~ x + z + I(x^2) + (1 + x + z | g), data = data, seed = 1),
+    brm(y ~ x + z + w + (1 + x + z | g), data = data, seed = 1),
     "q=3 > max_q=2"
   )
 })
