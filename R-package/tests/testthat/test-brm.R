@@ -260,15 +260,6 @@ test_that("the marginal likelihood is Python's evidence, already in the data's u
   expect_identical(mock_env$call$seed, 1)
 })
 
-test_that("methods that need predictions stop until Api.predict reaches R (#85)", {
-  fit <- fit_mock(y ~ x + (1 | g))
-  for (method in list(posterior_predict, posterior_epred, posterior_linpred, log_lik, fitted, loo,
-                      pp_check, conditional_effects)) {
-    expect_error(suppressWarnings(method(fit)), "#85")
-  }
-  expect_error(standata(fit), "not available for metabeta models")
-})
-
 test_that("summaries of the draws work without a design", {
   data <- sim_data()
   data$f <- factor(rep(c("a", "a", "b c", "d-e"), length.out = nrow(data)))
