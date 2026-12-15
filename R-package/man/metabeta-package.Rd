@@ -17,8 +17,9 @@ amortized posterior estimator of the \code{metabeta} Python package. Replace
 \itemize{
 \item Likelihoods: gaussian (identity link), bernoulli or binomial with one trial
 (logit link), and poisson (log link).
-\item Population-level effects: anything \code{\link[stats:model.matrix]{stats::model.matrix()}} can build, with
-up to 16 coefficients including the intercept.
+\item Population-level effects: main effects and two-way products, with function
+calls such as \code{I(x^2)}, \code{poly(x, 2)} or \code{factor(x)}, and up to 16
+coefficients including the intercept.
 \item Group-level effects on one grouping factor (possibly an interaction such
 as \code{g1:g2}), either all correlated or all uncorrelated. The number q of
 group-level coefficients is limited by the number d of population-level
@@ -35,13 +36,14 @@ Other models raise an error explaining why; fit them with \pkg{brms}.
 
 \section{How the posterior is computed}{
 
-The design is built with \code{\link[stats:model.matrix]{stats::model.matrix()}} and mapped linearly onto the
-standardized scale the network was trained on. Priors are mapped to that
-scale and draws back from it exactly, so parameters mean what they mean in
-\pkg{brms}. One exception: with correlated group-level slopes, the network
-needs centered predictors, so the priors on \code{sd(Intercept)} and the
-correlations apply to the group-level intercept at the predictor means. The
-reported draws are still those of the intercept at zero.
+\code{\link[=brm]{brm()}} hands \code{Api.sample()} of the Python package the data frame, the formula
+with every function call evaluated into a column, and the priors in the data's
+units. Python preprocesses the data (it imputes missing values, winsorizes
+outliers and takes the most frequent level as reference), standardizes it and
+returns the draws, which come back under the names of \pkg{brms}. Priors on the
+intercept, on the main effects of a product, and beside random slopes on
+\code{sd(Intercept)} and the correlations apply at the predictor means, as
+\code{\link[=get_prior]{get_prior()}} states.
 
 With \code{algorithm = "sampling"} (the default), the network's posterior is the
 proposal of independence Metropolis-Hastings chains that target the exact
@@ -55,7 +57,8 @@ diagnostics. A low acceptance rate is reported as a warning.
 \item Stan tuning arguments (\code{cores}, \code{backend}, \code{init}, entries of \code{control}
 other than \code{random_walk}, ...) are ignored. Functions that need Stan, and brms functions for features metabeta
 cannot fit, raise an error that says so.
-\item The draws contain \code{lprior} but not \code{lp__}.
+\item The draws contain neither \code{lprior} nor \code{lp__}, and \code{sample_prior = "only"}
+raises an error.
 \item Fitted models have class \code{c("metabetafit", "brmsfit")}, so packages that use
 generic functions (\pkg{posterior}, \pkg{bayesplot}, \pkg{loo},
 \pkg{tidybayes}, ...) accept them. Load metabeta instead of \pkg{brms}, not
