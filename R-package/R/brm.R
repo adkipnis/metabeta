@@ -7,9 +7,9 @@
 #' tune Stan (`cores`, `backend`, `init`, ...) are ignored; arguments requesting
 #' features metabeta cannot provide raise an error.
 #'
-#' With `algorithm = "sampling"` (the default), `chains` Metropolis-Hastings
-#' chains that use the network's posterior as proposal run `iter - warmup`
-#' iterations each after a short burn-in, and every `thin`-th draw is kept. The
+#' With `algorithm = "sampling"` (the default), 4 Metropolis-Hastings chains
+#' that use the network's posterior as proposal run `iter - warmup` iterations
+#' each after a short burn-in, and every `thin`-th draw is kept. The
 #' variational algorithms (`"meanfield"`, `"fullrank"`, `"pathfinder"`) and
 #' `"laplace"` return the network's posterior without this correction.
 #'
@@ -31,7 +31,9 @@
 #'   distribution.
 #' @param fit A previous fit whose formula, data, family and priors are reused.
 #' @param chains,iter,warmup,thin The model yields
-#'   `chains * ceiling((iter - warmup) / thin)` draws.
+#'   `chains * ceiling((iter - warmup) / thin)` draws. With
+#'   `algorithm = "sampling"`, `chains` is always 4, the number of chains
+#'   metabeta runs; any other value is ignored with a warning.
 #' @param algorithm `"sampling"`, or `"meanfield"`, `"fullrank"`,
 #'   `"pathfinder"`, `"laplace"` for the network's posterior without correction.
 #' @param seed Seed; `NA` takes one from R's random numbers, so `set.seed()`
@@ -95,6 +97,10 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   algorithm <- match.arg(algorithm, c("sampling", "meanfield", "fullrank", "pathfinder", "laplace"))
   if (chains < 1 || thin < 1 || warmup < 0 || iter <= warmup) {
     stop2("Arguments 'chains' and 'thin' must be positive and 'iter' larger than 'warmup'.")
+  }
+  if (algorithm == "sampling" && sample_prior != "only" && chains != IMH_CHAINS) {
+    warning2("metabeta runs ", IMH_CHAINS, " Metropolis-Hastings chains, so 'chains = ", chains, "' is ignored.")
+    chains <- IMH_CHAINS
   }
   if (is.brmsfit(fit)) {
     formula <- fit$formula
@@ -176,7 +182,7 @@ add_draws <- function(x, chains, iter, warmup, thin) {
     out <- list(method = "prior", burnin = 0, safeguards = list())
   } else {
     out <- tryCatch(
-      sample_network(design$model, mb$hyper, design$likelihood, n_samples, chains,
+      sample_network(design$model, mb$hyper, design$likelihood, n_samples,
         refine = x$algorithm == "sampling", seed = mb$seed,
         evidence = isTRUE(mb$compute_evidence) && n_samples >= 64, random_walk = isTRUE(mb$random_walk)),
       error = explain_python_error

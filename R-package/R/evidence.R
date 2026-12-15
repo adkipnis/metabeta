@@ -55,7 +55,7 @@ bridge_sampler.metabetafit <- function(samples, ...) {
   if (is.null(evidence)) {
     # the same call as the fit, so the same draws, with the evidence pass
     evidence <- tryCatch(
-      sample_network(mb$design$model, mb$hyper, mb$design$likelihood, n_samples, args$chains,
+      sample_network(mb$design$model, mb$hyper, mb$design$likelihood, n_samples,
         refine = samples$algorithm == "sampling", seed = mb$seed, evidence = TRUE,
         random_walk = isTRUE(mb$random_walk)),
       error = explain_python_error

@@ -80,7 +80,9 @@ that \code{\link[=bridge_sampler]{bridge_sampler()}} returns at once instead of 
 \item{save_all_pars}{Deprecated alias of \code{save_pars = save_pars(all = TRUE)}.}
 
 \item{chains, iter, warmup, thin}{The model yields
-\code{chains * ceiling((iter - warmup) / thin)} draws.}
+\code{chains * ceiling((iter - warmup) / thin)} draws. With
+\code{algorithm = "sampling"}, \code{chains} is always 4, the number of chains
+metabeta runs; any other value is ignored with a warning.}
 
 \item{control}{A list. \code{random_walk = TRUE} continues the Metropolis-Hastings
 chains with random-walk moves where their effective sample size is low (see
@@ -114,9 +116,9 @@ tune Stan (\code{cores}, \code{backend}, \code{init}, ...) are ignored; argument
 features metabeta cannot provide raise an error.
 }
 \details{
-With \code{algorithm = "sampling"} (the default), \code{chains} Metropolis-Hastings
-chains that use the network's posterior as proposal run \code{iter - warmup}
-iterations each after a short burn-in, and every \code{thin}-th draw is kept. The
+With \code{algorithm = "sampling"} (the default), 4 Metropolis-Hastings chains
+that use the network's posterior as proposal run \code{iter - warmup} iterations
+each after a short burn-in, and every \code{thin}-th draw is kept. The
 variational algorithms (\code{"meanfield"}, \code{"fullrank"}, \code{"pathfinder"}) and
 \code{"laplace"} return the network's posterior without this correction.
 
