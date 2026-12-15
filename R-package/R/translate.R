@@ -10,7 +10,8 @@
 
 # Parse formula and family and translate the model. Returns a list with the brms formula and
 # family, the likelihood, the model's variables as given (frame), Python's data frame and
-# formula and its prior dictionary (priors, set by the caller), the response, the categorical
+# formula and its prior dictionary (priors, set by the caller), the calls that rebuild Python's
+# columns on new data (calls), the response's and the grouping factor's columns, the categorical
 # columns (whose dummies Python names '<column>_<level>'), and the grouping factor's brms name
 # and levels.
 translate_model <- function(formula, data, family, family_given = TRUE) {
@@ -40,33 +41,41 @@ translate_model <- function(formula, data, family, family_given = TRUE) {
     frame = data[all.vars(bform$formula)], data = frame,
     python_formula = python_formula(resp, unlist(fixed), spec$intercept, unlist(random),
       spec$random_intercept, spec$correlated, group),
+    calls = columns$calls, response = resp, group_column = group,
     y = frame[[resp]], categorical = names(frame)[categorical], intercept = spec$intercept,
     fixed_terms = unlist(fixed), random_terms = c(if (spec$random_intercept) "Intercept", unlist(random)),
-    group = spec$group, levels = levels(as.factor(frame[[group]])), correlated = spec$correlated
+    group = spec$group, group_vars = spec$group_vars, levels = levels(as.factor(frame[[group]])),
+    correlated = spec$correlated
   )
 }
 
-# The columns handed to Python, collected in the order the formula uses them. add() returns
-# the column names of one variable as written, term() those of a term (a product of variables)
-# and group() the grouping column.
+# The columns handed to Python, collected in the order the formula uses them, with the call that
+# rebuilds each on new data (as predict.lm does, poly() and scale() keep the fit's coefficients).
+# add() returns the column names of one variable as written, term() those of a term (a product of
+# variables) and group() the grouping column.
 new_columns <- function(data, env) {
   self <- environment()
   values <- list()
-  put <- function(name, value) {
+  calls <- list()
+  put <- function(name, value, call) {
     if (!is.null(values[[name]]) && !identical(values[[name]], value)) {
       stop2("The column '", name, "' that metabeta would create for the formula is already in 'data'. Rename it.")
     }
     self$values[[name]] <- value
+    self$calls[[name]] <- call
     name
   }
   add <- function(expr) {
-    if (expr %in% names(data)) return(put(expr, data[[expr]]))
+    if (expr %in% names(data)) return(put(expr, data[[expr]], as.name(expr)))
     value <- eval(str2lang(expr), data, env)
+    call <- stats::makepredictcall(value, str2lang(expr))
     if (is.matrix(value) && ncol(value) > 1) {
       names <- rename_coef(paste0(expr, colnames(value) %||% seq_len(ncol(value))))
-      return(vapply(seq_along(names), function(k) put(names[k], unname(value[, k])), ""))
+      return(vapply(seq_along(names), function(k) {
+        put(names[k], unname(value[, k]), as.call(list(as.name("["), call, quote(expr = ), k)))
+      }, ""))
     }
-    put(rename_coef(expr), if (is.matrix(value)) as.vector(value) else value)
+    put(rename_coef(expr), if (is.matrix(value)) as.vector(value) else value, call)
   }
   term <- function(factors) {
     out <- ""
@@ -76,9 +85,34 @@ new_columns <- function(data, env) {
   group <- function(vars) {
     if (length(vars) == 1) return(add(vars))
     labels <- do.call(paste, c(lapply(vars, function(v) as.character(data[[v]])), sep = "_"))
-    put(paste(vars, collapse = "_"), labels)
+    put(paste(vars, collapse = "_"), labels, as.call(c(as.name("paste"), lapply(vars, as.name), sep = "_")))
   }
   self
+}
+
+# Python's columns of the model on new data, from the calls that built them in the fit; the
+# response if 'response' or if 'newdata' holds its variables. Without 'group', predictions leave
+# the group effects out, so the grouping column holds the first fitted level.
+model_data <- function(model, newdata, response = FALSE, group = TRUE) {
+  newdata <- as.data.frame(newdata)
+  calls <- model$calls
+  if (!response && !all(all.vars(calls[[model$response]]) %in% names(newdata))) calls[[model$response]] <- NULL
+  if (!group) calls[[model$group_column]] <- NULL
+  missing_vars <- setdiff(unlist(lapply(calls, all.vars)), names(newdata))
+  if (length(missing_vars)) {
+    stop2("The following variables can neither be found in 'data' nor in 'data2':\n", collapse_comma(missing_vars))
+  }
+  env <- environment(model$formula$formula)
+  columns <- lapply(calls, function(call) {
+    value <- eval(call, newdata, env)
+    if (is.matrix(value)) as.vector(value) else unname(value)
+  })
+  if (!group) columns[[model$group_column]] <- rep(model$levels[1], nrow(newdata))
+  out <- as.data.frame(columns, optional = TRUE)
+  if (!is.null(out[[model$response]])) {
+    out[[model$response]] <- model_response(out[[model$response]], model$family$family, parse_model_formula(model$formula), newdata)
+  }
+  out
 }
 
 # Python's formula: the response, the population-level terms and one group-level term.
