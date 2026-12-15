@@ -62,16 +62,16 @@ offline, run `metabeta::install_metabeta()`.
 
 To use a Python environment of your own instead, point reticulate to it before loading
 the package (`Sys.setenv(RETICULATE_PYTHON = "path/to/python")`) and install the
-Python package there (`pip install "metabeta>=0.6.0"`).
+Python package there (`pip install "metabeta>=0.9.0"`).
 
 ## What can be fitted
 
 | | |
 |---|---|
 | Families | `gaussian()`, `bernoulli()` (or `binomial()` with one trial), `poisson()`, each with its canonical link |
-| Population-level terms | anything `model.matrix()` builds: factors, interactions, `I()`, `poly()`, ...; up to 16 coefficients |
+| Population-level terms | anything `model.matrix()` builds: factors, interactions, `I()`, `poly()`, ...; up to 16 coefficients; no products of two dummy (0/1) columns and no near-constant products |
 | Group-level terms | one grouping factor (or an interaction like `g1:g2`); correlated (`|`, `|ID|`) or uncorrelated (`||`, `gr(g, cor = FALSE)`); up to 2/3/4/5 coefficients for up to 4/8/12/16 population-level coefficients |
-| Data | 5–200 groups with 5–150 observations each, at most 3000 observations |
+| Data | at least 5 groups with at least 5 observations each; more than 200 groups, 150 observations per group or 3000 observations fit with a warning |
 | Priors | `normal()` or `student_t(5, ...)` on `b`/`Intercept` (one family for all); `normal(0, s)`, `student_t(5, 0, s)` or `exponential()` on `sd` and `sigma`; `lkj()` on `cor` |
 
 Anything else (other families, smooths, autocorrelation, several grouping factors,
@@ -88,7 +88,7 @@ explains why. Use brms for those models.
   network needs centered predictors, so the priors on `sd(Intercept)` and on the
   correlations apply to the group-level intercept at the predictor means. The
   reported draws are transformed back exactly to brms' meaning (intercept at zero).
-* **Real MCMC diagnostics.** With `algorithm = "sampling"` (the default), `chains`
+* **Real MCMC diagnostics.** With `algorithm = "sampling"` (the default), 4
   independent Metropolis-Hastings chains run on top of the network's proposal, so
   `Rhat`, `Bulk_ESS` and `Tail_ESS` are genuine. A low acceptance rate or chains
   that repeat few draws are reported as warnings, with remedies;
@@ -126,12 +126,13 @@ Options: `metabeta.device` (`"cpu"` or e.g. `"cuda"`), `metabeta.verbose`, and
   and the ESS columns of `summary()` come from real chains and are meaningful as
   usual.
 * **Stay within the trained range.** Models outside the table above fail with an
-  explanation, e.g. groups with fewer than 5 observations (drop or merge them) or
-  more than 3000 observations. Priors much tighter or wider than weakly informative
-  ones on the standardized scale also lie outside the training range; the
-  acceptance rate then usually drops, and the warnings say so.
+  explanation, e.g. groups with fewer than 5 observations (drop or merge them).
+  Data larger than the training data and priors much tighter or wider than weakly
+  informative ones on the standardized scale fit with a warning, since the network
+  extrapolates there.
 * **Priors differ from brms' defaults.** metabeta's defaults are weakly informative
-  and scaled to the data (those of Bambi), while brms puts flat priors on the
+  and scaled to the data (those of Bambi, narrowed into the trained range for
+  Bernoulli and Poisson models), while brms puts flat priors on the
   regression coefficients. To compare with a brms fit, set the priors explicitly in
   both; `prior_summary(fit)` lists the ones used.
 * **Correlated random slopes** are fitted with the group-level intercept at the
