@@ -42,7 +42,7 @@ metabeta/
   analytical/   closed-form estimates that join the summaries
   posthoc/      corrections of the networks' draws: importance sampling, Metropolis-Hastings
   evaluation/   posterior summaries, intervals, predictive checks and calibration
-  plotting/     the figures, plotParameters and plotPPD among them
+  plotting/     the figures, plot_parameters and plot_ppd among them
   utils/        configs, the checkpoint download, priors, families and shared helpers
   configs/      the presets and model configs, as YAML
   simulation/   priors, covariate generators and the simulator for training data
@@ -69,8 +69,8 @@ Style:
 
 - `blue` at 100 columns.
 - Absolute imports: `from metabeta.models.api import MetaBeta`.
-- `PascalCase` for classes, `camelCase` for functions and methods, `snake_case` for variables,
-  `UPPER_SNAKE_CASE` for constants.
+- `PascalCase` for classes, `snake_case` for functions, methods and variables, `UPPER_SNAKE_CASE`
+  for constants.
 - Modern typing: `X | Y`, built-in generics, `from __future__ import annotations`. Configs are
   Pydantic models.
 - `ValueError` for a bad value or shape, `KeyError` for a missing key, `NotImplementedError` for
