@@ -24,7 +24,7 @@ comparable to the per-dataset wall times the fit backends record).  Two are oper
 user gets, two are the components of the default one:
 
   * **MB^0** - the raw flow a user gets with ``refine=False``: one amortized forward pass and
-    ``n_samples`` draws, the local posterior flow among them (``Api.sample`` draws
+    ``n_samples`` draws, the local posterior flow among them (``MetaBeta.sample`` draws
     ``local=True`` when it does not refine).
   * **MBG** - the global pass alone: the same forward pass drawing only the global flow
     (``local=False``), i.e. the proposal the default pipeline hands to IMH.
@@ -34,7 +34,7 @@ user gets, two are the components of the default one:
     host.  Because the head marginalizes the rfx out of the target and reimputes them from
     their analytical conditional at the accepted globals, it needs no local-flow draws - which
     is why MBG can skip the local posterior network.
-  * **MB** - the default pipeline, MBG + IMH timed as one region (``Api.sample`` passes
+  * **MB** - the default pipeline, MBG + IMH timed as one region (``MetaBeta.sample`` passes
     ``local=False`` whenever it refines).  MB is therefore *not* MB^0 plus a head: the local
     flow is paid only by MB^0, and on CPU - where it is the dominant cost for the discrete
     families - MB can be the faster of the two modes.  The speedups of the reliability table
@@ -220,10 +220,10 @@ def pipelineOnce(
     modes are not add-ons to one another); the middle one is a split of the last:
 
       * ``flow_seconds`` - MB^0, the raw flow a user gets with ``refine=False``: one amortized
-        pass with the local posterior flow sampled (``Api.sample`` draws ``local=True`` when it
+        pass with the local posterior flow sampled (``MetaBeta.sample`` draws ``local=True`` when it
         does not refine).  NaN when ``time_flow`` is False (already cached).
       * ``global_seconds`` - the global pass alone: the proposal drawn WITHOUT the local flow
-        (``Api.sample`` passes ``local=False`` whenever it refines, since 'marginal'/'laplace'
+        (``MetaBeta.sample`` passes ``local=False`` whenever it refines, since 'marginal'/'laplace'
         redraw the rfx from their conditional at the accepted globals).
       * ``mb_seconds`` - MB, the default pipeline: that proposal, then rescaled and refined -
         the IMH chains on ``device`` and the copy of the refined draws back to the host

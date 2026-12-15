@@ -11,8 +11,8 @@ utils/pymc.extractSingle flattens (chains, draws).  z = |med_MB - med_NUTS| / sq
 mcse_NUTS^2).
 
 Step 2 (--stages rerun --seed S): MB (flow + IMH) again on the Mac CPU for the Normal-slope blocks,
-the same batched Api.sample calls as prior_sensitivity.py's mb stage (one call per (ffx family, SD
-family) block, setSeed before each call, so dropping the Student-t blocks changes nothing); keeps
+the same batched MetaBeta.sample calls as prior_sensitivity.py's mb stage (one call per (ffx family,
+SD family) block, setSeed before each call, so dropping the Student-t blocks changes nothing); keeps
 the key-effect draws in mcse_cpu_seed{S}_key.pt.  --stages spread compares the GPU run (seed 0) with
 the reruns.
 
@@ -141,13 +141,13 @@ class McseCheck:
         return out
 
     def rerun(self) -> None:
-        from metabeta.models.api import Api
+        from metabeta.models.api import MetaBeta
         from metabeta.utils.constants import LIKELIHOOD_FAMILIES
 
         ps = PriorSensitivity(argparse.Namespace(datasets=list(NAMES), rfx=RFX))
         for name in NAMES:
             ki, meta = self.keyIndex(name), ps.meta[name]
-            api = Api.from_pretrained(
+            api = MetaBeta.from_pretrained(
                 LIKELIHOOD_FAMILIES[meta['lf']], device='cpu', batch_size=None
             )
             blocks = []

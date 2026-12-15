@@ -100,11 +100,11 @@ OUT_OF_SUPPORT: list[tuple[str, str]] = [
 def renderDiagnosticsMd(
     pooled: dict[str, dict[str, np.ndarray]], labels: dict[str, str], methods: list[str]
 ) -> str:
-    """IMH acceptance and the share of datasets the Api's two IMH warnings flag, per condition.
+    """IMH acceptance and the share of datasets MetaBeta's two IMH warnings flag, per condition.
 
     Over all datasets, since neither check reads NUTS. The ESS is the IMH chains' on the +moves
     row too, the moves' gate statistic, and the flag is the one each run stored. Below
-    IMH_ESS_NUTS the Api's warning adds that the random-walk moves may not suffice.
+    IMH_ESS_NUTS MetaBeta's warning adds that the random-walk moves may not suffice.
     """
     rows = []
     for tag, agree in pooled.items():

@@ -3,7 +3,7 @@ experiments/evaluation/prior_sensitivity.py - E2: zero-shot prior sensitivity an
 
 Three held-out real datasets (one per likelihood family: sleepstudy, cbpp, salamanders) are
 analysed under a grid of analyst priors with the released checkpoints (eval only).  Each
-(fixed-effect family, rfx-SD family) combination is one batched Api.sample call, because the
+(fixed-effect family, rfx-SD family) combination is one batched MetaBeta.sample call, because the
 router takes one family combination per batch.  NUTS on a sub-grid is the reference.
 
 Everything below was fixed on 2026-09-24, before any NUTS result.  Two changes followed the first
@@ -23,8 +23,8 @@ variants (--rfx): 'slope' adds a correlated random slope to cbpp (period_4) and 
 mined is constant within sites, so a slope on it is not identified), 'intercept' drops sleepstudy's
 random slope.  Each variant has its own data directory and result / figure files.
 
-Model space.  Priors act on the preprocessed data that both the Api and NUTS see: sleepstudy y
-and Days are standardised (sd_y = 1, so the Api's sd_y rescaling is the identity), cbpp keeps its
+Model space.  Priors act on the preprocessed data that both MetaBeta and NUTS see: sleepstudy y
+and Days are standardised (sd_y = 1, so MetaBeta's sd_y rescaling is the identity), cbpp keeps its
 0/1 period dummies, salamanders its 0/1 mined dummy.  NUTS receives the
 identical prior arrays (see `prior`), so no unit conversion sits between the two.
 
@@ -44,7 +44,7 @@ NUTS sub-grid = the first points of the grid: (i) all tau_beta x both ffx famili
 {HN(tau_hn), Exp(1)}, tau_hn = 2.5 (the Bambi default) where the cap allows it, else the largest
 capped tau_sigma (1.0); (ii) the two tightest slope scales (0.05, 0.076), where IMH acceptance
 collapsed in the first metabeta run, at every SD prior: 84 / 56 / 52 points.  Rule for the rest,
-stated before the run: every other point with MB acceptance below the Api's warning threshold
+stated before the run: every other point with MB acceptance below MetaBeta's warning threshold
 (IMH_ACCEPT_WARN) is written to nuts_extra.txt for a second NUTS array; those points are selected
 by the outcome, so they are reported separately from the sub-grid.
 
@@ -187,7 +187,7 @@ TIGHT_TAU_BETA = TAU_BETA[:2]  # 0.05, 0.076: IMH acceptance collapsed here in t
 TRAIN_MAX_TAU_FFX = {0: 4.0, 1: 3.0, 2: 1.5}
 TRAIN_MAX_TAU_RFX = {0: 5.0, 1: 2.0, 2: 1.0}
 
-METHODS = {'MB0': False, 'MB': True}  # label -> Api.sample(refine=...)
+METHODS = {'MB0': False, 'MB': True}  # label -> MetaBeta.sample(refine=...)
 FIT_PREFIXES = {'NUTS': REFERENCE_TAG, 'ADVI': 'advi1'}  # fit.py tags of the per-point files
 # the NUTS ladder (fit.py NUTS_LEVELS): level 2 is the reference, and the escalating run (cheapest
 # converged level, fit.py composeNuts) is what a user pays for NUTS at one prior
@@ -232,7 +232,7 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--datasets', nargs='+', default=list(DATASETS), choices=list(DATASETS))
     parser.add_argument('--device', type=str, default='cpu', help="device of the mb stage and of the evidence stage's t pass; analyze and evidence read that cache")
     parser.add_argument('--n_samples', type=int, default=4000, help='posterior draws per prior (MB0 and MB)')
-    parser.add_argument('--batch_size', type=int, default=None, help='Api refinement chunk size (bounds IMH memory)')
+    parser.add_argument('--batch_size', type=int, default=None, help='MetaBeta refinement chunk size (bounds IMH memory)')
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--n_bridge', type=int, default=4000, help='bridge-sampling proposal draws')
     parser.add_argument('--fig_dir', type=str, default=None, help='extra directory that also receives the figure PDFs')
@@ -376,7 +376,7 @@ class PriorSensitivity:
         return RESULTS_DIR / f'prior_sensitivity_{self.cfg.rfx}{suffix}'
 
     def prior(self, name: str, point: pd.Series) -> dict[str, np.ndarray]:
-        """Canonical prior arrays of one grid point: exactly what the Api and NUTS receive."""
+        """Canonical prior arrays of one grid point: exactly what MetaBeta and NUTS receive."""
         meta = self.meta[name]
         d, q = meta['d'], meta['q']
         values = coercePriors(
@@ -395,7 +395,7 @@ class PriorSensitivity:
         return values
 
     def blocks(self, name: str) -> list[pd.DataFrame]:
-        """One block per (ffx family, SD family): one batched Api call each."""
+        """One block per (ffx family, SD family): one batched MetaBeta call each."""
         grid = self.meta[name]['grid']
         return [b for _, b in grid.groupby(['ffx_family', 'sigma_family'], sort=False)]
 
@@ -454,7 +454,7 @@ class PriorSensitivity:
     # mb
 
     def sampleMB(self) -> None:
-        from metabeta.models.api import Api
+        from metabeta.models.api import MetaBeta
 
         S = self.cfg.n_samples
         for name, data in self.data.items():
@@ -473,7 +473,7 @@ class PriorSensitivity:
                     list(METHODS),
                 )
                 continue
-            api = Api.from_pretrained(
+            api = MetaBeta.from_pretrained(
                 LIKELIHOOD_FAMILIES[meta['lf']],
                 device=self.cfg.device,
                 batch_size=self.cfg.batch_size,
@@ -483,7 +483,7 @@ class PriorSensitivity:
             api.sample(data, formula=formula, priors=api_priors[0], n_samples=S)
             blocks = []
             for block, priors in zip(self.blocks(name), api_priors):
-                batch = toDevice(api.prepareData(data, formula=formula, priors=priors), 'cpu')
+                batch = toDevice(api.prepare_data(data, formula=formula, priors=priors), 'cpu')
                 self._checkPriors(batch, block, meta)
                 entry = {'points': block.index.to_numpy(), 'batch': batch}
                 for method, refine in METHODS.items():
@@ -530,7 +530,7 @@ class PriorSensitivity:
             logger.info('saved %s', out)
 
     def _writeNutsExtra(self, name: str, blocks: list[dict]) -> None:
-        """Points outside the NUTS sub-grid with MB acceptance below the Api's warning threshold,
+        """Points outside the NUTS sub-grid with MB acceptance below MetaBeta's warning threshold,
         as an sbatch --array list (empty file: none)."""
         grid = self.meta[name]['grid']
         points = np.concatenate([b['points'] for b in blocks])
@@ -542,7 +542,7 @@ class PriorSensitivity:
         )
 
     def _checkPriors(self, batch: dict, block: pd.DataFrame, meta: dict) -> None:
-        """The Api batch rows must carry the block's priors in order (NUTS gets the same)."""
+        """MetaBeta's batch rows must carry the block's priors in order (NUTS gets the same)."""
         d, q = meta['d'], meta['q']
         tau_ffx = np.repeat(block.tau_beta.to_numpy()[:, None], d, 1)
         tau_ffx[:, 0] = meta['tau_intercept']
@@ -556,7 +556,7 @@ class PriorSensitivity:
             got = batch[key].numpy()
             got = got[:, :d] if key == 'tau_ffx' else got[:, :q] if key == 'tau_rfx' else got
             if not np.allclose(got.reshape(want.shape), want):
-                raise ValueError(f'Api batch {key} does not match the grid block')
+                raise ValueError(f'MetaBeta batch {key} does not match the grid block')
 
     # --------------------------------------------------------------------------
     # analyze
@@ -663,7 +663,7 @@ class PriorSensitivity:
     def loadFits(
         self, name: str, point: int, batch1: dict
     ) -> dict[str, tuple[Proposal | None, dict]]:
-        """NUTS / ADVI fits of one grid point as Proposals padded to the Api batch layout
+        """NUTS / ADVI fits of one grid point as Proposals padded to MetaBeta's batch layout
         (None for a failed ADVI fit)."""
         out = {}
         d_max, q_max, m_max = batch1['X'].shape[-1], batch1['Z'].shape[-1], batch1['X'].shape[1]
@@ -1039,7 +1039,7 @@ class PriorSensitivity:
                 n_fits = len(list(fits.glob(f'test_{prefix}_*.npz')))
                 logger.info('bridge %s: %d NUTS fits', name, n_fits)
                 continue
-            # the Api batches of the grid points: the layout the IS estimators see
+            # MetaBeta's batches of the grid points: the layout the IS estimators see
             cache_path = self.dataDir(name) / f'mb_{self.cfg.device}.pt'
             mb = torch.load(cache_path, weights_only=False)
             self._checkGrid(name, mb['grid'], cache_path)
@@ -1086,7 +1086,7 @@ class PriorSensitivity:
             logger.info('saved %s', path)
 
     def evidence(self) -> None:
-        """IS log p(D) on all points, batched over each Api call's priors on --device: from a t
+        """IS log p(D) on all points, batched over each MetaBeta call's priors on --device: from a t
         proposal fitted to the MB draws (IMH + random walk; the reported estimator,
         metabeta.posthoc.evidence.tEvidence, its wall time per call recorded) and from the flow
         pool (MB0, one forward pass; evidence.poolEvidence); GLMMs use the unbiased IS² weights.
@@ -1183,7 +1183,7 @@ class PriorSensitivity:
                 if meta['grid'].loc[b['points'][0], 'ffx_family'] == 'normal'
             ]
             wall = sum(b['MB']['wall_s'] for b in normal)
-            # the Api's ESS flag (IMH min bulk ESS < IMH_ESS_WARN) gates the random-walk moves,
+            # MetaBeta's ESS flag (IMH min bulk ESS < IMH_ESS_WARN) gates the random-walk moves,
             # so the cache's 'moved' records it
             ess_flag = pd.Series(
                 np.concatenate([b['MB']['moved'] for b in mb['blocks']]),
@@ -1455,7 +1455,7 @@ class PriorSensitivity:
         cax = fig.add_axes((0.945, ax_box.y0, 0.012, axes[0, -1].get_position().y1 - ax_box.y0))
         cbar = fig.colorbar(plt.cm.ScalarMappable(norm=ACCEPT_NORM, cmap=ACCEPT_CMAP), cax=cax)
         cbar.set_label('IMH acceptance')
-        cbar.ax.axhline(IMH_ACCEPT_WARN, color='0.2', lw=1.2)  # the Api's warning threshold
+        cbar.ax.axhline(IMH_ACCEPT_WARN, color='0.2', lw=1.2)  # MetaBeta's warning threshold
         return fig
 
     @staticmethod

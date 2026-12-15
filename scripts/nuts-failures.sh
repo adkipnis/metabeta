@@ -1,6 +1,6 @@
 #!/bin/bash
-# Failure rate of Api.nuts at its defaults (experiments/posthoc/nuts_failures.py): one array task
-# per cell, eight in all, each writing experiments/results/nuts-failures/{family}_{size}.csv.
+# Failure rate of MetaBeta.nuts at its defaults (experiments/posthoc/nuts_failures.py): one array
+# task per cell, eight in all, each writing experiments/results/nuts-failures/{family}_{size}.csv.
 # Submit from the root of the checkout to run (a worktree, so ~/metabeta stays untouched); a task
 # that hits its time limit resumes when resubmitted with --array=<its index>:
 #   mkdir -p logs/nuts-failures

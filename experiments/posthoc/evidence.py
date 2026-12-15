@@ -36,9 +36,9 @@ GLMMs (--family bernoulli/poisson): no closed-form marginal exists, so
                pseudo-marginal IMH vs NUTS - does the pseudo-marginal chain target the
                exact posterior where the Laplace chain does not?
 
---t-only adds the estimator of Api.sample(evidence=True) to an existing CSV without NUTS or
+--t-only adds the estimator of MetaBeta.sample(evidence=True) to an existing CSV without NUTS or
 bridges: flow + IMH draws as above plus the paper's random-walk moves where the IMH min bulk ESS
-is below 150 (posterior_eval.MOVES_RW, the Api's ESS flag), on --device, then IS from a Student-t
+is below 150 (posterior_eval.MOVES_RW, MetaBeta's ESS flag), on --device, then IS from a Student-t
 fitted to them (posthoc/evidence.tEvidence), per row and nested reduced fit. Its T_COLUMNS go to
 t/{stem}[_shard].csv; --summarize-only joins them onto {stem}.csv by idx.
 
@@ -206,7 +206,7 @@ def loadCsv(path: Path) -> pd.DataFrame:
     df = pd.read_csv(path)
     for old, new in LEGACY_COLUMNS.items():
         df.columns = [c.replace(old, new) for c in df.columns]
-    # the t estimate is flagged by its own pass's k̂ or its pool's, as in the Api
+    # the t estimate is flagged by its own pass's k̂ or its pool's, as in MetaBeta
     if 'logev_t' in df:
         df['kflag_t'] = np.maximum(df['k_t'], df['kpool_t'])
         df['kflag_t_red'] = np.maximum(df['k_t_red'], df['kpool_t_red'])
