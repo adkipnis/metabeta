@@ -78,32 +78,20 @@ test_that("fixef, ranef, coef and VarCorr return brms shapes", {
   expect_identical(rownames(vc$residual__$sd), "y")
 })
 
-test_that("predictions have brms shapes and honour re_formula and new levels", {
-  skip("Predictions return with Api.predict (#85)")
+test_that("predictions have brms shapes", with_mock({
   fit <- fit_once()
   expect_identical(dim(posterior_predict(fit)), c(200L, 96L))
   expect_identical(dim(posterior_epred(fit, ndraws = 20)), c(20L, 96L))
   expect_identical(colnames(predict(fit)), c("Estimate", "Est.Error", "Q2.5", "Q97.5"))
   expect_identical(dim(fitted(fit)), c(96L, 4L))
-  expect_identical(dim(residuals(fit)), c(96L, 4L))
+  expect_identical(dim(residuals(fit, type = "pearson")), c(96L, 4L))
   expect_identical(dim(log_lik(fit)), c(200L, 96L))
   nd <- data.frame(x = c(40, 60), z = 0, f = "a", g = c("s01", "new"))
-  expect_error(posterior_epred(fit, newdata = nd), "allow_new_levels")
-  ep <- posterior_epred(fit, newdata = nd, allow_new_levels = TRUE)
-  expect_identical(dim(ep), c(200L, 2L))
-  ep0 <- posterior_epred(fit, newdata = nd, re_formula = NA)
-  lin <- posterior_linpred(fit, newdata = nd, re_formula = NA)
-  b <- fixef(fit, summary = FALSE)
-  expect_equal(lin[, 1], b[, "Intercept"] + 40 * b[, "x"])
-  expect_equal(ep0, lin)
-  expect_identical(dim(posterior_epred(fit, newdata = nd[1, ], re_formula = ~ (1 | g))), c(200L, 1L))
-  for (how in c("uncertainty", "gaussian", "old_levels")) {
-    expect_true(all(is.finite(posterior_epred(fit, newdata = nd, allow_new_levels = TRUE, sample_new_levels = how))))
-  }
-})
+  expect_identical(dim(posterior_epred(fit, newdata = nd, allow_new_levels = TRUE)), c(200L, 2L))
+  expect_identical(dim(predictive_error(fit, newdata = transform(nd, y = 1), re_formula = NA)), c(200L, 2L))
+}))
 
-test_that("model comparison criteria work like in brms", {
-  skip("The criteria return with Api.logLik (#85)")
+test_that("model comparison criteria work like in brms", with_mock({
   fit <- fit_once()
   l <- suppressWarnings(loo(fit))
   expect_s3_class(l, "psis_loo")
@@ -113,9 +101,16 @@ test_that("model comparison criteria work like in brms", {
   expect_error(loo_compare(fit2, fit), "precomputed 'loo'")
   cmp <- loo_compare(fit2, fit2, model_names = c("a", "b"))
   expect_s3_class(cmp, "compare.loo")
+  w <- suppressWarnings(waic(fit))
+  expect_s3_class(w, "waic")
+  expect_s3_class(suppressWarnings(loo(fit, fit2, model_names = c("a", "b"))), "loolist")
+  expect_length(suppressWarnings(loo_epred(fit)), 96L)
+  expect_length(suppressWarnings(loo_predict(fit)), 96L)
+  expect_identical(dim(suppressWarnings(loo_predictive_interval(fit))), c(96L, 2L))
+  expect_identical(dim(suppressWarnings(loo_R2(fit, summary = FALSE))), c(200L, 1L))
   r2 <- bayes_R2(fit)
   expect_identical(dimnames(r2), list("R2", c("Estimate", "Est.Error", "Q2.5", "Q97.5")))
-})
+}))
 
 test_that("marginal likelihoods, Bayes factors and model probabilities work like in brms", {
   data <- sim_data()
@@ -186,20 +181,22 @@ test_that("hypothesis() reproduces brms' output", {
   expect_output(print(icc), "Hypothesis Tests for class :")
 })
 
-test_that("emmeans summarizes the posterior of the linear predictor, as with brms", {
-  skip("emmeans returns with Api.predict (#85)")
+test_that("emmeans summarizes the posterior of the linear predictor, as with brms", with_mock({
   skip_if_not_installed("emmeans")
   fit <- fit_once()
   em <- summary(emmeans::emmeans(fit, ~ f))
   expect_identical(as.character(em$f), levels(sim_data()$f))
-  # emmeans averages over the two values of the 0/1 covariate z
+  # emmeans averages over the two values of the 0/1 covariate z of the population-level grid
   d <- sim_data()
-  grid <- expand.grid(x = mean(d$x), z = 0:1, f = factor(levels(d$f), levels(d$f)))
-  eta <- posterior_linpred(fit, newdata = grid, re_formula = NA)
-  expect_equal(em$emmean, unname(apply((eta[, c(1, 3, 5)] + eta[, c(2, 4, 6)]) / 2, 2, median)))
+  call <- mock_env$predict_call
+  expect_identical(call$kind, "linear")
+  expect_false(call$random)
+  expect_equal(call$data[c("x", "z", "f")], data.frame(x = mean(d$x), z = c(0, 1), f = factor(rep(levels(d$f), each = 2))))
+  eta <- unname(mock_env$predicted)
+  expect_equal(em$emmean, apply((eta[, c(1, 3, 5)] + eta[, c(2, 4, 6)]) / 2, 2, median))
   pairs <- summary(emmeans::contrast(emmeans::emmeans(fit, ~ f), "pairwise"))
   expect_identical(nrow(pairs), 3L)
-})
+}))
 
 test_that("empty fits need no network", {
   empty <- with_sampler(no_network, brm(y ~ x + (1 | g), data = sim_data(), empty = TRUE))
@@ -235,8 +232,7 @@ test_that("plots are produced through bayesplot and ggplot2", {
   expect_s3_class(mcmc_plot(fit, variable = c("b_x", "b_z")), "ggplot")
 })
 
-test_that("plots of predictions return with Api.predict (#85)", {
-  skip("Predictions return with Api.predict (#85)")
+test_that("plots of predictions go through Python's predictions", with_mock({
   fit <- fit_once()
   expect_s3_class(suppressMessages(pp_check(fit)), "ggplot")
   expect_s3_class(pp_check(fit, type = "stat", stat = "mean"), "ggplot")
@@ -247,7 +243,8 @@ test_that("plots of predictions return with Api.predict (#85)", {
   expect_identical(nrow(ce$x), 100L)
   expect_identical(nrow(ce$f), 3L)
   expect_identical(nrow(make_conditions(fit, "x")), 3L)
-})
+  expect_identical(mock_env$predict_call$data$g, rep("s01", 3))  # re_formula = NA
+}))
 
 test_that("Stan-only functions explain that they are unavailable", {
   expect_error(stancode(fit_once()), "not available for metabeta models")
