@@ -540,12 +540,35 @@ def test_prior_overlays_without_closed_form_match_the_pushforward(api: MetaBeta)
         np.testing.assert_allclose(cdf, levels, atol=0.015, err_msg=key)
 
 
+def test_prior_overlay_of_a_mixed_sd_has_one_peak(api: MetaBeta):
+    result = api.sample(
+        _sleepstudy(),
+        formula='Reaction ~ Days + (1 + Days | Subject)',
+        n_samples=64,
+        fit_preprocessor=True,
+    )
+
+    grid = api.plot_parameters(result)
+    _, density = _prior_curve(grid, 2)  # σ_Intercept at Days = 0
+    plt.close(grid.figure)
+
+    rising = np.diff(density) > 0
+    assert np.count_nonzero(rising[:-1] & ~rising[1:]) == 1
+
+
 def _warnings_of(call) -> tuple[object, list[warnings.WarningMessage]]:
     """The result of `call()` and every warning it emits."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         result = call()
     return result, caught
+
+
+def _listed_rows(message: str) -> list[str]:
+    """The labels a safeguard warning lists under its opening line, one per line."""
+    lines = message.split('\n')[1:]
+    rows = lines[: next(i for i, line in enumerate(lines) if not line.startswith('  '))]
+    return [row.strip().rsplit(': ', 1)[0] for row in rows]
 
 
 _NUTS_REMEDY = 'Remedy: check against NUTS, MetaBeta.nuts(result).'
@@ -556,11 +579,11 @@ _NUTS_REMEDY = 'Remedy: check against NUTS, MetaBeta.nuts(result).'
     [
         ({}, 'Low IMH acceptance', '\n  2. NUTS: MetaBeta.nuts(result)'),
         ({}, 'Low effective sample size', '\n  3. NUTS: MetaBeta.nuts(result)'),
-        (dict(refine='is'), 'PSIS reliability', _NUTS_REMEDY),
+        (dict(refine='is'), 'PSIS check failed', '\n  2. NUTS: MetaBeta.nuts(result)'),
         (dict(map_z_threshold=0.0), 'MAP check failed', _NUTS_REMEDY),
         (
             dict(evidence=True),
-            'Evidence reliability',
+            'Evidence check failed',
             'Treat those values with caution and consider bridge sampling on exact MCMC '
             '(e.g. NUTS) draws instead.',
         ),
@@ -670,16 +693,18 @@ def test_random_walk_mode_flags_the_rows_the_default_mode_flags():
 
     default = warned([False] * 5)
     assert set(default) == {'Low IMH acceptance', 'Low effective sample size (ESS)'}
-    assert "['low acceptance', 'unmoved']" in default['Low IMH acceptance']
-    assert "['ess', 'very low ess', 'low acceptance']" in default['Low effective sample size (ESS)']
+    assert _listed_rows(default['Low IMH acceptance']) == ['low acceptance', 'unmoved']
+    ess = default['Low effective sample size (ESS)']
+    assert _listed_rows(ess) == ['ess', 'very low ess', 'low acceptance']
+    assert 'may not suffice below min ESS 10' in ess
 
     moves = warned([True, True, True, False, False])
     assert set(moves) == {'Random-walk moves ran after a weak IMH', 'Low IMH acceptance'}
     message = moves['Random-walk moves ran after a weak IMH']
-    assert "['ess', 'very low ess', 'low acceptance']" in message
-    assert "least of all for ['very low ess']" in message
+    assert _listed_rows(message) == ['ess', 'very low ess', 'low acceptance']
+    assert 'least of all below min ESS 10' in message
     assert message.endswith(_NUTS_REMEDY) and 'random_walk=True' not in message
-    assert "['unmoved']" in moves['Low IMH acceptance']
+    assert _listed_rows(moves['Low IMH acceptance']) == ['unmoved']
 
 
 def test_default_priors_stay_quiet_and_out_of_range_priors_warn(api: MetaBeta):
@@ -1151,7 +1176,7 @@ _FORMULA = 'Reaction ~ Days + (1 | Subject)'
         ),
         (
             lambda api: api.sample(_sleepstudy(), formula=_FORMULA, n_samples=64, evidence=True),
-            'Evidence reliability',
+            'Evidence check failed',
         ),
         (
             lambda api: api.sample(
@@ -1326,10 +1351,10 @@ def test_warnings_fire_once_per_type_after_all_chunks(api: MetaBeta):
     for lead in (
         'Low IMH acceptance',
         'Low effective sample size',
-        'Evidence reliability',
+        'Evidence check',
         'MAP check',
     ):
-        assert '[0, 1, 2, 3, 4]' in _the_warning(caught, lead), lead  # rows of every chunk, once
+        assert 'for 5 of 5 fits' in _the_warning(caught, lead), lead  # rows of every chunk, once
     assert all(w.filename == __file__ for w in caught)
     for key in ('accept_rate', 'ess_min', 'ess_flag', 'random_walk_ran', 'psis_k', 'map_z'):
         assert result.safeguards[key].shape == (5,), key
@@ -1497,6 +1522,42 @@ def test_a_skipped_dataset_without_an_error_message_is_named_by_its_error_type(
     assert str(skipped.message).endswith('\n  1: ValueError')
 
 
+_QUIET = dict(
+    formula=_FORMULA, n_samples=64, refine='is', k_threshold=np.inf, map_z_threshold=np.inf
+)
+
+
+@pytest.mark.parametrize(
+    'check', [dict(k_threshold=0.0), dict(map_z_threshold=0.0)], ids=['psis', 'map']
+)
+def test_flagged_returns_the_datasets_whose_fit_failed_a_check(api: MetaBeta, check: dict):
+    dfs = {
+        'clean': _sleepstudy(seed=1),
+        'flagged': _sleepstudy(seed=2),
+        'skipped': _sleepstudy(m=3),
+    }
+    results, _ = _warnings_of(lambda: api.sample(dfs, **_QUIET))
+    results['flagged'], _ = _warnings_of(lambda: api.sample(dfs['flagged'], **_QUIET | check))
+
+    subset = api.flagged(results, dfs)
+
+    assert list(subset) == ['flagged']
+    assert subset['flagged'] is dfs['flagged']
+
+
+def test_flagged_keys_a_list_by_position_and_leaves_out_flags_a_refit_keeps(api: MetaBeta):
+    dfs = [_sleepstudy(seed=1), _sleepstudy(seed=2)]
+    wide = _QUIET | dict(priors={'tau_ffx': [1.0, 100.0]})  # outside the trained range
+    results, _ = _warnings_of(lambda: api.sample(dfs, **wide))
+    results[1], _ = _warnings_of(lambda: api.sample(dfs[1], **wide | dict(k_threshold=0.0)))
+
+    subset = api.flagged(results, dfs)
+
+    assert results[0].safeguards['prior_flag'][0]
+    assert list(subset) == [1]
+    assert subset[1] is dfs[1]
+
+
 def test_the_limits_error_of_one_dataset_names_no_row(api: MetaBeta):
     priors = {'a': None, 'b': {'fixed': {'Days': {'tau': 0.5}}}}
 
@@ -1637,8 +1698,8 @@ def test_safeguard_warnings_name_datasets_by_key_or_index(api: MetaBeta):
     _, by_index = _warnings_of(lambda: api.sample(dfs, **kwargs))
     _, by_key = _warnings_of(lambda: api.sample({'a': dfs[0], (2, 'b'): dfs[1]}, **kwargs))
 
-    assert 'MAP check failed for dataset(s) [0, 1]:' in _map_warning(by_index)
-    assert "MAP check failed for dataset(s) ['a', (2, 'b')]:" in _map_warning(by_key)
+    assert _listed_rows(_map_warning(by_index)) == ['0', '1']
+    assert _listed_rows(_map_warning(by_key)) == ["'a'", "(2, 'b')"]
 
 
 def test_safeguard_warnings_pair_dataset_and_prior_under_several_priors(api: MetaBeta):
@@ -1650,12 +1711,13 @@ def test_safeguard_warnings_pair_dataset_and_prior_under_several_priors(api: Met
     _, indexed = _warnings_of(lambda: api.sample(dfs, priors=_prior_grid(2), **kwargs))
     _, single = _warnings_of(lambda: api.sample(dfs['a'], priors=priors, **kwargs))
 
-    assert "[('a', 'wide'), ('a', 'narrow'), ('b', 'wide'), ('b', 'narrow')]" in _map_warning(named)
-    assert "[('a', 0), ('a', 1), ('b', 0), ('b', 1)]" in _map_warning(indexed)
-    assert "MAP check failed for dataset(s) ['wide', 'narrow']:" in _map_warning(single)
+    pairs = ["'a', 'wide'", "'a', 'narrow'", "'b', 'wide'", "'b', 'narrow'"]
+    assert _listed_rows(_map_warning(named)) == pairs
+    assert _listed_rows(_map_warning(indexed)) == ["'a', 0", "'a', 1", "'b', 0", "'b', 1"]
+    assert _listed_rows(_map_warning(single)) == ["'wide'", "'narrow'"]
 
 
-def test_safeguard_warnings_list_ten_rows_then_the_count(api: MetaBeta):
+def test_safeguard_warnings_count_the_fits_and_list_the_first_five(api: MetaBeta):
     dfs = [_sleepstudy(seed=i) for i in range(12)]
 
     _, caught = _warnings_of(
@@ -1663,9 +1725,16 @@ def test_safeguard_warnings_list_ten_rows_then_the_count(api: MetaBeta):
     )
 
     message = _map_warning(caught)
-    assert 'dataset(s) [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ... 12 in all]:' in message
-    z_values = message.split('posterior SD = ')[1].split(' >')[0]
-    assert len(z_values.split(', ')) == 10
+    assert message.startswith('MAP check failed for 12 of 12 fits (MAP z > 0):\n  0: MAP z = ')
+    assert _listed_rows(message) == ['0', '1', '2', '3', '4', '... and 7 more']
+
+
+def test_a_single_fit_warns_with_its_value_in_the_opening_line(api: MetaBeta):
+    _, caught = _warnings_of(
+        lambda: api.sample(_sleepstudy(), formula=_FORMULA, n_samples=64, map_z_threshold=0.0)
+    )
+
+    assert re.match(r'MAP check failed: MAP z = \d+\.\d \(MAP z > 0\)\.\n', _map_warning(caught))
 
 
 def test_seed_reproduces_a_container_call(api: MetaBeta):
@@ -1790,7 +1859,9 @@ def test_submodels_with_and_without_analytical_statistics_run_in_one_call(tmp_pa
         results, caught = _warnings_of(
             lambda: api.sample({k: dfs[k] for k in order}, map_z_threshold=0.0, **kwargs)
         )
-        assert "MAP check failed for dataset(s) ['two']:" in _map_warning(caught), order
+        message = _map_warning(caught)
+        assert message.startswith('MAP check failed for 1 of 2 fits'), order
+        assert _listed_rows(message) == ["'two'"], order
 
     assert np.isnan(results['six'].safeguards['map_z'][0])
     assert not results['six'].safeguards['map_z_flag'][0]

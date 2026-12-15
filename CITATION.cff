@@ -6,7 +6,7 @@ authors:
     given-names: Alex
 repository-code: https://github.com/adkipnis/metabeta
 license: Apache-2.0
-version: 0.10.0
+version: 0.10.1
 date-released: 2026-12-15
 doi: 10.5281/zenodo.23458113
 identifiers:

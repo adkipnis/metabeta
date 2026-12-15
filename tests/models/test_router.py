@@ -1366,7 +1366,7 @@ def test_router_evidence_is_opt_in_and_flags_k_hat(tmp_path: Path):
     assert ev['log_evidence'].shape == ev['psis_k'].shape == ev['psis_flag'].shape == (1,)
     assert np.isfinite(ev['log_evidence']).all()
 
-    with pytest.warns(UserWarning, match='Evidence reliability check failed'):
+    with pytest.warns(UserWarning, match='Evidence check failed'):
         ev = router.sample(batch, n_samples=64, evidence=True, k_threshold=-np.inf).evidence
     assert ev['psis_flag'].all()
 
@@ -1396,7 +1396,7 @@ def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
     with (
         mock.patch.object(metropolis_module, 'psislw', bad_pool),
         mock.patch.object(api_module, 't_evidence', return_value=t_ok),
-        pytest.warns(UserWarning, match=r'Evidence reliability .* = 2\.00 > 0\.7\)'),
+        pytest.warns(UserWarning, match=r'Evidence check failed: k̂ = 2\.00 \(k̂ > 0\.7\)'),
     ):
         ev = router.sample(batch, n_samples=64, evidence=True).evidence
     assert ev['psis_flag'].all() and ev['psis_k'][0] == 0.0 and ev['pool_psis_k'][0] == 2.0

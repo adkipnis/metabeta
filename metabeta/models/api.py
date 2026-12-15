@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar, overload
@@ -118,6 +118,8 @@ RANDOM_WALK_DEFAULT = {
     'cpu': LocalMoves(n_inner=2, gate_ess=IMH_ESS_WARN),
     'cuda': LocalMoves(n_chains=500, n_inner=4, gate_ess=IMH_ESS_WARN),
 }
+# the safeguards whose flag a refit can clear, which MetaBeta.flagged reads
+REFIT_FLAGS = ('psis_fallback', 'accept_flag', 'ess_flag', 'map_z_flag')
 # warnings point at the user's call, the first frame outside metabeta and torch (torch's no_grad
 # wrapper sits between MetaBeta.sample and its caller)
 INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabeta, torch))
@@ -126,7 +128,7 @@ INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabe
 # chunk would pass the element budget (``chunk_rows``); the CUDA value is measured in #42
 CHUNK_ROWS = {'cpu': 64, 'cuda': 256}
 # warnings list at most this many datasets or rows, then the count
-LISTED_ROWS = 10
+LISTED_ROWS = 5
 # A submodel's limits on a dataset's dimensions: below a minimum or above a hard maximum it cannot
 # take the dataset; above a soft maximum (more groups or rows than its training data) it takes it,
 # and sample flags it.  (label, dimension checked against the minimum, dimension checked against
@@ -523,7 +525,7 @@ class MetaBeta:
         if not isinstance(batch, dict) or not is_collated_batch(batch):
             raise TypeError('route requires data prepared to batch stage')
         routes, validation = self._route_batch(batch)
-        self._warn_safeguards(_routing_flags(validation), None, _prior_labels(validation), notes)
+        self._warn_safeguards(_routing_flags(validation), None, _prior_texts(validation), notes)
         return routes
 
     def prior_table(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
@@ -925,30 +927,35 @@ class MetaBeta:
     def _warn_safeguards(
         safeguards: dict[str, Any],
         evidence: dict[str, Any] | None,
-        labels: list[Any],
+        labels: list[str],
         notes: Sequence[Note] = (),
     ) -> None:
-        """The preparation ``notes``, then at most one warning per type for the rows the
-        safeguards flagged, named by their ``labels``; values are printed for the first
-        ``LISTED_ROWS`` of them."""
+        """The preparation ``notes``, then at most one warning per check for the rows the
+        safeguards flagged.  A warning opens with the check and how many of the call's fits
+        failed it, lists the first ``LISTED_ROWS`` of them by their ``labels`` with their
+        values, and ends with the consequence and the remedies.  A call with one fit gets its
+        value in the opening line instead."""
         _warn_notes(notes)
         sg = safeguards
-
-        def listed(rows: np.ndarray, values: np.ndarray, spec: str) -> str:
-            return ', '.join(f'{values[i]:{spec}}' for i in rows[:LISTED_ROWS])
-
-        def named(rows: np.ndarray) -> str:
-            return _listed([labels[i] for i in rows])
-
         nuts = 'NUTS: MetaBeta.nuts(result)'
         check = 'Remedy: check against NUTS, MetaBeta.nuts(result)'
 
-        def warn(rows: np.ndarray, header: str, values: str, remedy: str) -> None:
-            if rows.size:
-                warnings.warn(
-                    f'{header} for dataset(s) {named(rows)}{values}\n{remedy}',
-                    skip_file_prefixes=INTERNAL_PREFIXES,
+        def warn(
+            rows: np.ndarray, header: str, rule: str, value: Callable[[int], str], tail: str
+        ) -> None:
+            if not rows.size:
+                return
+            rule = f' ({rule})' if rule else ''
+            if len(labels) == 1:
+                opening = f'{header}: {value(rows[0])}{rule}.'
+            else:
+                listed = [f'  {labels[i]}: {value(i)}' for i in rows[:LISTED_ROWS]]
+                if rows.size > LISTED_ROWS:
+                    listed.append(f'  ... and {rows.size - LISTED_ROWS} more')
+                opening = '\n'.join(
+                    [f'{header} for {rows.size} of {len(labels)} fits{rule}:', *listed]
                 )
+            warnings.warn(f'{opening}\n{tail}', skip_file_prefixes=INTERNAL_PREFIXES)
 
         if 'accept_flag' in sg:
             a_bar, ess_min, ran = sg['accept_rate'], sg['ess_min'], sg['random_walk_ran']
@@ -958,9 +965,9 @@ class MetaBeta:
             accept = np.flatnonzero(sg['accept_flag'] & ~ran)
             ess = np.flatnonzero(sg['ess_flag'] & ~ran)
             moved = np.flatnonzero((sg['accept_flag'] | sg['ess_flag']) & ran)
-            low = ess[ess_min[ess] < IMH_ESS_NUTS]
-            low_moved = moved[ess_min[moved] < IMH_ESS_NUTS]
-            respectively = ' (respectively)' if accept[:LISTED_ROWS].size > 1 else ''
+            ess_floor = np.floor(ess_min)  # so a flagged 149.6 does not print as 150
+            low = (ess_min[ess] < IMH_ESS_NUTS).any()
+            low_moved = (ess_min[moved] < IMH_ESS_NUTS).any()
             # the caller's LocalMoves ran, but its gate left these datasets unmoved
             walk = (
                 f'random_walk with gate_ess of at least {e_max}'
@@ -970,31 +977,33 @@ class MetaBeta:
             warn(
                 accept,
                 'Low IMH acceptance',
-                f': {listed(accept, a_bar, ".2f")} < {a_max}.',
+                f'acceptance < {a_max}',
+                lambda i: f'acceptance {a_bar[i]:.2f}, '
+                f'suggested n_samples {sg["suggested_n_samples"][i]:.0f}',
                 'The network is far from the posterior, so the intervals can be too narrow. '
                 'Remedies, in order:\n'
-                '  1. more draws: n_samples of at least '
-                f'{listed(accept, sg["suggested_n_samples"], ".0f")}{respectively}\n'
+                '  1. more draws: the suggested n_samples\n'
                 f'  2. {nuts}',
             )
             warn(
                 ess,
                 'Low effective sample size (ESS)',
-                f': min ESS {listed(ess, ess_min, ".0f")} < {e_max}.',
+                f'min ESS < {e_max}',
+                lambda i: f'min ESS {ess_floor[i]:.0f}',
                 'The IMH chains repeat few draws, so the intervals can be too narrow. '
                 'Remedies, in order:\n'
                 '  1. more draws (n_samples)\n'
                 f'  2. {walk}'
-                + (f' (may not suffice for {named(low)})' if low.size else '')
+                + (f' (may not suffice below min ESS {IMH_ESS_NUTS})' if low else '')
                 + f'\n  3. {nuts}',
             )
             warn(
                 moved,
                 'Random-walk moves ran after a weak IMH',
-                f': acceptance {listed(moved, a_bar, ".2f")} (warns below {a_max}), min ESS '
-                f'{listed(moved, ess_min, ".0f")} (warns below {e_max}).',
+                f'acceptance < {a_max} or min ESS < {e_max}',
+                lambda i: f'acceptance {a_bar[i]:.2f}, min ESS {ess_floor[i]:.0f}',
                 'The moves may not close the gap'
-                + (f', least of all for {named(low_moved)}' if low_moved.size else '')
+                + (f', least of all below min ESS {IMH_ESS_NUTS}' if low_moved else '')
                 + f', so the intervals can still be too narrow.\n{check}.',
             )
         for key, header, remedy in (
@@ -1005,47 +1014,44 @@ class MetaBeta:
             ),
             ('size', 'Data larger than the network was trained on', ''),
         ):
-            rows = np.flatnonzero(sg[f'{key}_flag'])
-            found = ''.join(
-                f'\n  {labels[i]!r}: {sg[f"{key}_outside"][i]}' for i in rows[:LISTED_ROWS]
-            )
+            outside = sg[f'{key}_outside']
             warn(
-                rows,
+                np.flatnonzero(sg[f'{key}_flag']),
                 header,
-                f':{found}',
+                '',
+                lambda i: outside[i],
                 f'The network extrapolates there, so the posterior can be off.\n{check}{remedy}.',
             )
         if 'psis_fallback' in sg:
-            rows = np.flatnonzero(sg['psis_fallback'])
             warn(
-                rows,
-                'PSIS reliability check failed',
-                f' (k̂ = {listed(rows, sg["psis_k"], ".2f")} > {sg["psis_k_threshold"]:g}): '
-                'the posterior approximation may be inaccurate and the importance correction '
-                'is not applicable, so the raw posterior was returned there.',
-                f'{check}.',
+                np.flatnonzero(sg['psis_fallback']),
+                'PSIS check failed',
+                f'k̂ > {sg["psis_k_threshold"]:g}',
+                lambda i: f'k̂ = {sg["psis_k"][i]:.2f}',
+                'The importance correction does not apply there, so the raw posterior is '
+                'returned and may be inaccurate. Remedies, in order:\n'
+                "  1. random_walk=True with the default refine='imh'\n"
+                f'  2. {nuts}',
             )
         if evidence is not None:
-            rows = np.flatnonzero(evidence['psis_flag'])
             warn(
-                rows,
-                'Evidence reliability check failed',
-                ' (PSIS k̂ of the evidence pass or the flow pool = '
-                f'{listed(rows, evidence["psis_k_max"], ".2f")} > '
-                f'{evidence["psis_k_threshold"]:g}): the log-evidence and any Bayes factor '
-                'built on it may be inaccurate.',
+                np.flatnonzero(evidence['psis_flag']),
+                'Evidence check failed',
+                f'k̂ > {evidence["psis_k_threshold"]:g}',
+                lambda i: f'k̂ = {evidence["psis_k_max"][i]:.2f}',
+                'The log-evidence and any Bayes factor built on it may be inaccurate. '
                 'Treat those values with caution and consider bridge sampling on exact MCMC '
                 '(e.g. NUTS) draws instead.',
             )
         if 'map_z_flag' in sg:
-            rows = np.flatnonzero(sg['map_z_flag'])
             warn(
-                rows,
+                np.flatnonzero(sg['map_z_flag']),
                 'MAP check failed',
-                ': max |posterior mean − MAP| / posterior SD = '
-                f'{listed(rows, sg["map_z"], ".1f")} > {sg["map_z_threshold"]:g}.',
-                'The posterior disagrees with the analytical point estimates, so the data may '
-                f'lie outside what the network was trained on.\n{check}.',
+                f'MAP z > {sg["map_z_threshold"]:g}',
+                lambda i: f'MAP z = {sg["map_z"][i]:.1f}',
+                'The posterior mean lies far from the analytical point estimate (in posterior '
+                'SDs), so the data may lie outside what the network was trained on.\n'
+                f'{check}.',
             )
 
     @staticmethod
@@ -1191,7 +1197,7 @@ class MetaBeta:
         self._validate_batch_matches_model(batch, model)
         log_probs = model(batch)
         flags = _routing_flags(validation)
-        self._warn_safeguards(flags, None, _prior_labels(validation), notes)
+        self._warn_safeguards(flags, None, _prior_texts(validation), notes)
         return RouterResult(
             proposal=None,
             routes=routes,
@@ -1235,7 +1241,7 @@ class MetaBeta:
         self._validate_batch_matches_model(batch, model)
         log_probs = model(batch)
         flags = _routing_flags(validation)
-        self._warn_safeguards(flags, None, _prior_labels(validation), notes)
+        self._warn_safeguards(flags, None, _prior_texts(validation), notes)
         return RouterResult(
             proposal=None,
             routes=routes,
@@ -1323,6 +1329,28 @@ class MetaBeta:
             evidence=None,
             _model_draws=model_draws,
         )
+
+    def flagged(
+        self,
+        results: Mapping[K, RouterResult | None] | Sequence[RouterResult | None],
+        data: Mapping[K, pd.DataFrame] | Sequence[pd.DataFrame],
+    ) -> dict[Any, pd.DataFrame]:
+        """Return the datasets of ``data`` whose fit in ``results`` failed a check of ``sample``,
+        keyed as ``results`` (by position for a list).
+
+        A fit counts if any of its rows failed a check that a refit can pass: the PSIS check of
+        ``refine='is'``, the IMH acceptance or ESS, or the MAP check.  A prior or dataset outside
+        the trained range does not count, since a refit flags it again.  A skipped dataset
+        (``None``) is left out.  Thus, ``results |= mb.sample(mb.flagged(results, data), ...)``
+        refits the flagged datasets of a dict, e.g. with ``random_walk=True``.
+        """
+        pairs = results.items() if isinstance(results, Mapping) else enumerate(results)
+        return {
+            key: data[key]
+            for key, result in pairs
+            if result is not None
+            and any(np.any(result.safeguards.get(flag, False)) for flag in REFIT_FLAGS)
+        }
 
     def _compute_diagnostics(
         self, proposal: Proposal, batch: dict[str, torch.Tensor], *, loo: bool
@@ -2925,19 +2953,24 @@ def _join_rows(parts: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _row_labels(items: list[_Prepared], *, with_dataset: bool) -> list[Any]:
+def _row_labels(items: list[_Prepared], *, with_dataset: bool) -> list[str]:
     """How the warnings name each row, in the items' order: by its dataset label, or by the
-    pair of dataset label and prior (its name, else its index) when a dataset has several
-    priors.  A single dataset drops the dataset half, so its rows read as its priors."""
+    dataset label and the prior (its name, else its index) when a dataset has several priors.
+    A single dataset drops the dataset half, so its rows read as its priors."""
     several = any(item.rows > 1 for item in items)
     labels = []
     for item in items:
-        for prior in _prior_labels(item.validation):
+        for prior in _prior_texts(item.validation):
             if not with_dataset:
                 labels.append(prior)
             else:
-                labels.append((item.label, prior) if several else item.label)
+                labels.append(f'{item.label!r}, {prior}' if several else repr(item.label))
     return labels
+
+
+def _prior_texts(validation: list[dict[str, Any]]) -> list[str]:
+    """Each row's prior as the warnings name it: its name in quotes, else its index."""
+    return [repr(prior) for prior in _prior_labels(validation)]
 
 
 def _prior_labels(validation: list[dict[str, Any]]) -> list[Any]:
