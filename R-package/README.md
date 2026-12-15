@@ -69,47 +69,59 @@ Python package there (`pip install "metabeta>=0.9.0"`).
 | | |
 |---|---|
 | Families | `gaussian()`, `bernoulli()` (or `binomial()` with one trial), `poisson()`, each with its canonical link |
-| Population-level terms | anything `model.matrix()` builds: factors, interactions, `I()`, `poly()`, ...; up to 16 coefficients; no products of two dummy (0/1) columns and no near-constant products |
-| Group-level terms | one grouping factor (or an interaction like `g1:g2`); correlated (`|`, `|ID|`) or uncorrelated (`||`, `gr(g, cor = FALSE)`); up to 2/3/4/5 coefficients for up to 4/8/12/16 population-level coefficients |
+| Population-level terms | numeric and categorical predictors, products of two variables, and calls such as `I(x^2)`, `poly(x, 2)`, `log(x)` or `factor(x)`; up to 16 coefficients; no products of two dummy (0/1) columns |
+| Group-level terms | one grouping factor (or an interaction like `g1:g2`); correlated (`|`) or uncorrelated (`||`, `gr(g, cor = FALSE)`, `(1 | g) + (0 + x | g)`); up to 2/3/4/5 coefficients for up to 4/8/12/16 population-level coefficients |
 | Data | at least 5 groups with at least 5 observations each; more than 200 groups, 150 observations per group or 3000 observations fit with a warning |
 | Priors | `normal()` or `student_t(5, ...)` on `b`/`Intercept` (one family for all); `normal(0, s)`, `student_t(5, 0, s)` or `exponential()` on `sd` and `sigma`; `lkj()` on `cor` |
 
-Anything else (other families, smooths, autocorrelation, several grouping factors,
-distributional or non-linear formulas, flat priors, ...) fails with an error that
-explains why. Use brms for those models.
+Three-way products, several grouping factors, `|ID|` blocks, `center = FALSE` and
+`0 + Intercept` fail with an error that names `brms::brm()`. So does anything else
+(other families, smooths, autocorrelation, distributional or non-linear formulas,
+flat priors, ...). Use brms for those models.
 
-## How it maps onto brms
+## Where it departs from brms
 
-* **Same model.** The design comes from `model.matrix()`, so names, contrasts and
-  transformations match brms. It is rescaled linearly to the network's standardized
-  scale. Priors are mapped to that scale and draws are mapped back exactly. All
-  parameters mean what they mean in brms, including the centered-predictor
-  `Intercept` prior class. One exception: for correlated group-level slopes, the
-  network needs centered predictors, so the priors on `sd(Intercept)` and on the
-  correlations apply to the group-level intercept at the predictor means. The
-  reported draws are transformed back exactly to brms' meaning (intercept at zero).
-* **Real MCMC diagnostics.** With `algorithm = "sampling"` (the default), 4
-  independent Metropolis-Hastings chains run on top of the network's proposal, so
-  `Rhat`, `Bulk_ESS` and `Tail_ESS` are genuine. A low acceptance rate or chains
-  that repeat few draws are reported as warnings, with remedies;
-  `control = list(random_walk = TRUE)` continues such chains with random-walk moves.
-  `algorithm = "meanfield"` (or `"fullrank"`, `"pathfinder"`, `"laplace"`) returns
-  the raw network posterior.
-* **Default priors** are weakly informative and scaled to the data rather than flat;
-  see `get_prior()`.
-* **Bayes factors without bridge sampling.** `bridge_sampler()`, `bayes_factor()`
-  and `post_prob()` estimate the marginal likelihood by importance sampling from a
-  Student-t fitted to the posterior, with a warning when the Pareto k of the weights
-  exceeds 0.7. As in brms, fit with `save_pars = save_pars(all = TRUE)` to have it
-  ready; otherwise `bridge_sampler()` repeats the (seeded) fit to compute it.
-* **Stan-only features** (`stancode()`, `nuts_params()`, `log_posterior()`, ...)
-  raise an error. `lp__` is not stored; `lprior` is. Stan tuning arguments
-  (`cores`, `backend`, `init`, entries of `control` other than `random_walk`, ...)
-  are accepted and ignored.
-* **Refits are cheap.** `kfold()` and `loo(reloo = TRUE)` actually refit the model.
-* Fitted objects have class `c("metabetafit", "brmsfit")`. Packages that work
-  through generics (posterior, bayesplot, loo, tidybayes) accept them. Load
-  metabeta *instead of* brms rather than alongside it.
+metabeta's Python package fits the model, so a fit departs from brms where Python
+treats data, coding, the model or a method differently.
+
+* **Data.** One warning lists what Python's preprocessing changed:
+  * missing predictor values are imputed;
+  * numeric predictors are winsorized at the mean ± 4 SD;
+  * skewed count predictors enter as `log1p()`;
+  * rare levels are pooled.
+* **Coding.**
+  * The most frequent level of a factor is the reference.
+  * Ordered factors get treatment coding.
+* **Model.**
+  * Uncorrelated effects (`||`) are uncorrelated at the predictor means, not at 0.
+  * The prior on the intercept applies at the predictor means with dummies at 0,
+    where brms centers the dummies too.
+  * The prior on a main effect of a product applies to the slope at the other
+    variable's mean, not at 0.
+  * Under random slopes, the priors on `sd(Intercept)` and the correlations apply at
+    the predictor means, not at 0, and so does the marginal likelihood.
+  * `get_prior()` names these points in its column `at`, and lists Python's default
+    priors.
+  * 4 Metropolis-Hastings chains refine the network's posterior, so `Rhat` and the
+    effective sample sizes are genuine. `algorithm = "meanfield"` (or `"fullrank"`,
+    `"pathfinder"`, `"laplace"`) returns the network's posterior.
+* **Methods.**
+  * New levels of the grouping factor draw their effects from the population
+    distribution (`sample_new_levels = "gaussian"`).
+  * `re_formula` takes all group-level terms or none.
+  * A saved fit needs Python to predict. Its first prediction refits it with its
+    seed, and raises an error if the draws differ (e.g. after an update).
+  * `bridge_sampler()` estimates the marginal likelihood by importance sampling,
+    with a warning when the Pareto k of the weights exceeds 0.7. Fit with
+    `save_pars = save_pars(all = TRUE)` to have it ready.
+  * `sample_prior = "only"`, `standata()` and the Stan-only functions
+    (`stancode()`, `nuts_params()`, `log_posterior()`, ...) raise an error.
+  * `lp__`, `lprior` and the variable `Intercept` are not stored.
+  * Stan's tuning arguments (`cores`, `backend`, `init`, entries of `control` other
+    than `random_walk`, ...) are ignored.
+
+Fits have class `c("metabetafit", "brmsfit")`, so posterior, bayesplot, loo and
+tidybayes accept them.
 
 Options: `metabeta.device` (`"cpu"` or e.g. `"cuda"`), `metabeta.verbose`, and
 `metabeta.python_requirement`.
@@ -135,10 +147,6 @@ Options: `metabeta.device` (`"cpu"` or e.g. `"cuda"`), `metabeta.verbose`, and
   Bernoulli and Poisson models), while brms puts flat priors on the
   regression coefficients. To compare with a brms fit, set the priors explicitly in
   both; `prior_summary(fit)` lists the ones used.
-* **Correlated random slopes** are fitted with the group-level intercept at the
-  predictor means (see above). Priors on `sd(Intercept)` and on the correlations
-  refer to that intercept, and so does the marginal likelihood. Reported draws are
-  on brms' scale.
 * **Load metabeta instead of brms**, not both: they export the same functions.
   Like brms, metabeta masks `stats::ar()`.
 * **Reproducibility.** Fits are reproducible with `seed` (or `set.seed()` before
