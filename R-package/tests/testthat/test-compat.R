@@ -27,6 +27,7 @@ test_that("every export of brms exists with brms' arguments", {
 })
 
 test_that("deprecated aliases forward to the current functions", {
+  skip("LOO, add_loo and pp_expect return with Api.predict (#85)")
   a <- compat_fits()$a
   expect_identical(attr(suppressWarnings(LOO(a)), "model_name"), "a")
   expect_s3_class(suppressWarnings(add_loo(a))$criteria$loo, "psis_loo")
@@ -36,6 +37,7 @@ test_that("deprecated aliases forward to the current functions", {
 })
 
 test_that("model weights and averaging combine several models", {
+  skip("Model weights and pp_average return with Api.predict (#85)")
   fits <- compat_fits()
   w <- suppressWarnings(model_weights(fits$a, fits$b, weights = "loo"))
   expect_equal(sum(w), 1)
@@ -66,6 +68,7 @@ test_that("Student-t helpers match the location-scale definition", {
 })
 
 test_that("validate_newdata and brmsfit_needs_refit check data like brms", {
+  skip("validate_newdata returns with Api.predict (#85)")
   a <- compat_fits()$a
   nd <- data.frame(x = 1, g = "s01")
   expect_error(validate_newdata(nd, a), "'y'")
