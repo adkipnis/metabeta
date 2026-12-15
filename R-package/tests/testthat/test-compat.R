@@ -26,18 +26,16 @@ test_that("every export of brms exists with brms' arguments", {
   }
 })
 
-test_that("deprecated aliases forward to the current functions", {
-  skip("LOO, add_loo and pp_expect return with Api.predict (#85)")
+test_that("deprecated aliases forward to the current functions", with_mock({
   a <- compat_fits()$a
   expect_identical(attr(suppressWarnings(LOO(a)), "model_name"), "a")
   expect_s3_class(suppressWarnings(add_loo(a))$criteria$loo, "psis_loo")
   expect_identical(parnames(a), variables(a))
   expect_identical(dim(pp_expect(a, ndraws = 5)), c(5L, 96L))
   expect_identical(restructure(a), a)
-})
+}))
 
-test_that("model weights and averaging combine several models", {
-  skip("Model weights and pp_average return with Api.predict (#85)")
+test_that("model weights and averaging combine several models", with_mock({
   fits <- compat_fits()
   w <- suppressWarnings(model_weights(fits$a, fits$b, weights = "loo"))
   expect_equal(sum(w), 1)
@@ -47,7 +45,7 @@ test_that("model weights and averaging combine several models", {
   post <- posterior_average(fits$a, fits$b, weights = c(1, 1), variable = "b_x", ndraws = 40)
   expect_identical(dim(post), c(40L, 1L))
   expect_error(posterior_average(fits$a, fits$b, variable = "b_z", weights = c(1, 1)), "missing")
-})
+}))
 
 test_that("combine_models adds chains and stubs explain themselves", {
   a <- compat_fits()$a
@@ -68,11 +66,12 @@ test_that("Student-t helpers match the location-scale definition", {
 })
 
 test_that("validate_newdata and brmsfit_needs_refit check data like brms", {
-  skip("validate_newdata returns with Api.predict (#85)")
   a <- compat_fits()$a
   nd <- data.frame(x = 1, g = "s01")
   expect_error(validate_newdata(nd, a), "'y'")
   expect_identical(validate_newdata(nd, a, check_response = FALSE), nd)
+  expect_error(validate_newdata(transform(nd, g = "new"), a, check_response = FALSE), "allow_new_levels")
+  expect_identical(validate_newdata(nd["x"], a, re_formula = NA, check_response = FALSE), nd["x"])
   expect_false(brmsfit_needs_refit(a, data = a$data, silent = TRUE))
   changed <- a$data
   changed$y <- changed$y + 1
