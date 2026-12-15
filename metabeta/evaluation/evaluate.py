@@ -1,7 +1,6 @@
 import time
 import sys
 import gc
-import resource
 import logging
 import argparse
 import re
@@ -251,7 +250,12 @@ class Evaluator:
 
     @staticmethod
     def _max_rss_mb() -> float:
-        """Maximum resident set size reported by the OS, in MiB."""
+        """Maximum resident set size reported by the OS, in MiB; NaN on Windows, which lacks
+        the POSIX `resource` module."""
+        if sys.platform == 'win32':
+            return float('nan')
+        import resource
+
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         # macOS reports bytes; Linux reports KiB.
         return rss / (1024 * 1024) if sys.platform == 'darwin' else rss / 1024

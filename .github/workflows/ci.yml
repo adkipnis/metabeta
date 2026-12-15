@@ -10,17 +10,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ['3.12', '3.15']
         include:
-          # the lockfile's versions
-          - python: '3.12'
-            install: uv sync --locked --no-default-groups --group dev
+          # the newest wheels on PyPI, as `pip install metabeta` gets them: the lockfile covers
+          # neither Windows nor 3.15, and --no-sources skips the cu128 index, which has no 3.15
+          # wheels
+          - deps: newest
+            install: uv venv && uv pip install --no-sources -e . --group dev
           # every direct dependency at its floor, close to Colab's preinstalled versions;
           # uv pip resolves the package and the dev group alone, whereas the lock's single
-          # resolution also meets the simulation group's scamd, which needs pandas>=2.3.3
-          - python: '3.13'
+          # resolution also meets the simulation group's scamd, which needs pandas>=2.3.3;
+          # the only cell that checks formatting, since blue's pinned black 22.1.0 fails on
+          # Python 3.14 and later
+          - os: ubuntu-latest
+            python: '3.12'
+            deps: floors
             install: uv venv && uv pip install --resolution lowest-direct -e . --group dev
-    name: Python ${{ matrix.python }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.deps }}
+    runs-on: ${{ matrix.os }}
 
     # the project's default-groups pull in the research extra and scamd (both heavy);
     # CI only needs the core package + dev tooling,
@@ -44,6 +52,7 @@ jobs:
         run: ${{ matrix.install }}
 
       - name: Check formatting
+        if: matrix.deps == 'floors'
         run: uv run --no-sync blue --check --diff metabeta tests
 
       - name: Run tests
