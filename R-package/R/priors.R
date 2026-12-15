@@ -123,19 +123,27 @@ prior_label <- function(x) {
 
 # Default priors ---------------------------------------------------------------------
 #
-# metabeta's defaults are defined on the network's scale (bambiDefaultPriors() in
-# metabeta/utils/priors.py) and shown here on the data scale.
+# metabeta's defaults are defined on the network's scale (apiDefaultPriors() in
+# metabeta/utils/priors.py: Bambi's, with the scales outside the trained range lowered into it)
+# and shown here on the data scale.
 
 DEFAULT_SCALES <- list(
   gaussian = list(Intercept = 2.5, b = 2.5, sd = 2.5, sigma = 1),
-  bernoulli = list(Intercept = 1.5, b = 1, sd = 2.5),
-  poisson = list(Intercept = 2.5, b = 2.5, sd = 2.5)
+  bernoulli = list(Intercept = 1.5, b = 1, sd = 1.5),
+  poisson = list(Intercept = 1, b = 1, sd = 0.75)
 )
+# The Poisson intercept is centered at log(mean(y)), clipped to the trained range of its location.
+POISSON_INTERCEPT_RANGE <- c(-3.71, 3.71)
 
 default_priors <- function(design) {
   scales <- DEFAULT_SCALES[[design$likelihood]]
   n <- function(x) signif(x, 4)
-  intercept <- sprintf("normal(%s, %s)", n(design$y_mean), n(scales$Intercept * design$y_sd))
+  location <- design$y_mean
+  if (design$likelihood == "poisson") {
+    range <- POISSON_INTERCEPT_RANGE  # all-zero counts take the lower end
+    location <- min(max(log(mean(design$y)), range[1]), range[2])
+  }
+  intercept <- sprintf("normal(%s, %s)", n(location), n(scales$Intercept * design$y_sd))
   row <- function(prior, class, coef = "", group = "", lb = "", source = "default") {
     data.frame(prior = prior, class = class, coef = coef, group = group, lb = lb, ub = "", source = source)
   }
