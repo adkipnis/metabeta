@@ -23,9 +23,9 @@ import numpy as np
 from scipy import stats
 
 from metabeta.simulation import hypersample, Prior, Synthesizer, Simulator
-from metabeta.simulation.simulator import linearPredictor
+from metabeta.simulation.simulator import linear_predictor
 from metabeta.utils.families import POISSON_ETA_CLIP_MAX
-from metabeta.utils.sampling import sampleCounts
+from metabeta.utils.sampling import sample_counts
 
 
 # Real-p-reference NUTS posterior sd(eta_hat) values (one per dataset).
@@ -74,20 +74,20 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def _loadNutsEtaSds() -> np.ndarray:
+def _load_nuts_eta_sds() -> np.ndarray:
     """Compute sd(eta_hat) per dataset from the saved NUTS reference fit."""
     from metabeta.utils.experiments import DATA_DIR
-    from metabeta.utils.fits import fitPath, loadFits
+    from metabeta.utils.fits import fit_path, load_fits
 
     data_path = DATA_DIR / 'real-p-reference' / 'test.npz'
-    fit_path = fitPath(data_path, 'nuts')
-    if not fit_path.exists():
+    nuts_path = fit_path(data_path, 'nuts')
+    if not nuts_path.exists():
         raise FileNotFoundError(
-            f'NUTS reference not found: {fit_path}\n'
+            f'NUTS reference not found: {nuts_path}\n'
             'Run first:  uv run python experiments/simulation/real_nuts_reference.py'
             ' --y-type count --data-id real-p-reference'
         )
-    nuts = loadFits(data_path, 'nuts', keys=('nuts_ffx', 'nuts_rfx'))
+    nuts = load_fits(data_path, 'nuts', keys=('nuts_ffx', 'nuts_rfx'))
     nuts_ffx = nuts['nuts_ffx']          # (n_ds, d_max, n_samples)
     nuts_rfx = nuts['nuts_rfx']          # (n_ds, q_max, m_max, n_samples)
     with np.load(data_path, allow_pickle=True) as data:
@@ -117,7 +117,7 @@ def _loadNutsEtaSds() -> np.ndarray:
     return np.array(eta_sds), names
 
 
-def _sampleStats(
+def _sample_stats(
     rng: np.random.Generator, d: int, q: int, m: int, n_per_group: int
 ) -> tuple[float, float]:
     """Return (sd(eta), clip_fraction) for one simulated Poisson dataset."""
@@ -143,7 +143,7 @@ def main() -> None:
     args = setup()
 
     if args.print_nuts_sds:
-        eta_sds, names = _loadNutsEtaSds()
+        eta_sds, names = _load_nuts_eta_sds()
         print('NUTS sd(eta_hat) per dataset:')
         for name, sd in zip(names, eta_sds):
             print(f'  {name:<45} sd={sd:.3f}')
@@ -180,7 +180,7 @@ def main() -> None:
     for cfg in CONFIGS:
         label = cfg['label']
         results = [
-            _sampleStats(rng, cfg['d'], cfg['q'], cfg['m'], cfg['n_per_group'])
+            _sample_stats(rng, cfg['d'], cfg['q'], cfg['m'], cfg['n_per_group'])
             for _ in range(N_SAMPLES)
         ]
         sds = np.array([r[0] for r in results])

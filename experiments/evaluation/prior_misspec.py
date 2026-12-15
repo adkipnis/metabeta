@@ -40,11 +40,11 @@ from tabulate import tabulate
 
 from metabeta.models.api import IMH_ESS_NUTS
 from metabeta.posthoc.metropolis import IMH_ACCEPT_WARN, IMH_ESS_WARN
-from metabeta.utils.device import setDevice
+from metabeta.utils.device import set_device
 from metabeta.utils.experiments import RESULTS_DIR, REPO_ROOT
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.posterior_eval import posthocDefaults, validMethods
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.posterior_eval import posthoc_defaults, valid_methods
 
 # Reuse the checkpoint-seed mapping maintained for published joint checkpoints.
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
@@ -59,16 +59,16 @@ from condition_number import LF_FROM_FAM, METHOD_LABELS
 # condition are the same object - a data dir with its own NUTS fits.
 from likelihood_misspec import (
     FAMILY_NAMES,
-    agreementRows,
-    alignSizes,
-    collectCondition,
-    qualityRows,
-    renderAgreementMd,
-    renderAgreementTex,
-    renderQualityMd,
-    renderQualityTex,
-    _poolAgree,
-    _poolEntries,
+    agreement_rows,
+    align_sizes,
+    collect_condition,
+    quality_rows,
+    render_agreement_md,
+    render_agreement_tex,
+    render_quality_md,
+    render_quality_tex,
+    _pool_agree,
+    _pool_entries,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ CONDITIONS: list[tuple[str, str]] = [
     ('famrot', 'family+1'),
 ]
 # outside the trained hyperparameter range; opt-in via --conditions, since these dirs exist at
-# one size only and alignSizes would cut the default pool down to it
+# one size only and align_sizes would cut the default pool down to it
 OUT_OF_SUPPORT: list[tuple[str, str]] = [
     ('oosbase', 'correct'),
     ('oosA11', 'τ=1.1×drawn max'),
@@ -97,7 +97,7 @@ OUT_OF_SUPPORT: list[tuple[str, str]] = [
 ]
 
 
-def renderDiagnosticsMd(
+def render_diagnostics_md(
     pooled: dict[str, dict[str, np.ndarray]], labels: dict[str, str], methods: list[str]
 ) -> str:
     """IMH acceptance and the share of datasets MetaBeta's two IMH warnings flag, per condition.
@@ -171,15 +171,15 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     lf = LF_FROM_FAM[family]
-    posthoc = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
-    methods = ['mb'] + validMethods(posthoc, lf)
+    posthoc = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
+    methods = ['mb'] + valid_methods(posthoc, lf)
 
     conditions = CONDITIONS
     if cfg.conditions is not None:
@@ -195,7 +195,7 @@ def main() -> None:
     for tag, _ in conditions:
         collected = [
             r
-            for r in (collectCondition(cfg, family, s, tag, device, methods) for s in sizes)
+            for r in (collect_condition(cfg, family, s, tag, device, methods) for s in sizes)
             if r is not None
         ]
         if collected:
@@ -208,31 +208,31 @@ def main() -> None:
         return
     # the baseline reuses existing fits and so covers every size immediately, while a perturbed
     # condition only appears once its own NUTS campaign lands - pool like against like
-    per_cond, sizes = alignSizes(per_cond)
+    per_cond, sizes = align_sizes(per_cond)
     if not per_cond:
         logger.error('No size was collected under every condition - nothing comparable to pool.')
         return
 
-    pooled_agree = {tag: _poolAgree(per) for tag, per in per_cond.items()}
+    pooled_agree = {tag: _pool_agree(per) for tag, per in per_cond.items()}
     pooled_entries = {
         tag: {
-            label: {kind: _poolEntries(per, label, kind) for kind in ('local', 'global')}
+            label: {kind: _pool_entries(per, label, kind) for kind in ('local', 'global')}
             for label in per[0]['entries']
         }
         for tag, per in per_cond.items()
     }
 
-    rows_agree = agreementRows(pooled_agree, labels, methods)
-    agree_md = renderAgreementMd(rows_agree, dp=cfg.decimals)
+    rows_agree = agreement_rows(pooled_agree, labels, methods)
+    agree_md = render_agreement_md(rows_agree, dp=cfg.decimals)
     print('\n=== MB<->NUTS agreement by prior perturbation (median ± MAD, converged) ===\n')
     print(agree_md)
 
-    diag_md = renderDiagnosticsMd(pooled_agree, labels, methods)
+    diag_md = render_diagnostics_md(pooled_agree, labels, methods)
     print('\n=== IMH acceptance and flags by prior perturbation (all datasets) ===\n')
     print(diag_md)
 
-    rows_quality = qualityRows(pooled_entries, pooled_agree, labels, methods)
-    quality_md = renderQualityMd(rows_quality, dp=cfg.decimals)
+    rows_quality = quality_rows(pooled_entries, pooled_agree, labels, methods)
+    quality_md = render_quality_md(rows_quality, dp=cfg.decimals)
     print('\n=== Quality vs generating parameters by perturbation (converged subset) ===\n')
     print(quality_md)
 
@@ -258,13 +258,13 @@ def main() -> None:
     if cfg.per_size:
         for size in sizes:
             sized = {
-                tag: _poolAgree([r for r in per if r['agree']['size'][0] == size])
+                tag: _pool_agree([r for r in per if r['agree']['size'][0] == size])
                 for tag, per in per_cond.items()
                 if any(r['agree']['size'][0] == size for r in per)
             }
             if not sized:
                 continue
-            tbl = renderAgreementMd(agreementRows(sized, labels, methods), dp=cfg.decimals)
+            tbl = render_agreement_md(agreement_rows(sized, labels, methods), dp=cfg.decimals)
             print(f'\n=== Agreement, {size} only ===\n')
             print(tbl)
             md += [f'## Agreement, {size} only\n', tbl, '']
@@ -272,9 +272,9 @@ def main() -> None:
     stem = f'prior_misspec_{family}'
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
-        renderAgreementTex(rows_agree, dp=cfg.decimals)
+        render_agreement_tex(rows_agree, dp=cfg.decimals)
         + '\n'
-        + renderQualityTex(rows_quality, dp=cfg.decimals)
+        + render_quality_tex(rows_quality, dp=cfg.decimals)
     )
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
 

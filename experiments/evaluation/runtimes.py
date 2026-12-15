@@ -52,7 +52,7 @@ machine state that produced it: pass ``--refresh_cache`` for a clean campaign.
 
 NUTS appears twice: ``NUTS0`` is the PyMC-default budget (level 0 of the ladder) and ``NUTS``
 the composite competitor, per dataset the cheapest level that converged with the cumulative
-wall time of the escalation.  Convergence is the single ``nutsConverged`` criterion of the
+wall time of the escalation.  Convergence is the single ``nuts_converged`` criterion of the
 ``nuts2`` reference.  ADVI/Pathfinder rows exclude datasets whose fit failed
 (``{tag}_failed``, up to 50/512 for bernoulli ADVI); their stored durations time a run that
 produced nothing.
@@ -77,23 +77,23 @@ from tabulate import tabulate
 from tqdm import tqdm
 
 from metabeta.models.approximator import Approximator
-from metabeta.plotting.runtimes import plotRuntimeRecords
-from metabeta.utils.dataloader import Collection, collateGrouped, toDevice
-from metabeta.utils.device import setDevice, synchronizeDevice
-from metabeta.utils.evaluation import referenceConverged
+from metabeta.plotting.runtimes import plot_runtime_records
+from metabeta.utils.dataloader import Collection, collate_grouped, to_device
+from metabeta.utils.device import set_device, synchronize_device
+from metabeta.utils.evaluation import reference_converged
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
-from metabeta.utils.fits import fitPath, loadFits
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.fits import fit_path, load_fits
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.posterior_eval import (
     IMH_METHODS,
-    loadModel,
-    posthocDefaults,
-    refineProposal,
-    validMethods,
+    load_model,
+    posthoc_defaults,
+    refine_proposal,
+    valid_methods,
 )
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.warmfit import nParams
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.warmfit import n_params
 
 # Reuse the checkpoint-seed mapping maintained for published joint checkpoints.
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
@@ -147,7 +147,7 @@ TAIL_FRAC = 0.05
 # Reference runtimes (already stored per dataset in test.{tag}.npz)
 
 
-def loadReferences(path: Path) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray]:
+def load_references(path: Path) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], np.ndarray]:
     """Per-dataset (durations, success masks, NUTS-converged mask) from the fit files of ``path``.
 
     Only the small diagnostic arrays are read; the posterior samples stay on disk.
@@ -158,20 +158,20 @@ def loadReferences(path: Path) -> tuple[dict[str, np.ndarray], dict[str, np.ndar
         n = int(np.asarray(raw['d']).reshape(-1).shape[0])
     for method in FIT_METHODS:
         tag = FIT_TAG[method]
-        if not fitPath(path, tag).exists():
+        if not fit_path(path, tag).exists():
             continue
-        fit = loadFits(path, tag, keys=(f'{tag}_duration', f'{tag}_failed'))
+        fit = load_fits(path, tag, keys=(f'{tag}_duration', f'{tag}_failed'))
         durations[method] = np.asarray(fit[f'{tag}_duration'], dtype=np.float64).reshape(-1)
         masks[method] = (
             ~np.asarray(fit[f'{tag}_failed']).reshape(-1).astype(bool)
             if f'{tag}_failed' in fit
             else np.ones(n, dtype=bool)
         )
-    conv = referenceConverged(path)
+    conv = reference_converged(path)
     return durations, masks, np.ones(n, dtype=bool) if conv is None else conv
 
 
-def nutsDrawCount(family: str, sizes: list[str], ds_type: str) -> int:
+def nuts_draw_count(family: str, sizes: list[str], ds_type: str) -> int:
     """Total NUTS draws per dataset, read from the first available fit file.
 
     metabeta's cost scales with the number of draws, so a runtime comparison is only fair at
@@ -180,9 +180,9 @@ def nutsDrawCount(family: str, sizes: list[str], ds_type: str) -> int:
     """
     for size in sizes:
         path = DATA_DIR / f'{size}-{family}-{ds_type}' / 'test.npz'
-        if not (path.exists() and fitPath(path, 'nuts').exists()):
+        if not (path.exists() and fit_path(path, 'nuts').exists()):
             continue
-        return int(loadFits(path, 'nuts', keys=('nuts_ffx',))['nuts_ffx'].shape[-1])
+        return int(load_fits(path, 'nuts', keys=('nuts_ffx',))['nuts_ffx'].shape[-1])
     raise FileNotFoundError(
         f'no fit file with NUTS draws found for family {family!r}; pass --n_samples explicitly'
     )
@@ -192,7 +192,7 @@ def nutsDrawCount(family: str, sizes: list[str], ds_type: str) -> int:
 # metabeta timing
 
 
-def resetRng(model: Approximator, seed: int) -> None:
+def reset_rng(model: Approximator, seed: int) -> None:
     """Reset base-distribution RNGs so repeated runs draw identical samples."""
     posteriors = [model.posterior_g]
     if hasattr(model, 'posterior_l'):
@@ -203,7 +203,7 @@ def resetRng(model: Approximator, seed: int) -> None:
             base.base.rng = np.random.default_rng(seed)  # type: ignore[union-attr]
 
 
-def pipelineOnce(
+def pipeline_once(
     model: Approximator,
     batch: dict[str, torch.Tensor],
     n_samples: int,
@@ -227,29 +227,29 @@ def pipelineOnce(
         redraw the rfx from their conditional at the accepted globals).
       * ``mb_seconds`` - MB, the default pipeline: that proposal, then rescaled and refined -
         the IMH chains on ``device`` and the copy of the refined draws back to the host
-        (``refineProposal`` returns on the CPU).  ``mb_seconds - global_seconds`` is the head.
+        (``refine_proposal`` returns on the CPU).  ``mb_seconds - global_seconds`` is the head.
     """
     t_flow = float('nan')
     if time_flow:
-        synchronizeDevice(device)
+        synchronize_device(device)
         t0 = time.perf_counter()
         raw = model.estimate(batch, n_samples=n_samples)
-        synchronizeDevice(device)
+        synchronize_device(device)
         t_flow = time.perf_counter() - t0
         del raw
     if method is None:
         return t_flow, float('nan'), float('nan')
 
-    synchronizeDevice(device)
+    synchronize_device(device)
     t1 = time.perf_counter()
     proposal = model.estimate(batch, n_samples=n_samples, local=False)
-    synchronizeDevice(device)
+    synchronize_device(device)
     t_global = time.perf_counter() - t1
     if rescale:
         proposal.rescale(batch['sd_y'])
-        batch = rescaleData(batch)
-    refined = refineProposal(method, proposal, batch, lf, batch['X'].shape[0], device=device)
-    synchronizeDevice(device)
+        batch = rescale_data(batch)
+    refined = refine_proposal(method, proposal, batch, lf, batch['X'].shape[0], device=device)
+    synchronize_device(device)
     t_mb = time.perf_counter() - t1
     del proposal, refined
     return t_flow, t_global, t_mb
@@ -267,7 +267,7 @@ def warmup(
 ) -> None:
     """Untimed pass through the full pipeline, absorbing one-time init before any timing.
 
-    Mirrors ``posterior_eval._warmupModel`` and ``evaluate.py._warmupMbBatch`` for the flow,
+    Mirrors ``posterior_eval._warmup_model`` and ``evaluate.py._warmup_mb_batch`` for the flow,
     and additionally runs the refinement once so its first Cholesky/einsum kernels and lazy
     allocations do not land in the first timed dataset.  Uses the full ``n_samples`` because
     IMH needs a pool larger than chains x burn-in.  The CPU/CUDA RNG state is restored
@@ -276,8 +276,8 @@ def warmup(
     cpu_rng = torch.random.get_rng_state()
     cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
     try:
-        resetRng(model, seed)
-        pipelineOnce(model, batch, n_samples, method, lf, device, rescale)
+        reset_rng(model, seed)
+        pipeline_once(model, batch, n_samples, method, lf, device, rescale)
     finally:
         torch.random.set_rng_state(cpu_rng)
         if cuda_rng is not None:
@@ -285,7 +285,7 @@ def warmup(
 
 
 @torch.no_grad()
-def timeLatency(
+def time_latency(
     model: Approximator,
     col: Collection,
     idxs: list[int],
@@ -306,17 +306,17 @@ def timeLatency(
     glob = np.full(len(idxs), np.nan)
     mb = np.full(len(idxs), np.nan)
 
-    warm_batch = toDevice(collateGrouped([col[idxs[0]]]), device)
+    warm_batch = to_device(collate_grouped([col[idxs[0]]]), device)
     warmup(model, warm_batch, n_samples, method, lf, device, seed, rescale)
     del warm_batch
 
     parts = (['MB^0'] if time_flow else []) + ([f'MB({method})'] if method else [])
     label = ' & '.join(parts)
     for i, idx in enumerate(tqdm(idxs, desc=f'  {label}', leave=False)):
-        batch = toDevice(collateGrouped([col[idx]]), device)
-        setSeed(seed)
-        resetRng(model, seed)
-        flow[i], glob[i], mb[i] = pipelineOnce(
+        batch = to_device(collate_grouped([col[idx]]), device)
+        set_seed(seed)
+        reset_rng(model, seed)
+        flow[i], glob[i], mb[i] = pipeline_once(
             model, batch, n_samples, method, lf, device, rescale, time_flow
         )
         del batch
@@ -329,7 +329,7 @@ def timeLatency(
 # Timing cache - a sibling of test.npz, like the posterior-sample caches
 
 
-def cachePath(
+def cache_path(
     data_path: Path,
     ckpt_dir: Path,
     prefix: str,
@@ -342,7 +342,7 @@ def cachePath(
     )
 
 
-def loadCache(path: Path, data_path: Path, ckpt_dir: Path, prefix: str) -> dict[str, float]:
+def load_cache(path: Path, data_path: Path, ckpt_dir: Path, prefix: str) -> dict[str, float]:
     """Load cached timings, dropping them when data or checkpoint is newer."""
     if not path.exists():
         return {}
@@ -358,13 +358,13 @@ def loadCache(path: Path, data_path: Path, ckpt_dir: Path, prefix: str) -> dict[
     return {str(key): float(value) for key, value in raw.get('durations', {}).items()}
 
 
-def saveCache(path: Path, cache: dict[str, float]) -> None:
+def save_cache(path: Path, cache: dict[str, float]) -> None:
     tmp = path.with_suffix(path.suffix + '.tmp')
     tmp.write_text(json.dumps({'durations': dict(sorted(cache.items()))}, indent=2) + '\n')
     tmp.replace(path)
 
 
-def cachedLatencies(
+def cached_latencies(
     cache: dict[str, float],
     tags: tuple[str, str | None, str | None],
     idxs: list[int],
@@ -421,10 +421,10 @@ def cachedLatencies(
 # Per-cell collection
 
 
-def refinementMethod(cfg: argparse.Namespace, lf: int, data_id: str) -> str | None:
+def refinement_method(cfg: argparse.Namespace, lf: int, data_id: str) -> str | None:
     """The IMH method timed for the MB row: ``--method`` or the family default (presets.yaml)."""
-    requested = [cfg.method] if cfg.method else posthocDefaults(lf)
-    valid = validMethods(requested, lf)
+    requested = [cfg.method] if cfg.method else posthoc_defaults(lf)
+    valid = valid_methods(requested, lf)
     if not valid:
         logger.warning(
             '%s: no valid refinement method for lf=%d (requested %s) - MB row skipped',
@@ -436,7 +436,7 @@ def refinementMethod(cfg: argparse.Namespace, lf: int, data_id: str) -> str | No
     return valid[0]
 
 
-def collectCell(
+def collect_cell(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -456,7 +456,7 @@ def collectCell(
         logger.warning('%s: data or checkpoint missing - skipping', data_id)
         return None
 
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     try:
         col = Collection(data_path, permute=False, max_d=model_cfg.max_d, max_q=model_cfg.max_q)
     except ValueError as exc:
@@ -464,11 +464,11 @@ def collectCell(
         logger.warning('%s: checkpoint does not cover this regime (%s) - skipping', data_id, exc)
         return None
     lf = int(model_cfg.likelihood_family)
-    method = refinementMethod(cfg, lf, data_id)
+    method = refinement_method(cfg, lf, data_id)
 
     B = len(col)
     idxs = list(range(min(B, cfg.max_datasets))) if cfg.max_datasets else list(range(B))
-    durations, masks, conv = loadReferences(data_path)
+    durations, masks, conv = load_references(data_path)
     logger.info(
         '%s: %d datasets (%d timed), %d NUTS-converged, d<=%d q<=%d, refinement %s',
         data_id,
@@ -485,10 +485,10 @@ def collectCell(
             data_id,
         )
 
-    cache_path = cachePath(data_path, ckpt_dir, cfg.prefix, cfg.n_samples, cfg.seed, device)
+    cache_file = cache_path(data_path, ckpt_dir, cfg.prefix, cfg.n_samples, cfg.seed, device)
     # a cached timing is only as good as the machine state that produced it, and nothing in the
     # key records that state - a contended node bakes its numbers in until asked to retime
-    cache = {} if cfg.refresh_cache else loadCache(cache_path, data_path, ckpt_dir, cfg.prefix)
+    cache = {} if cfg.refresh_cache else load_cache(cache_file, data_path, ckpt_dir, cfg.prefix)
 
     rs = 'rs1' if cfg.rescale else 'rs0'
     # 'mb_' (not the old 'refine_'): the MB tag stores the full default-pipeline latency
@@ -500,11 +500,11 @@ def collectCell(
         f'global_{rs}' if method else None,
         f'mb_{method}_{rs}' if method else None,
     )
-    flow, glob, mb = cachedLatencies(
+    flow, glob, mb = cached_latencies(
         cache,
         tags,
         idxs,
-        lambda missing, time_flow: timeLatency(
+        lambda missing, time_flow: time_latency(
             model,
             col,
             missing,
@@ -517,7 +517,7 @@ def collectCell(
             time_flow,
         ),
     )
-    saveCache(cache_path, cache)
+    save_cache(cache_file, cache)
 
     timings: dict[str, np.ndarray] = {MB_FLOW: flow}
     if method is not None:
@@ -535,7 +535,7 @@ def collectCell(
             'config': f'{size}-{family}-mixed',
             'idx': idx,
             **ds,
-            'n_params': nParams(ds['d'], ds['q'], ds['m']),
+            'n_params': n_params(ds['d'], ds['q'], ds['m']),
             'nuts_converged': bool(conv[idx]),
             # the settings that make a wall time what it is: without them a records file
             # cannot be told apart from one measured on other hardware or with another head
@@ -564,7 +564,7 @@ def collectCell(
 # Aggregation
 
 
-def tailStats(durations: np.ndarray, frac: float = TAIL_FRAC) -> dict[str, float]:
+def tail_stats(durations: np.ndarray, frac: float = TAIL_FRAC) -> dict[str, float]:
     """Location and tail summaries of a runtime distribution."""
     finite = durations[np.isfinite(durations)]
     if not finite.size:
@@ -581,7 +581,7 @@ def tailStats(durations: np.ndarray, frac: float = TAIL_FRAC) -> dict[str, float
     }
 
 
-def cellRows(records: list[dict]) -> list[dict]:
+def cell_rows(records: list[dict]) -> list[dict]:
     """One row per (size, method) with the runtime distribution and its tail."""
     rows = []
     sizes = [s for s in DEFAULT_SIZES if any(r['size'] == s for r in records)]
@@ -597,13 +597,13 @@ def cellRows(records: list[dict]) -> list[dict]:
                     'method': method,
                     'first': j == 0,
                     'n': len(durations),
-                    **tailStats(durations),
+                    **tail_stats(durations),
                 }
             )
     return rows
 
 
-def reliabilityRows(records: list[dict]) -> list[dict]:
+def reliability_rows(records: list[dict]) -> list[dict]:
     """Per size: how NUTS' wall-clock cost concentrates where it also fails to converge.
 
     NUTS is the composite competitor (its wall time is the cumulative cost of escalating the
@@ -628,7 +628,7 @@ def reliabilityRows(records: list[dict]) -> list[dict]:
         sized = [r for r in records if r['size'] == size]
         baseline = MB_DEFAULT if any(r['method'] == MB_DEFAULT for r in sized) else MB_FLOW
         mb = np.array([r['duration'] for r in sized if r['method'] == baseline])
-        stats = tailStats(durations)
+        stats = tail_stats(durations)
         rows.append(
             {
                 'size': size,
@@ -670,25 +670,25 @@ def _fmt(value: float, dp: int = 3) -> str:
     return f'{value:.{dp}f}'
 
 
-def _mdLabel(method: str) -> str:
+def _md_label(method: str) -> str:
     return METHOD_LABELS.get(method, method)
 
 
-def _texLabel(method: str) -> str:
+def _tex_label(method: str) -> str:
     return TEX_LABELS.get(method, rf'\texttt{{{method}}}')
 
 
-def renderDistMd(rows: list[dict], dp: int = 3) -> str:
+def render_dist_md(rows: list[dict], dp: int = 3) -> str:
     headers = ['size', 'method', 'n'] + [h for _, h in DIST_COLS]
     md = []
     for r in rows:
         # n is per row, not per size: ADVI drops the datasets whose fit failed
         size = r['size'] if r['first'] else ''
-        md.append([size, _mdLabel(r['method']), r['n']] + [_fmt(r[k], dp) for k, _ in DIST_COLS])
+        md.append([size, _md_label(r['method']), r['n']] + [_fmt(r[k], dp) for k, _ in DIST_COLS])
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderDistTex(rows: list[dict], dp: int = 3) -> str:
+def render_dist_tex(rows: list[dict], dp: int = 3) -> str:
     header = (
         r'\mathrm{size} & \mathrm{method} & $n$ & \mathrm{median} & p_{95} & '
         r'\mathrm{worst\,5\%} & \mathrm{max} & \mathrm{total}'
@@ -699,7 +699,7 @@ def renderDistTex(rows: list[dict], dp: int = 3) -> str:
             lines.append(r'    \midrule')
         size = rf"\texttt{{{r['size']}}}" if r['first'] else ''
         cells = ' & '.join(f'${_fmt(r[k], dp)}$' for k, _ in DIST_COLS)
-        lines.append(rf"    {size} & {_texLabel(r['method'])} & {r['n']} & {cells} \\")
+        lines.append(rf"    {size} & {_tex_label(r['method'])} & {r['n']} & {cells} \\")
     lines += [r'    \bottomrule', r'\end{tabular}', '']
     return '\n'.join(lines)
 
@@ -715,7 +715,7 @@ RELIABILITY_COLS = [
 ]
 
 
-def renderReliabilityMd(rows: list[dict]) -> str:
+def render_reliability_md(rows: list[dict]) -> str:
     headers = ['size', 'n'] + [h for _, h in RELIABILITY_COLS]
     md = []
     for r in rows:
@@ -723,7 +723,7 @@ def renderReliabilityMd(rows: list[dict]) -> str:
         for key, _ in RELIABILITY_COLS:
             value = r[key]
             if key == 'baseline':
-                cells.append(_mdLabel(value))
+                cells.append(_md_label(value))
             elif key.startswith('pct'):
                 cells.append(f'{value:.0f}')
             elif key.startswith('speedup'):
@@ -734,7 +734,7 @@ def renderReliabilityMd(rows: list[dict]) -> str:
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderReliabilityTex(rows: list[dict]) -> str:
+def render_reliability_tex(rows: list[dict]) -> str:
     header = (
         r'\mathrm{size} & $n$ & \%\,\mathrm{conv} & \%\,\mathrm{conv}\mid\mathrm{slowest\,5\%} & '
         r't/\mathrm{conv} & \mathrm{median} & \mathrm{worst\,5\%} & \mathrm{per\,conv}'
@@ -755,7 +755,7 @@ def renderReliabilityTex(rows: list[dict]) -> str:
 # CLI / main
 
 
-def outputStem(cfg: argparse.Namespace, device: torch.device) -> str:
+def output_stem(cfg: argparse.Namespace, device: torch.device) -> str:
     """Output stem carrying every setting a wall time depends on.
 
     Runtime tables are not interchangeable across hardware, so the device and the sampling
@@ -794,19 +794,19 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     if cfg.n_samples is None:
-        cfg.n_samples = nutsDrawCount(family, cfg.sizes, cfg.ds_type)
+        cfg.n_samples = nuts_draw_count(family, cfg.sizes, cfg.ds_type)
         logger.info('Matching the NUTS draw count: n_samples=%d', cfg.n_samples)
 
     records: list[dict] = []
     for size in cfg.sizes:
-        collected = collectCell(cfg, family, size, device)
+        collected = collect_cell(cfg, family, size, device)
         if collected:
             records.extend(collected)
     if not records:
@@ -815,13 +815,13 @@ def main() -> None:
 
     sizes = [s for s in DEFAULT_SIZES if any(r['size'] == s for r in records)]
     methods = sorted({r['refine_method'] for r in records if r['refine_method']})
-    rows_dist = cellRows(records)
-    dist_md = renderDistMd(rows_dist, dp=cfg.decimals)
+    rows_dist = cell_rows(records)
+    dist_md = render_dist_md(rows_dist, dp=cfg.decimals)
     print('\n=== Runtime distribution per regime ===\n')
     print(dist_md)
 
-    rows_rel = reliabilityRows(records)
-    rel_md = renderReliabilityMd(rows_rel)
+    rows_rel = reliability_rows(records)
+    rel_md = render_reliability_md(rows_rel)
     print('\n=== NUTS tail vs reliability ===\n')
     print(rel_md)
 
@@ -841,7 +841,7 @@ def main() -> None:
         dist_md,
         '',
         '## NUTS tail vs reliability\n',
-        'Convergence is the `nutsConverged` criterion of the `nuts2` reference. `% conv in slowest 5%` is the '
+        'Convergence is the `nuts_converged` criterion of the `nuts2` reference. `% conv in slowest 5%` is the '
         'convergence rate *within* the slowest 5% of NUTS runs: the reference spends its '
         'largest wall-clock budget where it is least likely to return a usable posterior. '
         '`t/conv` is total NUTS wall time per converged dataset, and the speedups are against '
@@ -850,10 +850,10 @@ def main() -> None:
         '',
     ]
 
-    stem = outputStem(cfg, device)
+    stem = output_stem(cfg, device)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
-        renderDistTex(rows_dist, dp=cfg.decimals) + '\n' + renderReliabilityTex(rows_rel)
+        render_dist_tex(rows_dist, dp=cfg.decimals) + '\n' + render_reliability_tex(rows_rel)
     )
     (outdir / f'{stem}_records.json').write_text(
         json.dumps(records, indent=2, sort_keys=True) + '\n'
@@ -861,7 +861,7 @@ def main() -> None:
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
 
     if not cfg.no_plot:
-        fig_path = plotRuntimeRecords(records, out_dir=outdir, title=stem)
+        fig_path = plot_runtime_records(records, out_dir=outdir, title=stem)
         logger.info('Saved figure to %s', fig_path)
 
 

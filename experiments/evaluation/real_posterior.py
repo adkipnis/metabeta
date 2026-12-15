@@ -12,7 +12,7 @@ on which the reference converged are included.
 Optionally layers post-hoc refinements on the raw MB flow posterior (extra
 ``MB+<method>`` rows), using the same samplers as experiments/posthoc/ablation.py.
 The SNIS/Laplace families keep their PSIS-smoothed IS weights and the comparison
-metrics are weight-aware (IMH returns an equal-weight chain); see refineProposal.
+metrics are weight-aware (IMH returns an equal-weight chain); see refine_proposal.
 The method(s) come from ``--methods`` or, if omitted, the per-family default in
 metabeta/configs/presets.yaml (imhMarginal+moves for Normal); pass ``--methods`` with no
 values for raw MB only.
@@ -44,32 +44,32 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
-from metabeta.evaluation.point import pointEstimate
+from metabeta.evaluation.point import point_estimate
 from metabeta.models.approximator import Approximator
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import nutsConverged, subsetProposal
-from metabeta.utils.fits import REFERENCE_TAG, loadFits
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import nuts_converged, subset_proposal
+from metabeta.utils.fits import REFERENCE_TAG, load_fits
 from metabeta.utils.results import Proposal
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
 from metabeta.utils.posterior_eval import (
     FAM_LETTER,
     SUPPORTED_METHODS,
     fit2proposal,
-    fitBatchMask,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    fit_batch_mask,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
 
 # sibling experiment script (this directory is sys.path[0] at run time)
-from runtimes import cachePath as latencyCachePath, loadCache as loadLatencyCache
+from runtimes import cache_path as latency_cache_path, load_cache as load_latency_cache
 
 OUT_DIR = RESULTS_DIR
 SECONDARY = (('ADVI', 'advi1'), ('PF', 'pathfinder1'))  # competitors scored against the reference
@@ -139,34 +139,34 @@ def _wmean1d(x: torch.Tensor, w: torch.Tensor | None) -> torch.Tensor:
     return x.mean(-1) if w is None else (x * w).sum(-1)
 
 
-def _weightedMean(p: Proposal) -> dict[str, torch.Tensor]:
+def _weighted_mean(p: Proposal) -> dict[str, torch.Tensor]:
     """Per-param posterior means for the whole batch, honouring p.weights.
 
-    Reuses evaluation.point.pointEstimate (softmax IS weights sum to 1; falls back to a
+    Reuses evaluation.point.point_estimate (softmax IS weights sum to 1; falls back to a
     plain mean when p.weights is None, so raw MB / ADVI / NUTS / IMH rows are unchanged).
     """
     w = p.weights
     out = {
-        'ffx': pointEstimate(p.ffx, w, 'mean'),  # (B, d)
-        'sigma_rfx': pointEstimate(p.sigma_rfx, w, 'mean'),  # (B, q)
-        'rfx': pointEstimate(p.rfx, w, 'mean'),  # (B, m, q)
+        'ffx': point_estimate(p.ffx, w, 'mean'),  # (B, d)
+        'sigma_rfx': point_estimate(p.sigma_rfx, w, 'mean'),  # (B, q)
+        'rfx': point_estimate(p.rfx, w, 'mean'),  # (B, m, q)
     }
     if p.has_sigma_eps:
         out['sigma_eps'] = _wmean1d(p.sigma_eps, w)  # (B,)
     return out
 
 
-def _weightedStd(p: Proposal) -> dict[str, torch.Tensor]:
+def _weighted_std(p: Proposal) -> dict[str, torch.Tensor]:
     """Per-param posterior std for the whole batch, honouring p.weights.
 
-    Reuses evaluation.point.pointEstimate(..., 'std') (uniform -> population std, so raw
+    Reuses evaluation.point.point_estimate(..., 'std') (uniform -> population std, so raw
     MB / ADVI / NUTS / IMH rows are unchanged).
     """
     w = p.weights
     out = {
-        'ffx': pointEstimate(p.ffx, w, 'std'),
-        'sigma_rfx': pointEstimate(p.sigma_rfx, w, 'std'),
-        'rfx': pointEstimate(p.rfx, w, 'std'),
+        'ffx': point_estimate(p.ffx, w, 'std'),
+        'sigma_rfx': point_estimate(p.sigma_rfx, w, 'std'),
+        'rfx': point_estimate(p.rfx, w, 'std'),
     }
     if p.has_sigma_eps:
         m1 = _wmean1d(p.sigma_eps, w)
@@ -175,7 +175,7 @@ def _weightedStd(p: Proposal) -> dict[str, torch.Tensor]:
     return out
 
 
-def _blockMeans(
+def _block_means(
     mean: dict[str, torch.Tensor],
     b: int,
     mask_d: torch.Tensor | None,
@@ -205,7 +205,7 @@ def _blockMeans(
     return parts
 
 
-def _pooledMeans(
+def _pooled_means(
     mean: dict[str, torch.Tensor],
     b: int,
     mask_d: torch.Tensor | None,
@@ -213,10 +213,10 @@ def _pooledMeans(
     group_mask: torch.Tensor,
 ) -> np.ndarray:
     """Posterior means for all active params of dataset b as a flat numpy array."""
-    return np.concatenate(list(_blockMeans(mean, b, mask_d, mask_q, group_mask).values()))
+    return np.concatenate(list(_block_means(mean, b, mask_d, mask_q, group_mask).values()))
 
 
-def computeCorr(
+def compute_corr(
     p_method: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
@@ -227,17 +227,17 @@ def computeCorr(
     """
     B = p_method.ffx.shape[0]
     mask_d, mask_q, group_mask = _masks(batch)
-    mean_m = _weightedMean(p_method)
-    mean_n = _weightedMean(p_nuts)
+    mean_m = _weighted_mean(p_method)
+    mean_n = _weighted_mean(p_nuts)
     r_vals = np.empty(B)
     for b in range(B):
-        v_m = _pooledMeans(mean_m, b, mask_d, mask_q, group_mask)
-        v_n = _pooledMeans(mean_n, b, mask_d, mask_q, group_mask)
+        v_m = _pooled_means(mean_m, b, mask_d, mask_q, group_mask)
+        v_n = _pooled_means(mean_n, b, mask_d, mask_q, group_mask)
         r_vals[b] = np.corrcoef(v_m, v_n)[0, 1] if len(v_m) >= 2 else np.nan
     return r_vals
 
 
-def _blockStdRatios(
+def _block_std_ratios(
     std_m: dict[str, torch.Tensor],
     std_n: dict[str, torch.Tensor],
     b: int,
@@ -274,7 +274,7 @@ def _blockStdRatios(
     return parts
 
 
-def _stdRatios(
+def _std_ratios(
     std_m: dict[str, torch.Tensor],
     std_n: dict[str, torch.Tensor],
     b: int,
@@ -283,10 +283,10 @@ def _stdRatios(
     group_mask: torch.Tensor,
 ) -> torch.Tensor:
     """Per-active-entry std_method / std_nuts for dataset b as a flat tensor."""
-    return torch.cat(list(_blockStdRatios(std_m, std_n, b, mask_d, mask_q, group_mask).values()))
+    return torch.cat(list(_block_std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask).values()))
 
 
-def computeSigmaRatio(
+def compute_sigma_ratio(
     p_method: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
@@ -294,16 +294,16 @@ def computeSigmaRatio(
     """Per-dataset median(std_method / std_nuts) across all active params. Returns (B,)."""
     B = p_method.ffx.shape[0]
     mask_d, mask_q, group_mask = _masks(batch)
-    std_m = _weightedStd(p_method)
-    std_n = _weightedStd(p_nuts)
+    std_m = _weighted_std(p_method)
+    std_n = _weighted_std(p_nuts)
     ratios = np.empty(B)
     for b in range(B):
-        vals = _stdRatios(std_m, std_n, b, mask_d, mask_q, group_mask)
+        vals = _std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask)
         ratios[b] = float(vals.median()) if vals.numel() > 0 else np.nan
     return ratios
 
 
-def _rankFracs(mb: np.ndarray, nuts: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
+def _rank_fracs(mb: np.ndarray, nuts: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
     """Weighted rank of each NUTS sample within the MB marginal (weighted ECDF at nuts points).
 
     mb, nuts: (N, S) - N active entries, S samples each. w: (N, S) MB sample weights (rows
@@ -327,13 +327,13 @@ def _rankFracs(mb: np.ndarray, nuts: np.ndarray, w: np.ndarray | None = None) ->
     )
 
 
-def _rankMADFromFracs(fracs: np.ndarray) -> float:
+def _rank_mad_from_fracs(fracs: np.ndarray) -> float:
     expected = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
     empirical = np.array([np.percentile(fracs, 100 * q) for q in expected])
     return float(np.mean(np.abs(empirical - expected)))
 
 
-def computeRankMAD(
+def compute_rank_mad(
     p_method: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
@@ -348,13 +348,13 @@ def computeRankMAD(
     B = p_method.ffx.shape[0]
     mads = np.empty(B)
     for b in range(B):
-        blocks = _blockRankFracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
+        blocks = _block_rank_fracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
         all_fracs = [f for fracs in blocks.values() for f in fracs]
-        mads[b] = _rankMADFromFracs(np.concatenate(all_fracs)) if all_fracs else np.nan
+        mads[b] = _rank_mad_from_fracs(np.concatenate(all_fracs)) if all_fracs else np.nan
     return mads
 
 
-def _blockRankFracs(
+def _block_rank_fracs(
     p_method: Proposal,
     p_nuts: Proposal,
     b: int,
@@ -370,7 +370,7 @@ def _blockRankFracs(
         mb_np, nu_np = mb_v[b].numpy(), nu_v[b].numpy()   # (S, D)
         w = None if w_b is None else w_b[None, :]
         return [
-            _rankFracs(mb_np[:, di][None, :], nu_np[:, di][None, :], w)
+            _rank_fracs(mb_np[:, di][None, :], nu_np[:, di][None, :], w)
             for di in range(mb_np.shape[-1])
             if mask is None or bool(mask[b, di])
         ]
@@ -398,40 +398,40 @@ def _blockRankFracs(
         # same per-sample weights apply to every group of this dataset
         w_rfx = None if w_b is None else np.broadcast_to(w_b[None, :], (m_active, w_b.shape[0]))
         for k in np.flatnonzero(q_mask):
-            blocks['rfx'].append(_rankFracs(mb_rfx[:, :, k], nu_rfx[:, :, k], w_rfx))
+            blocks['rfx'].append(_rank_fracs(mb_rfx[:, :, k], nu_rfx[:, :, k], w_rfx))
     return blocks
 
 
-def computeBlockAgreement(
+def compute_block_agreement(
     p_method: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
 ) -> dict[str, dict[str, np.ndarray]]:
     """r, sigma-ratio and rank-MAD per parameter block: {block: {metric: (B,)}}.
 
-    The same per-dataset statistics as computeCorr, computeSigmaRatio and computeRankMAD,
+    The same per-dataset statistics as compute_corr, compute_sigma_ratio and compute_rank_mad,
     restricted to one block (ffx, sigma_rfx, sigma_eps, rfx) instead of pooled over all
     active entries. NaN where a dataset has no active entry in the block, and r is NaN for
     a block with fewer than two entries (sigma_eps, sigma_rfx at q=1).
     """
     B = p_method.ffx.shape[0]
     mask_d, mask_q, group_mask = _masks(batch)
-    mean_m, mean_n = _weightedMean(p_method), _weightedMean(p_nuts)
-    std_m, std_n = _weightedStd(p_method), _weightedStd(p_nuts)
+    mean_m, mean_n = _weighted_mean(p_method), _weighted_mean(p_nuts)
+    std_m, std_n = _weighted_std(p_method), _weighted_std(p_nuts)
     names = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if p_method.has_sigma_eps else []) + ['rfx']
     out = {k: {m: np.full(B, np.nan) for m in ('r', 'sigma_ratio', 'rank_mad')} for k in names}
     for b in range(B):
-        means_m = _blockMeans(mean_m, b, mask_d, mask_q, group_mask)
-        means_n = _blockMeans(mean_n, b, mask_d, mask_q, group_mask)
-        ratios = _blockStdRatios(std_m, std_n, b, mask_d, mask_q, group_mask)
-        fracs = _blockRankFracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
+        means_m = _block_means(mean_m, b, mask_d, mask_q, group_mask)
+        means_n = _block_means(mean_n, b, mask_d, mask_q, group_mask)
+        ratios = _block_std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask)
+        fracs = _block_rank_fracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
         for k in names:
             if len(means_m[k]) >= 2:
                 out[k]['r'][b] = np.corrcoef(means_m[k], means_n[k])[0, 1]
             if ratios[k].numel() > 0:
                 out[k]['sigma_ratio'][b] = float(ratios[k].median())
             if fracs[k]:
-                out[k]['rank_mad'][b] = _rankMADFromFracs(np.concatenate(fracs[k]))
+                out[k]['rank_mad'][b] = _rank_mad_from_fracs(np.concatenate(fracs[k]))
     return out
 
 
@@ -439,7 +439,7 @@ def computeBlockAgreement(
 # Row assembly
 
 
-def _medianMad(arr: np.ndarray | None) -> tuple[float, float] | None:
+def _median_mad(arr: np.ndarray | None) -> tuple[float, float] | None:
     """Median and unscaled median absolute deviation, NaNs ignored."""
     if arr is None:
         return None
@@ -451,7 +451,7 @@ def _medianMad(arr: np.ndarray | None) -> tuple[float, float] | None:
     return (median, mad)
 
 
-def _meanStd(arr: np.ndarray | None) -> tuple[float, float] | None:
+def _mean_std(arr: np.ndarray | None) -> tuple[float, float] | None:
     """Mean and Bessel-corrected std, NaNs ignored."""
     if arr is None:
         return None
@@ -463,11 +463,11 @@ def _meanStd(arr: np.ndarray | None) -> tuple[float, float] | None:
 
 # Statistic name -> function. All metrics here are one value per dataset with heavy tails,
 # so the primary (paper) statistic is median ± MAD; mean ± std is written alongside.
-STATS = {'median ± MAD': _medianMad, 'mean ± std': _meanStd}
+STATS = {'median ± MAD': _median_mad, 'mean ± std': _mean_std}
 PRIMARY_STAT = 'median ± MAD'
 
 
-def _buildRow(
+def _build_row(
     label: str,
     r: np.ndarray,
     sigma_ratio: np.ndarray,
@@ -493,7 +493,7 @@ def _buildRow(
 # Main evaluation
 
 
-def loadLatencies(
+def load_latencies(
     data_path: Path,
     ckpt_dir: Path,
     prefix: str,
@@ -504,8 +504,8 @@ def loadLatencies(
     tag: str,
 ) -> torch.Tensor:
     """Batch-of-1 latencies of ``tag`` (runtimes.py cache) for the datasets in ``mask``."""
-    path = latencyCachePath(data_path, ckpt_dir, prefix, n_samples, seed, device)
-    cache = loadLatencyCache(path, data_path, ckpt_dir, prefix)
+    path = latency_cache_path(data_path, ckpt_dir, prefix, n_samples, seed, device)
+    cache = load_latency_cache(path, data_path, ckpt_dir, prefix)
     keys = [f'{tag}:{i}' for i in np.flatnonzero(mask)]
     missing = [k for k in keys if k not in cache]
     if missing:
@@ -517,7 +517,7 @@ def loadLatencies(
     return torch.tensor([cache[k] for k in keys], dtype=torch.float64)
 
 
-def evaluateReal(
+def evaluate_real(
     model: Approximator,
     data_path: Path,
     max_d: int,
@@ -543,7 +543,7 @@ def evaluateReal(
         fits=(REFERENCE_TAG, *dict(SECONDARY).values()),
     )
     B_total = len(col)
-    batch = collateGrouped([col[i] for i in range(B_total)])
+    batch = collate_grouped([col[i] for i in range(B_total)])
     # precomputed analytical stats (beta_est/BLUPs from precompute.py) let MB sampling reuse
     # the MAP statistics instead of recomputing glmm() live (matching evaluate.py)
     if 'stats' not in batch:
@@ -554,13 +554,13 @@ def evaluateReal(
         )
 
     # Restrict to the datasets on which the NUTS reference converged
-    conv_mask = nutsConverged(batch, REFERENCE_TAG)
+    conv_mask = nuts_converged(batch, REFERENCE_TAG)
     n_conv = int(conv_mask.sum())
     logger.info('%s converged: %d / %d', REFERENCE_TAG, n_conv, B_total)
     if n_conv == 0:
         logger.warning('No converged datasets; aborting.')
         return []
-    batch = subsetBatch(batch, conv_mask)
+    batch = subset_batch(batch, conv_mask)
 
     B = batch['X'].shape[0]
 
@@ -571,15 +571,15 @@ def evaluateReal(
     # competitor subsets (some fits may have failed): label -> (mask, batch, full mask)
     secondary: dict[str, tuple[np.ndarray, dict | None, np.ndarray]] = {}
     for label, tag in SECONDARY:
-        mask = fitBatchMask(batch, tag)
+        mask = fit_batch_mask(batch, tag)
         n_ok = int(mask.sum())
         logger.info('%s available: %d / %d', label, n_ok, B)
         full = conv_full.copy()
         full[conv_full] = mask
-        secondary[label] = (mask, subsetBatch(batch, mask) if n_ok > 0 else None, full)
+        secondary[label] = (mask, subset_batch(batch, mask) if n_ok > 0 else None, full)
 
     # Inference
-    proposal_mb, mb_tpd_arr = loadOrSampleMB(
+    proposal_mb, mb_tpd_arr = load_or_sample_mb(
         model,
         batch,
         data_path,
@@ -594,7 +594,7 @@ def evaluateReal(
     )
     rs = f'rs{int(rescale)}'
     if latency:
-        mb_tpd_arr = loadLatencies(
+        mb_tpd_arr = load_latencies(
             data_path, ckpt_dir, prefix, n_samples, seed, device, conv_mask, 'flow'
         )
     proposal_nuts = fit2proposal(batch, REFERENCE_TAG)
@@ -610,11 +610,11 @@ def evaluateReal(
         for label, (mask, sub, full) in secondary.items():
             if sub is not None:
                 proposals_sec[label].rescale(sub['sd_y'])
-                secondary[label] = (mask, rescaleData(sub), full)
-        batch = rescaleData(batch)
+                secondary[label] = (mask, rescale_data(sub), full)
+        batch = rescale_data(batch)
 
-    # LOO-NLL via getSummary (cached); NRMSE/corr will be NaN since real data has no ground truth
-    summary_mb = loadOrComputeSummary(
+    # LOO-NLL via get_summary (cached); NRMSE/corr will be NaN since real data has no ground truth
+    summary_mb = load_or_compute_summary(
         proposal_mb,
         batch,
         data_path,
@@ -628,7 +628,7 @@ def evaluateReal(
         seed=seed,
         summary_chunk_size=summary_chunk_size,
     )
-    summary_nuts = loadOrComputeSummary(
+    summary_nuts = load_or_compute_summary(
         proposal_nuts,
         batch,
         data_path,
@@ -639,7 +639,7 @@ def evaluateReal(
         summary_chunk_size=summary_chunk_size,
     )
     summaries_sec = {
-        label: loadOrComputeSummary(
+        label: load_or_compute_summary(
             proposals_sec[label],
             secondary[label][1],
             data_path,
@@ -657,9 +657,9 @@ def evaluateReal(
     # Post-hoc refinements layered on the raw MB posterior (evaluated vs the full NUTS ref).
     # (label, proposal, batch, tpd_arr, summary) tuples appended between MB and the competitors.
     refined_specs: list[tuple] = []
-    for method in validMethods(methods, lf):
+    for method in valid_methods(methods, lf):
         logger.info('Refining MB with %s', method)
-        p_ref, refine_s = loadOrRefine(
+        p_ref, refine_s = load_or_refine(
             method,
             proposal_mb,
             batch,
@@ -674,7 +674,7 @@ def evaluateReal(
             batch_size,
             device=device,
         )
-        summary_ref = loadOrComputeSummary(
+        summary_ref = load_or_compute_summary(
             p_ref,
             batch,
             data_path,
@@ -690,7 +690,7 @@ def evaluateReal(
         )
         if latency:
             # runtimes.py times the full default pipeline (global pass + refinement)
-            tpd_ref = loadLatencies(
+            tpd_ref = load_latencies(
                 data_path, ckpt_dir, prefix, n_samples, seed, device, conv_mask,
                 f'mb_{method}_{rs}',
             )
@@ -699,7 +699,7 @@ def evaluateReal(
             tpd_ref = mb_tpd_arr + refine_s / B
         refined_specs.append((f'MB+{method}', p_ref, batch, tpd_ref, summary_ref))
 
-    timing = loadFits(data_path, TIMING_TAG, keys=(f'{TIMING_TAG}_duration',))
+    timing = load_fits(data_path, TIMING_TAG, keys=(f'{TIMING_TAG}_duration',))
     nuts_tpd_arr = torch.as_tensor(
         np.asarray(timing[f'{TIMING_TAG}_duration'], dtype=np.float64).reshape(-1)[conv_mask]
     )
@@ -734,7 +734,7 @@ def evaluateReal(
             p_nuts_ref, nuts_nll, nuts_tpd = proposal_nuts, nuts_loo, nuts_tpd_arr
         else:
             mask_t = torch.from_numpy(sub_mask)
-            p_nuts_ref = subsetProposal(proposal_nuts, sub_mask)
+            p_nuts_ref = subset_proposal(proposal_nuts, sub_mask)
             nuts_nll = nuts_loo[mask_t]
             nuts_tpd = nuts_tpd_arr[mask_t]
 
@@ -743,13 +743,13 @@ def evaluateReal(
             delta_tpd = (tpd_arr.float() - nuts_tpd.float()).numpy()
 
         values = {
-            'r': computeCorr(p_method, p_nuts_ref, batch_sub),
-            'sigma_ratio': computeSigmaRatio(p_method, p_nuts_ref, batch_sub),
-            'rank_mad': computeRankMAD(p_method, p_nuts_ref, batch_sub),
+            'r': compute_corr(p_method, p_nuts_ref, batch_sub),
+            'sigma_ratio': compute_sigma_ratio(p_method, p_nuts_ref, batch_sub),
+            'rank_mad': compute_rank_mad(p_method, p_nuts_ref, batch_sub),
             'delta_nll': (summary.per_dataset.loo_nll - nuts_nll).float().numpy(),
         }
-        row = _buildRow(label=label, delta_tpd=delta_tpd, **values)
-        blocks = computeBlockAgreement(p_method, p_nuts_ref, batch_sub)
+        row = _build_row(label=label, delta_tpd=delta_tpd, **values)
+        blocks = compute_block_agreement(p_method, p_nuts_ref, batch_sub)
         # per-dataset values, keyed by the dataset's index in test.npz, for subset analyses
         row['per_dataset'] = {
             'index': np.flatnonzero(secondary[label][2] if label in secondary else conv_full),
@@ -778,7 +778,7 @@ HEADERS_TEX = [
 ]
 
 
-def _fmtMd(val: tuple[float, float] | float | None, dp: int = 2) -> str:
+def _fmt_md(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     if val is None:
         return 'NA'
     if isinstance(val, tuple):
@@ -787,7 +787,7 @@ def _fmtMd(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     return f'{val:.{dp}f}' if val == val else 'NA'
 
 
-def _fmtTex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
+def _fmt_tex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     if val is None:
         return r'\textrm{NA}'
     if isinstance(val, tuple):
@@ -796,7 +796,7 @@ def _fmtTex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     return f'${val:.{dp}f}$' if val == val else r'\textrm{NA}'
 
 
-def saveTables(
+def save_tables(
     rows_by_regime: dict[str, list[dict]],
     outdir: Path,
     run_name: str,
@@ -808,8 +808,8 @@ def saveTables(
     # include the checkpoint prefix so latest/best runs of the same checkpoint don't clobber
     stem = f'{run_name}_{prefix}'
 
-    fmt_md = lambda v: _fmtMd(v, dp)
-    fmt_tex = lambda v: _fmtTex(v, dp)
+    fmt_md = lambda v: _fmt_md(v, dp)
+    fmt_tex = lambda v: _fmt_tex(v, dp)
 
     def cell(row: dict, metric: str, stat: str):
         return row['stats'][stat][metric] if 'stats' in row else row[metric]
@@ -862,7 +862,7 @@ def saveTables(
         logger.info('Saved LaTeX -> %s', tex_path)
 
 
-def savePerDataset(rows: list[dict], outdir: Path, stem: str, data_id: str) -> None:
+def save_per_dataset(rows: list[dict], outdir: Path, stem: str, data_id: str) -> None:
     """Per-dataset metrics of every method, pooled and per parameter block, as one npz.
 
     Keys are ``<method>/<metric>`` and ``<method>/<block>/<metric>``; ``<method>/index`` holds
@@ -883,12 +883,12 @@ DEFAULT_SIZES = ['small', 'medium', 'large', 'huge']
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
 
     ckpt_dir = Path(cfg.checkpoint)
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
 
     lf = model_cfg.likelihood_family
     fam = FAM_LETTER[lf]
@@ -899,7 +899,7 @@ def main() -> None:
     ]
 
     # --methods: explicit list (possibly empty for raw MB only) overrides the family preset.
-    methods = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
+    methods = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
 
     logger.info('Checkpoint: %s  (prefix=%s)', ckpt_dir.name, cfg.prefix)
     logger.info('max_d=%d  max_q=%d  family=%d', model_cfg.max_d, model_cfg.max_q, lf)
@@ -914,7 +914,7 @@ def main() -> None:
             continue
         regime = data_id.split('-')[0]
         logger.info('\n--- Regime: %s (%s) ---', regime, data_id)
-        rows = evaluateReal(
+        rows = evaluate_real(
             model=model,
             data_path=data_path,
             max_d=model_cfg.max_d,
@@ -934,7 +934,7 @@ def main() -> None:
         )
         if rows:
             rows_by_regime[regime] = rows
-            savePerDataset(rows, Path(cfg.outdir), f'{ckpt_dir.name}_{cfg.prefix}', data_id)
+            save_per_dataset(rows, Path(cfg.outdir), f'{ckpt_dir.name}_{cfg.prefix}', data_id)
 
     if not rows_by_regime:
         logger.error('No regimes evaluated - check data_ids and checkpoint.')
@@ -944,12 +944,12 @@ def main() -> None:
     md_rows = []
     for regime, rows in rows_by_regime.items():
         for r in rows:
-            md_rows.append([regime, r['method']] + [_fmtMd(r[m], dp) for m in METRICS])
+            md_rows.append([regime, r['method']] + [_fmt_md(r[m], dp) for m in METRICS])
     print(
         '\n' + tabulate(md_rows, headers=['regime', 'method'] + HEADERS_MD[1:], tablefmt='simple')
     )
 
-    saveTables(rows_by_regime, Path(cfg.outdir), ckpt_dir.name, cfg.prefix, dp=dp)
+    save_tables(rows_by_regime, Path(cfg.outdir), ckpt_dir.name, cfg.prefix, dp=dp)
 
 
 if __name__ == '__main__':

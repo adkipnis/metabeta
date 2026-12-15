@@ -14,18 +14,18 @@ On CUDA, torch.cuda.synchronize() is called around each timed call so that
 async kernel dispatch time is not measured instead of actual execution time.
 
 Normal variants  (likelihood_family=0)
-  raw          lmmNormal only          (map_refine=False)
-  map_5        +refineNormalMapSrfx    (map_steps=5,  no EB)
-  map_10       +refineNormalMapSrfx    (map_steps=10, no EB)
-  map_20       +refineNormalMapSrfx    (map_steps=20, no EB)   <- default steps
-  eb_only      +refineNormalLaplaceEb  only (map_steps=0 via 1-step map skipped)
+  raw          lmm_normal only          (map_refine=False)
+  map_5        +refine_normal_map_srfx    (map_steps=5,  no EB)
+  map_10       +refine_normal_map_srfx    (map_steps=10, no EB)
+  map_20       +refine_normal_map_srfx    (map_steps=20, no EB)   <- default steps
+  eb_only      +refine_normal_laplace_eb  only (map_steps=0 via 1-step map skipped)
   default      map_steps=20 + EB                               <- full default
 
 Bernoulli variants  (likelihood_family=1)
-  raw          lmmBernoulli (PQL) only (map_refine=False)
-  nagq_beta    +refineBernoulliNagqSrfx + refineBernoulliNestedBeta
-  eb_12        +refineBernoulliLaplaceEb (12 outer steps)
-  default      +refineBernoulliLaplaceEb (24 steps, cal preset) <- full default
+  raw          lmm_bernoulli (PQL) only (map_refine=False)
+  nagq_beta    +refine_bernoulli_nagq_srfx + refine_bernoulli_nested_beta
+  eb_12        +refine_bernoulli_laplace_eb (12 outer steps)
+  default      +refine_bernoulli_laplace_eb (24 steps, cal preset) <- full default
 
 Contexts
   no_grad      torch.no_grad()    simulates inference / pre-computation
@@ -55,9 +55,9 @@ import torch
 from tabulate import tabulate
 
 from metabeta.analytical.fit import glmm
-from metabeta.utils.config import loadDataConfig
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.experiments import dataFilePath
+from metabeta.utils.config import load_data_config
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.experiments import data_file_path
 
 
 # ---------------------------------------------------------------------------
@@ -198,18 +198,18 @@ def run(args: argparse.Namespace) -> None:
     device = torch.device(args.device)
     # CUDA needs more warmup batches: first calls JIT-compile kernels.
     warmup = 5 if device.type == 'cuda' else 2
-    cfg = loadDataConfig(args.data_id)
+    cfg = load_data_config(args.data_id)
     max_q = cfg['max_q']
     likelihood_family = int(cfg.get('likelihood_family', 0))
     epoch = args.epoch if args.partition == 'train' else 0
-    path = dataFilePath(cfg['data_id'], args.partition, epoch)
+    path = data_file_path(cfg['data_id'], args.partition, epoch)
 
     dl = Dataloader(path, batch_size=args.batch_size, shuffle=False)
     batches: list[dict[str, torch.Tensor]] = []
     for i, batch in enumerate(dl):
         if i >= args.batches + warmup:
             break
-        batches.append(toDevice(batch, device))
+        batches.append(to_device(batch, device))
 
     n_actual = max(0, len(batches) - warmup)
     device_label = args.device

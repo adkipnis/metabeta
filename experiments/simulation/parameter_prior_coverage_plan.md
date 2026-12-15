@@ -87,7 +87,7 @@ scaled by the same factor so the stored prior context remains coherent.
 `real-b-reference` NUTS fits (14 real binary datasets) and testset_overview diagnostics
 reveal a cumulative linear-predictor variance problem for large d:
 
-- `hypersample()` draws `tau_ffx ~ skewedBeta(0.01, 3.0, mode=0.8)` per predictor.
+- `hypersample()` draws `tau_ffx ~ skewed_beta(0.01, 3.0, mode=0.8)` per predictor.
 - For d=13-16 (huge), `SD(eta_FFX) = sqrt(sum tau_j^2)` has mean ≈ 4.5 and reaches 6.6.
 - P(|eta| > 10) at SD=6.6 is ≈ 13% per observation - irrecoverable by 20 rerolls.
 - Generation logs show 26 "remained high after rerolls" warnings across all sizes,
@@ -111,7 +111,7 @@ that cumulative variance grows with d regardless of any fixed per-predictor cap.
 ### Preferred Approach: LP Scale Calibration
 
 Analogous to the Normal's `_calibrateBernoulliResidualShare`, introduce
-`_calibrateBernoulliEtaScale` in `Simulator.sample()`:
+`_calibrate_bernoulli_eta_scale` in `Simulator.sample()`:
 
 1. After parameter sampling (and any rerolls), compute `eta = X beta + Z b`.
 2. Sample a target LP SD cap uniformly from `[BERNOULLI_LP_SD_CAP_LOW,

@@ -14,7 +14,7 @@ misspecified - model with the stored priors.  This script produces the dose-resp
      generating parameters are no longer the fitted model's pseudo-true values, so absolute
      numbers degrade by design - the question is whether MB degrades in step with NUTS.
 
-Simulator-clipped datasets (utils.evaluation.simulatorClipped) are left out; all metrics are
+Simulator-clipped datasets (utils.evaluation.simulator_clipped) are left out; all metrics are
 computed on the NUTS-converged subset of the rest (paired comparisons); % converged per
 severity marks where the reference itself starts to fail.  Sizes are pooled per severity;
 ``--per_size`` adds per-size agreement breakdowns.  Each size uses its regime-matched
@@ -35,25 +35,25 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import nutsConverged, simulatorClipped, subsetProposal
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import nuts_converged, simulator_clipped, subset_proposal
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
-from metabeta.utils.fits import fitPath
+from metabeta.utils.fits import fit_path
 from metabeta.utils.results import Proposal
 from metabeta.utils.posterior_eval import (
     IMH_METHODS,
     fit2proposal,
-    imhDiagnostics,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    imh_diagnostics,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
 
 # Reuse the checkpoint-seed mapping maintained for published joint checkpoints.
@@ -62,9 +62,9 @@ sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
-from condition_number import LF_FROM_FAM, METHOD_LABELS, _fmtMs
-from real_posterior import computeCorr, computeSigmaRatio, computeRankMAD, _medianMad
-from data_poverty import localEntries, globalEntries, _eace, _nrmse, _nrmseByType
+from condition_number import LF_FROM_FAM, METHOD_LABELS, _fmt_ms
+from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
+from data_poverty import local_entries, global_entries, _eace, _nrmse, _nrmse_by_type
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ AGREE_METRICS = [
 # Per-condition collection
 
 
-def collectCondition(
+def collect_condition(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -133,24 +133,24 @@ def collectCondition(
         return None
     ckpt_dir = _ckpt_dir(FAMILY_NAMES[family], size, seed)
     data_path = DATA_DIR / data_id / 'test.npz'
-    if not fitPath(data_path, 'nuts2').exists() or not ckpt_dir.exists():
+    if not fit_path(data_path, 'nuts2').exists() or not ckpt_dir.exists():
         logger.warning('%s: data, NUTS fit or checkpoint missing - skipping', data_id)
         return None
 
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     max_d, max_q, lf = model_cfg.max_d, model_cfg.max_q, model_cfg.likelihood_family
 
     col = Collection(data_path, permute=False, max_d=max_d, max_q=max_q, fits=('nuts2',))
     B = len(col)
-    batch = collateGrouped([col[i] for i in range(B)])
+    batch = collate_grouped([col[i] for i in range(B)])
 
-    conv = nutsConverged(batch, 'nuts2')
+    conv = nuts_converged(batch, 'nuts2')
     if conv is None:
         logger.warning('%s: no NUTS diagnostics; treating all as converged', data_id)
         conv = np.ones(B, dtype=bool)
     conv = conv.astype(bool)
     # where the simulator clipped (Poisson) the reference fits another likelihood: leave out
-    keep = ~simulatorClipped(data_path)
+    keep = ~simulator_clipped(data_path)
     logger.info(
         '%s: %d datasets, %d simulator-clipped left out, %d NUTS-converged',
         data_id,
@@ -159,7 +159,7 @@ def collectCondition(
         int(conv[keep].sum()),
     )
 
-    proposal_mb, _ = loadOrSampleMB(
+    proposal_mb, _ = load_or_sample_mb(
         model,
         batch,
         data_path,
@@ -174,10 +174,10 @@ def collectCondition(
     proposal_nuts = fit2proposal(batch, 'nuts2')
     proposal_mb.rescale(batch['sd_y'])
     proposal_nuts.rescale(batch['sd_y'])
-    batch = rescaleData(batch)
+    batch = rescale_data(batch)
 
     nuts_loo = (
-        loadOrComputeSummary(
+        load_or_compute_summary(
             proposal_nuts,
             batch,
             data_path,
@@ -191,18 +191,18 @@ def collectCondition(
         .numpy()
     )
 
-    def keptEntries(proposal) -> dict:
-        p, b = subsetProposal(proposal, keep), subsetBatch(batch, keep)
+    def kept_entries(proposal) -> dict:
+        p, b = subset_proposal(proposal, keep), subset_batch(batch, keep)
         return {
-            'local': localEntries(p, b, conv[keep]),
-            'global': globalEntries(p, b, conv[keep], lf),
+            'local': local_entries(p, b, conv[keep]),
+            'global': global_entries(p, b, conv[keep], lf),
         }
 
     proposals = {'mb': proposal_mb}
     for m in methods:
         if m != 'mb':
             logger.info('%s: refining MB with %s', data_id, m)
-            proposals[m], _ = loadOrRefine(
+            proposals[m], _ = load_or_refine(
                 m,
                 proposal_mb,
                 batch,
@@ -219,7 +219,7 @@ def collectCondition(
             )
     # a method whose draws are not finite on a dataset has failed there: leave the dataset out
     # for every method, as the simulator-clipped ones, so the comparison stays paired
-    finite = {m: _finiteDraws(proposals[m]) for m in methods}
+    finite = {m: _finite_draws(proposals[m]) for m in methods}
     failed = ~np.logical_and.reduce(list(finite.values()))
     if failed.any():
         logger.warning(
@@ -235,15 +235,15 @@ def collectCondition(
         'conv': conv,
         'nuts:loo': nuts_loo,
     }
-    entries = {NUTS_LABEL: keptEntries(proposal_nuts)}
+    entries = {NUTS_LABEL: kept_entries(proposal_nuts)}
     for m in methods:
         proposal = proposals[m]
         # the summary rejects non-finite draws: compute it on the finite datasets only, under a
         # mask-keyed cache, and leave NaN where the method failed
         mask = None if finite[m].all() else finite[m]
-        summary = loadOrComputeSummary(
-            proposal if mask is None else subsetProposal(proposal, mask),
-            batch if mask is None else subsetBatch(batch, mask),
+        summary = load_or_compute_summary(
+            proposal if mask is None else subset_proposal(proposal, mask),
+            batch if mask is None else subset_batch(batch, mask),
             data_path,
             m,
             mask,
@@ -255,32 +255,32 @@ def collectCondition(
             seed=cfg.seed,
             summary_chunk_size=cfg.summary_chunk_size,
         )
-        out[f'{m}:r'] = computeCorr(proposal, proposal_nuts, batch)
-        out[f'{m}:sigma_ratio'] = computeSigmaRatio(proposal, proposal_nuts, batch)
-        out[f'{m}:rank_mad'] = computeRankMAD(proposal, proposal_nuts, batch)
+        out[f'{m}:r'] = compute_corr(proposal, proposal_nuts, batch)
+        out[f'{m}:sigma_ratio'] = compute_sigma_ratio(proposal, proposal_nuts, batch)
+        out[f'{m}:rank_mad'] = compute_rank_mad(proposal, proposal_nuts, batch)
         out[f'{m}:loo'] = np.full(B, np.nan, dtype=np.float32)
         out[f'{m}:loo'][finite[m]] = summary.per_dataset.loo_nll.float().numpy()
         out[f'{m}:delta_nll'] = out[f'{m}:loo'] - nuts_loo
         if m in IMH_METHODS:
             # the IMH chains' min ESS is the moves' gate statistic; '+moves' runs store it too
-            imh = imhDiagnostics(proposal, m)
+            imh = imh_diagnostics(proposal, m)
             out[f'{m}:accept'] = imh['accept_rate'].astype(np.float64)
             for k in ('ess_min', 'moved', 'flag'):
                 out[f'{m}:{k}'] = imh[k]
-        entries[METHOD_LABELS.get(m, m)] = keptEntries(proposal)
+        entries[METHOD_LABELS.get(m, m)] = kept_entries(proposal)
     if extra is not None:
         out.update(extra(proposals, proposal_nuts, batch))
     return {'agree': {k: v[keep] for k, v in out.items()}, 'entries': entries}
 
 
-def _finiteDraws(proposal) -> np.ndarray:
+def _finite_draws(proposal) -> np.ndarray:
     """(b,) True where every global and local draw of the dataset is finite."""
     g = torch.isfinite(proposal.samples_g).flatten(1).all(1)
     l = torch.isfinite(proposal.samples_l).flatten(1).all(1)
     return (g & l).numpy()
 
 
-def alignSizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
+def align_sizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
     """Restrict every condition to the sizes collected under *all* of them.
 
     Conditions are pooled across sizes and then read row against row, so a condition still
@@ -312,11 +312,11 @@ def alignSizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], 
     return aligned, order
 
 
-def _poolAgree(per_size: list[dict]) -> dict[str, np.ndarray]:
+def _pool_agree(per_size: list[dict]) -> dict[str, np.ndarray]:
     return {k: np.concatenate([r['agree'][k] for r in per_size]) for k in per_size[0]['agree']}
 
 
-def _poolEntries(per_size: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
+def _pool_entries(per_size: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
     parts = [r['entries'][label][kind] for r in per_size]
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
@@ -325,7 +325,7 @@ def _poolEntries(per_size: list[dict], label: str, kind: str) -> dict[str, np.nd
 # Tables
 
 
-def agreementRows(
+def agreement_rows(
     pooled: dict[str, dict[str, np.ndarray]],
     labels: dict[str, str],
     methods: list[str],
@@ -344,12 +344,12 @@ def agreementRows(
                 'pct_conv': 100.0 * conv.mean(),
             }
             for key, _ in AGREE_METRICS:
-                row[key] = _medianMad(agree[f'{m}:{key}'][conv]) if conv.any() else None
+                row[key] = _median_mad(agree[f'{m}:{key}'][conv]) if conv.any() else None
             rows.append(row)
     return rows
 
 
-def renderAgreementMd(rows: list[dict], dp: int = 3) -> str:
+def render_agreement_md(rows: list[dict], dp: int = 3) -> str:
     headers = ['condition', 'method', 'n', 'n_conv', '% NUTS-conv'] + [h for _, h in AGREE_METRICS]
     md = []
     for r in rows:
@@ -358,11 +358,11 @@ def renderAgreementMd(rows: list[dict], dp: int = 3) -> str:
             if r['first']
             else [''] * 4
         )
-        md.append([lead[0], r['method'], *lead[1:]] + [_fmtMs(r[k], dp) for k, _ in AGREE_METRICS])
+        md.append([lead[0], r['method'], *lead[1:]] + [_fmt_ms(r[k], dp) for k, _ in AGREE_METRICS])
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderAgreementTex(rows: list[dict], dp: int = 3) -> str:
+def render_agreement_tex(rows: list[dict], dp: int = 3) -> str:
     def cell(val):
         if val is None:
             return r'\textrm{NA}'
@@ -396,7 +396,7 @@ def renderAgreementTex(rows: list[dict], dp: int = 3) -> str:
     return '\n'.join(lines)
 
 
-def qualityRows(
+def quality_rows(
     entries: dict[str, dict[str, dict[str, np.ndarray]]],
     agree: dict[str, dict[str, np.ndarray]],
     labels: dict[str, str],
@@ -420,7 +420,7 @@ def qualityRows(
                     'condition': labels[tag],
                     'method': label,
                     'first': j == 0,
-                    'nrmse_g': _nrmseByType(glo, sel_g),
+                    'nrmse_g': _nrmse_by_type(glo, sel_g),
                     'eace_g': _eace(glo['inside'][sel_g]),
                     'nrmse_l': _nrmse(loc['se'][sel_l], loc['gt'][sel_l]),
                     'eace_l': _eace(loc['inside'][sel_l]),
@@ -446,7 +446,7 @@ QUALITY_COLS = [
 ]
 
 
-def renderQualityMd(rows: list[dict], dp: int = 3) -> str:
+def render_quality_md(rows: list[dict], dp: int = 3) -> str:
     fmt = lambda v: 'NA' if (v is None or v != v) else f'{v:.{dp}f}'
     headers = ['condition', 'method'] + [h for _, h in QUALITY_COLS]
     md = []
@@ -456,7 +456,7 @@ def renderQualityMd(rows: list[dict], dp: int = 3) -> str:
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderQualityTex(rows: list[dict], dp: int = 3) -> str:
+def render_quality_tex(rows: list[dict], dp: int = 3) -> str:
     fmt = lambda v: r'\textrm{NA}' if (v is None or v != v) else f'${v:.{dp}f}$'
     header = (
         r'\mathrm{condition} & \mathrm{model} & \mathrm{NRMSE}_g & \mathrm{EACE}_g & '
@@ -510,15 +510,15 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     lf = LF_FROM_FAM[family]
-    posthoc = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
-    methods = ['mb'] + validMethods(posthoc, lf)
+    posthoc = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
+    methods = ['mb'] + valid_methods(posthoc, lf)
 
     conditions = CONDITIONS[family]
     if cfg.conditions is not None:
@@ -534,7 +534,7 @@ def main() -> None:
     for tag, _ in conditions:
         collected = [
             r
-            for r in (collectCondition(cfg, family, s, tag, device, methods) for s in sizes)
+            for r in (collect_condition(cfg, family, s, tag, device, methods) for s in sizes)
             if r is not None
         ]
         if collected:
@@ -542,27 +542,27 @@ def main() -> None:
     if not per_cond:
         logger.error('No conditions evaluated.')
         return
-    per_cond, sizes = alignSizes(per_cond)
+    per_cond, sizes = align_sizes(per_cond)
     if not per_cond:
         logger.error('No size was collected under every condition - nothing comparable to pool.')
         return
 
-    pooled_agree = {tag: _poolAgree(per) for tag, per in per_cond.items()}
+    pooled_agree = {tag: _pool_agree(per) for tag, per in per_cond.items()}
     pooled_entries = {
         tag: {
-            label: {kind: _poolEntries(per, label, kind) for kind in ('local', 'global')}
+            label: {kind: _pool_entries(per, label, kind) for kind in ('local', 'global')}
             for label in per[0]['entries']
         }
         for tag, per in per_cond.items()
     }
 
-    rows_agree = agreementRows(pooled_agree, labels, methods)
-    agree_md = renderAgreementMd(rows_agree, dp=cfg.decimals)
+    rows_agree = agreement_rows(pooled_agree, labels, methods)
+    agree_md = render_agreement_md(rows_agree, dp=cfg.decimals)
     print('\n=== MB<->NUTS agreement by misspecification severity (median ± MAD, converged) ===\n')
     print(agree_md)
 
-    rows_quality = qualityRows(pooled_entries, pooled_agree, labels, methods)
-    quality_md = renderQualityMd(rows_quality, dp=cfg.decimals)
+    rows_quality = quality_rows(pooled_entries, pooled_agree, labels, methods)
+    quality_md = render_quality_md(rows_quality, dp=cfg.decimals)
     print('\n=== Quality vs generating parameters by severity (converged subset) ===\n')
     print(quality_md)
 
@@ -585,13 +585,13 @@ def main() -> None:
     if cfg.per_size:
         for size in sizes:
             sized = {
-                tag: _poolAgree([r for r in per if r['agree']['size'][0] == size])
+                tag: _pool_agree([r for r in per if r['agree']['size'][0] == size])
                 for tag, per in per_cond.items()
                 if any(r['agree']['size'][0] == size for r in per)
             }
             if not sized:
                 continue
-            tbl = renderAgreementMd(agreementRows(sized, labels, methods), dp=cfg.decimals)
+            tbl = render_agreement_md(agreement_rows(sized, labels, methods), dp=cfg.decimals)
             print(f'\n=== Agreement, {size} only ===\n')
             print(tbl)
             md += [f'## Agreement, {size} only\n', tbl, '']
@@ -599,9 +599,9 @@ def main() -> None:
     stem = f'likelihood_misspec_{family}'
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
-        renderAgreementTex(rows_agree, dp=cfg.decimals)
+        render_agreement_tex(rows_agree, dp=cfg.decimals)
         + '\n'
-        + renderQualityTex(rows_quality, dp=cfg.decimals)
+        + render_quality_tex(rows_quality, dp=cfg.decimals)
     )
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
 

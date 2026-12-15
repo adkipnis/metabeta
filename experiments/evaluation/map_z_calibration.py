@@ -1,6 +1,6 @@
 """Calibrate the MAP z-score safeguard threshold from cached metabeta samples.
 
-The API safeguard (metabeta/models/api.py: mapZScores) flags datasets whose posterior
+The API safeguard (metabeta/models/api.py: map_z_scores) flags datasets whose posterior
 mean drifts too far from the analytical MAP anchor, in posterior-SD units.  This script
 computes the per-dataset max-z statistic on held-out data - where the posterior is known
 to be well calibrated - and reports its distribution, so the warning threshold
@@ -28,13 +28,13 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
-from metabeta.models.api import mapZScores
-from metabeta.utils.dataloader import Collection, collateGrouped
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.sampling import setSeed
+from metabeta.models.api import map_z_scores
+from metabeta.utils.dataloader import Collection, collate_grouped
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
-from metabeta.utils.posterior_eval import loadModel, loadOrSampleMB
+from metabeta.utils.posterior_eval import load_model, load_or_sample_mb
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 
@@ -66,7 +66,7 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def collectZ(
+def collect_z(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -85,9 +85,9 @@ def collectZ(
         logger.warning('%s: data or checkpoint missing - skipping', data_id)
         return None
 
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     col = Collection(data_path, permute=False, max_d=model_cfg.max_d, max_q=model_cfg.max_q)
-    batch = collateGrouped([col[i] for i in range(len(col))])
+    batch = collate_grouped([col[i] for i in range(len(col))])
     if 'stats' not in batch:
         logger.warning(
             '%s: no analytical stats in %s - run metabeta/analytical/precompute.py first',
@@ -96,7 +96,7 @@ def collectZ(
         )
         return None
 
-    proposal, _ = loadOrSampleMB(
+    proposal, _ = load_or_sample_mb(
         model,
         batch,
         data_path,
@@ -108,7 +108,7 @@ def collectZ(
         device,
         None,
     )
-    z = mapZScores(proposal, batch['stats'], batch)
+    z = map_z_scores(proposal, batch['stats'], batch)
     logger.info(
         '%s: %d datasets, median z = %.2f, max z = %.2f', data_id, len(z), np.median(z), z.max()
     )
@@ -117,9 +117,9 @@ def collectZ(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
@@ -128,7 +128,7 @@ def main() -> None:
         for ds_type in cfg.ds_types:
             pooled = [
                 z
-                for z in (collectZ(cfg, family, s, ds_type, device) for s in cfg.sizes)
+                for z in (collect_z(cfg, family, s, ds_type, device) for s in cfg.sizes)
                 if z is not None
             ]
             if not pooled:

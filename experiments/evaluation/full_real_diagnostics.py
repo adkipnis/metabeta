@@ -2,7 +2,7 @@
 
 This script calls the network directly, as ``real_posterior.py`` does, on a set of
 ``experiments/simulation/full_real_sets.py``: the raw flow, then the family's default
-refinement (presets.yaml ``posthoc``, ``posterior_eval.refineProposal``), whose IMH stores its
+refinement (presets.yaml ``posthoc``, ``posterior_eval.refine_proposal``), whose IMH stores its
 diagnostics. Acceptance, minimum ESS and the k-hat of the pool weights are flagged with the
 MetaBeta's thresholds. Writes the diagnostics and the global draws of both posteriors to ``--out``.
 
@@ -28,18 +28,18 @@ import torch
 
 from metabeta.models.api import PSIS_K_THRESHOLD
 from metabeta.posthoc.metropolis import IMH_ACCEPT_WARN, IMH_ESS_WARN
-from metabeta.utils.dataloader import Collection, collateGrouped
+from metabeta.utils.dataloader import Collection, collate_grouped
 from metabeta.utils.experiments import DATA_DIR
 from metabeta.utils.posterior_eval import (
-    imhDiagnostics,
-    loadModel,
-    posthocDefaults,
-    refineProposal,
-    sampleMB,
+    imh_diagnostics,
+    load_model,
+    posthoc_defaults,
+    refine_proposal,
+    sample_mb,
 )
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 
 # fmt: off
@@ -58,7 +58,7 @@ def setup() -> argparse.Namespace:
 
 def safeguards(refined: Proposal, method: str) -> list[dict]:
     """Per dataset, the IMH diagnostics ``method``'s refinement stored and MetaBeta's flags."""
-    d = imhDiagnostics(refined, method, ('accept_rate', 'ess_min', 'moved', 'pool_k'))
+    d = imh_diagnostics(refined, method, ('accept_rate', 'ess_min', 'moved', 'pool_k'))
     return [
         {
             'method': method,
@@ -78,18 +78,18 @@ def diagnose(
     model, lf: int, col: Collection, i: int, n_samples: int
 ) -> tuple[dict, Proposal, Proposal]:
     """Raw flow, then the default refinement, on dataset i: the diagnostics and both posteriors."""
-    batch = collateGrouped([col[i]])
+    batch = collate_grouped([col[i]])
 
     t0 = time.perf_counter()
     cpu = torch.device('cpu')
-    proposal, _ = sampleMB(model, batch, n_samples, batch_size=1, device=cpu, warmup=False)
+    proposal, _ = sample_mb(model, batch, n_samples, batch_size=1, device=cpu, warmup=False)
     t_flow = time.perf_counter() - t0
 
-    # refine in the rescaled space, as real_posterior.evaluateReal does
+    # refine in the rescaled space, as real_posterior.evaluate_real does
     proposal.rescale(batch['sd_y'])
-    (method,) = posthocDefaults(lf)
+    (method,) = posthoc_defaults(lf)
     t0 = time.perf_counter()
-    refined = refineProposal(method, proposal, rescaleData(batch), lf, batch_size=1)
+    refined = refine_proposal(method, proposal, rescale_data(batch), lf, batch_size=1)
     t_refine = time.perf_counter() - t0
     (info,) = safeguards(refined, method)
     return {**info, 'flow_s': t_flow, 'refine_s': t_refine}, proposal, refined
@@ -97,8 +97,8 @@ def diagnose(
 
 def main() -> None:
     cfg = setup()
-    setSeed(cfg.seed)
-    model, model_cfg = loadModel(cfg.checkpoint, cfg.prefix, torch.device('cpu'))
+    set_seed(cfg.seed)
+    model, model_cfg = load_model(cfg.checkpoint, cfg.prefix, torch.device('cpu'))
     lf = model_cfg.likelihood_family
     path = DATA_DIR / cfg.data_id / 'test.npz'
     col = Collection(path, max_d=model_cfg.max_d, max_q=model_cfg.max_q)

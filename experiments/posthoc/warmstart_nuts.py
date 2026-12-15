@@ -49,17 +49,17 @@ import pymc as pm
 import torch
 from tabulate import tabulate
 
-from metabeta.evaluation.summary import getSummary
+from metabeta.evaluation.summary import get_summary
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.warmnuts import WarmNuts
-from metabeta.utils.pymc import buildPymc, extractAll
+from metabeta.utils.pymc import build_pymc, extract_all
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.dataloader import Collection, collateGrouped
+from metabeta.utils.dataloader import Collection, collate_grouped
 from metabeta.utils.results import Proposal
-from metabeta.utils.fits import fitPath, loadFits
-from metabeta.utils.constants import hasSigmaEps
-from metabeta.utils.padding import padToModel, unpad
-from metabeta.utils.warmfit import cachePath, loadFit, saveFit
+from metabeta.utils.fits import fit_path, load_fits
+from metabeta.utils.constants import has_sigma_eps
+from metabeta.utils.padding import pad_to_model, unpad
+from metabeta.utils.warmfit import cache_path, load_fit, save_fit
 from metabeta.utils.experiments import EXPERIMENTS_DIR, OUTPUTS_DIR
 
 WN_FLOW_SAMPLES = 1000
@@ -125,7 +125,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def loadModel(ckpt: Path) -> Approximator:
+def load_model(ckpt: Path) -> Approximator:
     payload = torch.load(ckpt, map_location='cpu', weights_only=False)
     cfg = ApproximatorConfig(**payload['model_cfg'])
     model = Approximator(cfg)
@@ -134,7 +134,7 @@ def loadModel(ckpt: Path) -> Approximator:
     return model
 
 
-def loadData(
+def load_data(
     path: Path, n_limit: int, max_d: int | None = None, max_q: int | None = None
 ) -> tuple[dict, list[dict]]:
     """Return (tensor_batch for model.estimate, list of unpadded numpy dicts for PyMC).
@@ -144,7 +144,7 @@ def loadData(
     """
     col = Collection(path, permute=False, max_d=max_d, max_q=max_q)
     n = min(n_limit, len(col))
-    tensor_batch = collateGrouped([col[i] for i in range(n)])
+    tensor_batch = collate_grouped([col[i] for i in range(n)])
     ds_list = []
     for i in range(n):
         ds = {k: v[i] for k, v in col.raw.items()}
@@ -152,13 +152,13 @@ def loadData(
     return tensor_batch, ds_list
 
 
-def loadFitDatasets(
+def load_fit_datasets(
     data_path: Path, n_limit: int, max_d: int, max_q: int
 ) -> tuple[dict, list[dict]]:
     """Load datasets from a test.npz file, padded to model capacity.
 
     Datasets whose d or q exceed the model's capacity are skipped.
-    Returns (tensor_batch, list of unpadded dicts) - same contract as loadData.
+    Returns (tensor_batch, list of unpadded dicts) - same contract as load_data.
     """
     with np.load(data_path, allow_pickle=True) as raw:
         raw = dict(raw)
@@ -171,12 +171,12 @@ def loadFitDatasets(
             continue
         ds_unpad = unpad(ds, {k: int(ds[k]) for k in 'dqmn'})
         ds_list.append(ds_unpad)
-        col_items.append(padToModel(ds_unpad, max_d, max_q))
-    tensor_batch = collateGrouped(col_items)
+        col_items.append(pad_to_model(ds_unpad, max_d, max_q))
+    tensor_batch = collate_grouped(col_items)
     return tensor_batch, ds_list
 
 
-def _benchmarkMB(
+def _benchmark_mb(
     model: Approximator,
     tensor_batch: dict,
     ds_list: list[dict],
@@ -185,7 +185,7 @@ def _benchmarkMB(
     refit: bool = False,
 ) -> None:
     """Run model.estimate per dataset, saving samples + wall_s as mb__{idx:03d}.npz."""
-    to_run = [i for i in range(len(ds_list)) if refit or not cachePath(fits_dir, 'mb', i).exists()]
+    to_run = [i for i in range(len(ds_list)) if refit or not cache_path(fits_dir, 'mb', i).exists()]
     if not to_run:
         return
     warmup = {k: v[to_run[0] : to_run[0] + 1] for k, v in tensor_batch.items()}
@@ -206,7 +206,7 @@ def _benchmarkMB(
         }
         if proposal.has_sigma_eps:
             samples['sigma_eps'] = proposal.sigma_eps[0].numpy()
-        saveFit(cachePath(fits_dir, 'mb', i), samples, {'wall_s': wall_s})
+        save_fit(cache_path(fits_dir, 'mb', i), samples, {'wall_s': wall_s})
         print(f'  ds={i:02d}  wall={wall_s:.3f}s', flush=True)
 
 
@@ -215,7 +215,7 @@ def _benchmarkMB(
 # ---------------------------------------------------------------------------
 
 
-def runWarm(
+def run_warm(
     ds: dict,
     cond: Condition,
     proposal,
@@ -255,14 +255,14 @@ def runWarm(
     return samples, diag
 
 
-def runCold(
+def run_cold(
     ds: dict,
     cond: Condition,
     seed: int,
 ) -> tuple[dict[str, np.ndarray], dict]:
     """Cold NUTS: PyMC default initialisation (jitter+adapt_diag), no flow start."""
     d, q, m = int(ds['d']), int(ds['q']), int(ds['m'])
-    model = buildPymc(ds)
+    model = build_pymc(ds)
     t0 = time.perf_counter()
     with model:
         trace = pm.sample(
@@ -290,13 +290,13 @@ def runCold(
         min_ess = float('nan')
         min_ess_t = float('nan')
 
-    out = extractAll(trace, ds, d, q, 'wn')
+    out = extract_all(trace, ds, d, q, 'wn')
     samples: dict[str, np.ndarray] = {
         'ffx': np.asarray(out['wn_ffx'], dtype=np.float32).T,
         'sigma_rfx': np.asarray(out['wn_sigma_rfx'], dtype=np.float32).T,
         'rfx': np.asarray(out['wn_rfx'], dtype=np.float32).transpose(2, 1, 0),
     }
-    if hasSigmaEps(int(ds.get('likelihood_family', 0))):
+    if has_sigma_eps(int(ds.get('likelihood_family', 0))):
         samples['sigma_eps'] = np.asarray(out['wn_sigma_eps'], dtype=np.float32).squeeze(0)
 
     diag = dict(
@@ -314,7 +314,7 @@ def runCold(
 # ---------------------------------------------------------------------------
 
 
-def buildProposal(
+def build_proposal(
     sample_list: list[dict[str, np.ndarray]],
     d_ffx: int,
     d_rfx: int,
@@ -359,7 +359,7 @@ def buildProposal(
     return Proposal(proposed, has_sigma_eps=has_sigma_eps)
 
 
-def _meanActive(
+def _mean_active(
     metric_dict: dict[str, torch.Tensor],
     active_d: torch.Tensor,
     active_q: torch.Tensor,
@@ -381,19 +381,19 @@ def _meanActive(
     return float(torch.cat(parts).nanmean().item())
 
 
-def computeQuality(
+def compute_quality(
     cond_results: list[dict],
     tensor_batch: dict,
     likelihood_family: int,
     d_ffx: int,
     d_rfx: int,
 ) -> dict[str, float]:
-    """Build Proposal from NUTS samples and run getSummary to get quality metrics."""
+    """Build Proposal from NUTS samples and run get_summary to get quality metrics."""
     sample_list = [r['samples'] for r in sorted(cond_results, key=lambda r: r['idx'])]
     m_max = int(tensor_batch['rfx'].shape[1])
 
-    proposal = buildProposal(sample_list, d_ffx, d_rfx, m_max)
-    summary = getSummary(
+    proposal = build_proposal(sample_list, d_ffx, d_rfx, m_max)
+    summary = get_summary(
         proposal, tensor_batch, likelihood_family=likelihood_family, compute_pred_coverage=False
     )
 
@@ -402,15 +402,15 @@ def computeQuality(
     has_eps = 'sigma_eps' in summary.nrmse
 
     return {
-        'r': _meanActive(summary.corr, active_d, active_q, has_eps),
-        'nrmse': _meanActive(summary.nrmse, active_d, active_q, has_eps),
-        'eace': _meanActive(summary.eace, active_d, active_q, has_eps),
+        'r': _mean_active(summary.corr, active_d, active_q, has_eps),
+        'nrmse': _mean_active(summary.nrmse, active_d, active_q, has_eps),
+        'eace': _mean_active(summary.eace, active_d, active_q, has_eps),
         'loo_nll': summary.mloonll if summary.loo_nll is not None else float('nan'),
         'loo_k': summary.mloo_k if summary.loo_pareto_k is not None else float('nan'),
     }
 
 
-def printQualityTable(quality: dict[str, dict[str, float]], active_conds: list[str]) -> str:
+def print_quality_table(quality: dict[str, dict[str, float]], active_conds: list[str]) -> str:
     rows = []
     for cond in active_conds:
         q = quality.get(cond)
@@ -431,7 +431,7 @@ def printQualityTable(quality: dict[str, dict[str, float]], active_conds: list[s
     return tabulate(rows, headers=headers, tablefmt='pipe')
 
 
-def printQualityDiff(quality: dict[str, dict[str, float]], active_conds: list[str]) -> str | None:
+def print_quality_diff(quality: dict[str, dict[str, float]], active_conds: list[str]) -> str | None:
     """Quality delta of warm conditions vs cold_std baseline."""
     if 'cold_std' not in quality:
         return None
@@ -474,7 +474,7 @@ def _fmt(med: float, p25: float, p75: float, decimals: int = 3) -> str:
     return f'{fmt.format(med)} [{fmt.format(p25)}, {fmt.format(p75)}]'
 
 
-def printSummary(results: list[dict], active_conds: list[str]) -> str:
+def print_summary(results: list[dict], active_conds: list[str]) -> str:
     metrics = [
         ('n_div', 'Divergences', 0),
         ('max_rhat', 'Max R-hat', 3),
@@ -499,7 +499,7 @@ def printSummary(results: list[dict], active_conds: list[str]) -> str:
     return tabulate(rows, headers=headers, tablefmt='pipe')
 
 
-def printAnalysis(results: list[dict], active_conds: list[str]) -> str | None:
+def print_analysis(results: list[dict], active_conds: list[str]) -> str | None:
     """Print warm vs cold_std comparison: direction indicates improvement."""
     if 'cold_std' not in active_conds:
         return None
@@ -550,7 +550,7 @@ def printAnalysis(results: list[dict], active_conds: list[str]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _importColdStd(data_path: Path, fits_dir: Path, n: int, refit: bool = False) -> list[dict]:
+def _import_cold_std(data_path: Path, fits_dir: Path, n: int, refit: bool = False) -> list[dict]:
     """Load NUTS fits from test.nuts.npz, cache ALL datasets as cold_std, return first n.
 
     All datasets are cached (free - no NUTS re-running) so plotting scripts see the
@@ -559,12 +559,12 @@ def _importColdStd(data_path: Path, fits_dir: Path, n: int, refit: bool = False)
     """
     with np.load(data_path, allow_pickle=True) as f:
         raw = dict(f)
-    raw.update(loadFits(data_path, 'nuts'))
+    raw.update(load_fits(data_path, 'nuts'))
     n_total = len(raw['d'])
 
     results = []
     for i in range(n_total):
-        path = cachePath(fits_dir, 'cold_std', i)
+        path = cache_path(fits_dir, 'cold_std', i)
         need_return = i < n
 
         if refit or not path.exists():
@@ -584,9 +584,9 @@ def _importColdStd(data_path: Path, fits_dir: Path, n: int, refit: bool = False)
                 'min_ess_t': float(raw['nuts_ess_tail'][i][active].min()),
                 'wall_s': float(raw['nuts_duration'][i]),
             }
-            saveFit(path, samples, diag)
+            save_fit(path, samples, diag)
         elif need_return:
-            samples, diag = loadFit(path)
+            samples, diag = load_fit(path)
 
         if not need_return:
             continue
@@ -619,7 +619,7 @@ def run(args: argparse.Namespace) -> None:
     selected_conds = [COND_BY_LABEL[l] for l in args.conditions]
     warm_conds = [c for c in selected_conds if c.warm]
     cold_live_conds = [c for c in selected_conds if not c.warm]
-    model = loadModel(ckpt) if (warm_conds or args.benchmark_mb) else None
+    model = load_model(ckpt) if (warm_conds or args.benchmark_mb) else None
 
     for data_id in args.data_ids:
         data_dir = (OUTPUTS_DIR / 'data' / data_id).resolve()
@@ -635,23 +635,23 @@ def run(args: argparse.Namespace) -> None:
 
         max_d = model.d_ffx if model is not None else None
         max_q = model.d_rfx if model is not None else None
-        tensor_batch, ds_list = loadData(
+        tensor_batch, ds_list = load_data(
             data_dir / 'test.npz', args.n_datasets, max_d=max_d, max_q=max_q
         )
         n_ds = len(ds_list)
 
         test_path = data_dir / 'test.npz'
-        if not fitPath(test_path, 'nuts').exists():
+        if not fit_path(test_path, 'nuts').exists():
             print(f'  [warn] test.nuts.npz not found in {data_dir} - skipping')
             continue
 
         if args.benchmark_mb and model is not None:
-            test_tb, test_ds = loadFitDatasets(test_path, args.n_datasets, max_d, max_q)
+            test_tb, test_ds = load_fit_datasets(test_path, args.n_datasets, max_d, max_q)
             print(f'  [mb] benchmarking {len(test_ds)} test datasets...')
-            _benchmarkMB(model, test_tb, test_ds, fits_dir, refit=args.refit)
+            _benchmark_mb(model, test_tb, test_ds, fits_dir, refit=args.refit)
 
         print(f'\n--- cold_std: imported from test.nuts.npz ---')
-        all_results: list[dict] = _importColdStd(test_path, fits_dir, n_ds, args.refit)
+        all_results: list[dict] = _import_cold_std(test_path, fits_dir, n_ds, args.refit)
 
         for cond in cold_live_conds:
             print(
@@ -659,12 +659,12 @@ def run(args: argparse.Namespace) -> None:
                 f'tune={cond.tune}  draws={cond.draws} ---'
             )
             for idx, ds in enumerate(ds_list):
-                cache = cachePath(fits_dir, cond.label, idx)
+                cache = cache_path(fits_dir, cond.label, idx)
                 if cache.exists() and not args.refit:
-                    samples, diag = loadFit(cache)
+                    samples, diag = load_fit(cache)
                 else:
-                    samples, diag = runCold(ds, cond, args.seed)
-                    saveFit(cache, samples, diag)
+                    samples, diag = run_cold(ds, cond, args.seed)
+                    save_fit(cache, samples, diag)
 
                 diag['ess_s'] = diag['min_ess'] / max(diag['wall_s'], 1e-3)
                 all_results.append({'cond': cond.label, 'idx': idx, 'samples': samples, **diag})
@@ -688,13 +688,13 @@ def run(args: argparse.Namespace) -> None:
                 f'tune={cond.tune}  draws={cond.draws} ---'
             )
             for idx, ds in enumerate(ds_list):
-                cache = cachePath(fits_dir, cond.label, idx)
+                cache = cache_path(fits_dir, cond.label, idx)
                 if cache.exists() and not args.refit:
-                    samples, diag = loadFit(cache)
+                    samples, diag = load_fit(cache)
                 else:
                     assert proposal is not None
-                    samples, diag = runWarm(ds, cond, proposal, idx, args.seed)
-                    saveFit(cache, samples, diag)
+                    samples, diag = run_warm(ds, cond, proposal, idx, args.seed)
+                    save_fit(cache, samples, diag)
 
                 diag['ess_s'] = diag['min_ess'] / max(diag['wall_s'], 1e-3)
                 all_results.append({'cond': cond.label, 'idx': idx, 'samples': samples, **diag})
@@ -712,9 +712,9 @@ def run(args: argparse.Namespace) -> None:
         print(f'{"=" * 70}')
         md_sections: list[str] = [f'# {data_id}  ({n_ds} datasets)  ckpt={ckpt_name}\n']
         md_sections.append('## MCMC diagnostics\n')
-        md_sections.append(printSummary(all_results, display_conds))
+        md_sections.append(print_summary(all_results, display_conds))
 
-        analysis_md = printAnalysis(all_results, display_conds)
+        analysis_md = print_analysis(all_results, display_conds)
         if analysis_md:
             md_sections.append('\n## Warm vs cold_std\n')
             md_sections.append(analysis_md)
@@ -731,18 +731,18 @@ def run(args: argparse.Namespace) -> None:
             if not cond_results:
                 continue
             print(f'  evaluating {cond_label}...', end=' ', flush=True)
-            quality[cond_label] = computeQuality(cond_results, tensor_batch, lf, d_ffx, d_rfx)
+            quality[cond_label] = compute_quality(cond_results, tensor_batch, lf, d_ffx, d_rfx)
             print('done')
 
         md_sections.append('\n## Posterior quality\n')
-        md_sections.append(printQualityTable(quality, display_conds))
+        md_sections.append(print_quality_table(quality, display_conds))
 
-        diff_md = printQualityDiff(quality, display_conds)
+        diff_md = print_quality_diff(quality, display_conds)
         if diff_md:
             md_sections.append('\n## Quality vs cold_std\n')
             md_sections.append(diff_md)
 
-        mb_wall_s = [float(loadFit(p)[1]['wall_s']) for p in sorted(fits_dir.glob('mb__*.npz'))]
+        mb_wall_s = [float(load_fit(p)[1]['wall_s']) for p in sorted(fits_dir.glob('mb__*.npz'))]
         if mb_wall_s:
             arr = np.array(mb_wall_s)
             print(

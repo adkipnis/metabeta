@@ -1,5 +1,5 @@
 """IS² tuning: noise sd(log p̂(y|θ)) and cost per pass over the inner draw count K and the
-defensive-mixture weight α (posthoc/laplace_glmm.py, logMarginalLikelihoodIS2).
+defensive-mixture weight α (posthoc/laplace_glmm.py, log_marginal_likelihood_is2).
 
 Per dataset, a flow pool of S draws is weighted once (PSIS on IS² weights at K=32, α=0.05);
 for every (K, α) two independent IS² passes over the pool give sd(log p̂) = sqrt(Σ_s w_s
@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 import torch
 
-from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experimentResultsPath
+from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experiment_results_path
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
@@ -26,10 +26,10 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 from metabeta.models.approximator import Approximator  # noqa: E402
 from metabeta.posthoc.laplace_glmm import (  # noqa: E402
     LaplaceImportanceSampler,
-    logMarginalLikelihoodIS2,
+    log_marginal_likelihood_is2,
 )
 from metabeta.utils.config import ApproximatorConfig  # noqa: E402
-from metabeta.utils.dataloader import Collection, collateGrouped  # noqa: E402
+from metabeta.utils.dataloader import Collection, collate_grouped  # noqa: E402
 from metabeta.utils.psis import psislw  # noqa: E402
 
 FAMILIES = {'bernoulli': 1, 'poisson': 2}
@@ -45,7 +45,7 @@ def setup() -> argparse.Namespace:
     p.add_argument('--n-samples', type=int, default=1000, help='flow pool size S')
     p.add_argument('--inner', nargs='+', type=int, default=[2, 4, 8, 16, 32])
     p.add_argument('--defensive', nargs='+', type=float, default=[0.0, 0.01, 0.05, 0.1])
-    p.add_argument('--out-dir', type=Path, default=experimentResultsPath('evidence'))
+    p.add_argument('--out-dir', type=Path, default=experiment_results_path('evidence'))
     return p.parse_args()
 # fmt: on
 
@@ -67,7 +67,7 @@ class Tuning:
         self.col = Collection(path, permute=False)
 
     def dataset(self, i: int) -> list[dict]:
-        batch = collateGrouped([self.col[i]])
+        batch = collate_grouped([self.col[i]])
         torch.manual_seed(i)
         with torch.no_grad():
             proposal = self.model.estimate(batch, n_samples=self.args.n_samples)
@@ -81,11 +81,11 @@ class Tuning:
         sampler = LaplaceImportanceSampler(
             batch64, n_inner=32, corr_prior=True, likelihood_family=self.lf
         )
-        ll, lp = sampler.unnormalizedPosterior(proposal)
+        ll, lp = sampler.unnormalized_posterior(proposal)
         log_w, _ = psislw((ll + lp - proposal.log_prob_g).numpy())
         w = torch.softmax(torch.as_tensor(log_w[0]), -1)  # (S,)
 
-        _, ffx, sigma_eps = sampler._logPriorGlobals(proposal)
+        _, ffx, sigma_eps = sampler._log_prior_globals(proposal)
         args = (
             ffx,
             proposal.sigma_rfx,
@@ -97,14 +97,14 @@ class Tuning:
             sampler.mask_m,
             self.lf,
         )
-        kwargs = dict(L_corr=sampler._getLCorr(proposal), init=proposal.rfx)
+        kwargs = dict(L_corr=sampler._get_l_corr(proposal), init=proposal.rfx)
         rows = []
         for k in self.args.inner:
             for alpha in self.args.defensive:
                 t0 = time.perf_counter()
-                a, *_ = logMarginalLikelihoodIS2(*args, k, defensive=alpha, **kwargs)
+                a, *_ = log_marginal_likelihood_is2(*args, k, defensive=alpha, **kwargs)
                 dt = time.perf_counter() - t0
-                b, *_ = logMarginalLikelihoodIS2(*args, k, defensive=alpha, **kwargs)
+                b, *_ = log_marginal_likelihood_is2(*args, k, defensive=alpha, **kwargs)
                 sd = float((w * (a - b)[0].square() / 2).sum().sqrt())
                 rows.append(
                     {'idx': i, 'm': int(batch['m']), 'K': k, 'alpha': alpha, 'sd': sd, 'sec': dt}

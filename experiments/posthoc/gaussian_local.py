@@ -32,19 +32,19 @@ import torch
 from tabulate import tabulate
 from tqdm import tqdm
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.config import assimilateConfig, loadDataConfig
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.evaluation import dictMean
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.config import assimilate_config, load_data_config
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.evaluation import dict_mean
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.evaluation.summary import getSummary
-from metabeta.analytical.lmm.gaussian_local import gaussianCeiling, gaussianHybrid
-from metabeta.utils.experiments import dataFilePath, loadApproximator
+from metabeta.evaluation.summary import get_summary
+from metabeta.analytical.lmm.gaussian_local import gaussian_ceiling, gaussian_hybrid
+from metabeta.utils.experiments import data_file_path, load_approximator
 
 logger = logging.getLogger('gaussian_ceiling')
 
@@ -77,7 +77,7 @@ def setup() -> argparse.Namespace:
     args = parser.parse_args()
 
     checkpoint_path = Path(args.checkpoint)
-    cfg_dict = loadConfigFromCheckpoint(checkpoint_path)
+    cfg_dict = load_config_from_checkpoint(checkpoint_path)
     cfg_dict['_checkpoint_dir'] = str(checkpoint_path)
     cfg_dict['_checkpoint_prefix'] = getattr(args, 'prefix', 'latest')
 
@@ -97,15 +97,15 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def _loadData(cfg: argparse.Namespace) -> tuple[Dataloader, Dataloader]:
-    data_cfg_train = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg_train)
+def _load_data(cfg: argparse.Namespace) -> tuple[Dataloader, Dataloader]:
+    data_cfg_train = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg_train)
 
-    data_cfg_valid = loadDataConfig(cfg.data_id_valid)
+    data_cfg_valid = load_data_config(cfg.data_id_valid)
     data_id = data_cfg_valid['data_id']
 
     def _dl(partition: str) -> Dataloader:
-        path = dataFilePath(data_id, partition)
+        path = data_file_path(data_id, partition)
         assert path.exists(), f'data not found: {path}'
         return Dataloader(
             path, batch_size=cfg.batch_size, sortish=True, fits=('nuts', 'advi1', 'pathfinder1')
@@ -114,8 +114,8 @@ def _loadData(cfg: argparse.Namespace) -> tuple[Dataloader, Dataloader]:
     return _dl('valid'), _dl('test')
 
 
-def _loadModel(cfg: argparse.Namespace, device: torch.device) -> Approximator:
-    model = loadApproximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
+def _load_model(cfg: argparse.Namespace, device: torch.device) -> Approximator:
+    model = load_approximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
     logger.info('Loaded checkpoint: %s/%s.pt', cfg._checkpoint_dir, cfg._checkpoint_prefix)
     return model
 
@@ -125,7 +125,7 @@ def _loadModel(cfg: argparse.Namespace, device: torch.device) -> Approximator:
 # ---------------------------------------------------------------------------
 
 
-def _batchToProposal(
+def _batch_to_proposal(
     batch: dict[str, torch.Tensor],
     prefix: str,
     rescale: bool,
@@ -153,7 +153,7 @@ def _batchToProposal(
 
 
 @torch.inference_mode()
-def _sampleMB(
+def _sample_mb(
     model: Approximator,
     dl: Dataloader,
     n_samples: int,
@@ -162,23 +162,23 @@ def _sampleMB(
 ) -> Proposal:
     proposals = []
     for batch in tqdm(dl, desc='  MB sampling'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         p = model.estimate(batch, n_samples=n_samples)
         if rescale:
             p.rescale(batch['sd_y'])
         p.to('cpu')
         proposals.append(p)
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
-def _sliceBatch(batch: dict, start: int, end: int, B: int) -> dict:
+def _slice_batch(batch: dict, start: int, end: int, B: int) -> dict:
     return {
         k: v[start:end] if isinstance(v, torch.Tensor) and v.shape[0] == B else v
         for k, v in batch.items()
     }
 
 
-def _sliceProposal(p: Proposal, start: int, end: int) -> Proposal:
+def _slice_proposal(p: Proposal, start: int, end: int) -> Proposal:
     g, l = p.data['global'], p.data['local']
     mini_data = {
         'global': {'samples': g['samples'][start:end], 'log_prob': g['log_prob'][start:end]},
@@ -189,7 +189,7 @@ def _sliceProposal(p: Proposal, start: int, end: int) -> Proposal:
 
 
 @torch.inference_mode()
-def _analyticalCeilingBatched(
+def _analytical_ceiling_batched(
     batch: dict,
     d_ffx: int,
     d_rfx: int,
@@ -201,13 +201,13 @@ def _analyticalCeilingBatched(
     for start in tqdm(range(0, B, batch_size), desc='  GaussLoc(true)'):
         end = min(start + batch_size, B)
         proposals.append(
-            gaussianCeiling(_sliceBatch(batch, start, end, B), d_ffx, d_rfx, n_samples)
+            gaussian_ceiling(_slice_batch(batch, start, end, B), d_ffx, d_rfx, n_samples)
         )
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
 @torch.inference_mode()
-def _analyticalHybridBatched(
+def _analytical_hybrid_batched(
     global_proposal: Proposal,
     batch: dict,
     batch_size: int,
@@ -218,11 +218,11 @@ def _analyticalHybridBatched(
     for start in tqdm(range(0, B, batch_size), desc=f'  GaussLoc({label})'):
         end = min(start + batch_size, B)
         proposals.append(
-            gaussianHybrid(
-                _sliceProposal(global_proposal, start, end), _sliceBatch(batch, start, end, B)
+            gaussian_hybrid(
+                _slice_proposal(global_proposal, start, end), _slice_batch(batch, start, end, B)
             )
         )
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
 # ---------------------------------------------------------------------------
@@ -233,19 +233,19 @@ def _analyticalHybridBatched(
 _EXCL = frozenset({'corr_rfx'})
 
 
-def _meanExcl(d: dict) -> float:
-    """Mean across parameter types, excluding corr_rfx (matches evaluate.py summaryTable)."""
-    return dictMean({k: v for k, v in d.items() if k not in _EXCL})
+def _mean_excl(d: dict) -> float:
+    """Mean across parameter types, excluding corr_rfx (matches evaluate.py summary_table)."""
+    return dict_mean({k: v for k, v in d.items() if k not in _EXCL})
 
 
-def _makeRow(label: str, summary, fit_label: str) -> dict:
+def _make_row(label: str, summary, fit_label: str) -> dict:
     nrmse_rfx = summary.nrmse.get('rfx', None)
     return {
         'Method': label,
-        'NRMSE': _meanExcl(summary.nrmse),
+        'NRMSE': _mean_excl(summary.nrmse),
         'NRMSE_rfx': float(nrmse_rfx.mean()) if nrmse_rfx is not None else None,
-        'R': _meanExcl(summary.corr),
-        'ECE': _meanExcl(summary.ece),
+        'R': _mean_excl(summary.corr),
+        'ECE': _mean_excl(summary.ece),
         'RFX_joint_ECE': summary.rfx_joint_ece,
         fit_label: summary.mfit,
         'ppNLL': summary.mnll,
@@ -254,7 +254,7 @@ def _makeRow(label: str, summary, fit_label: str) -> dict:
     }
 
 
-def _printTable(rows: list[dict]) -> None:
+def _print_table(rows: list[dict]) -> None:
     headers = list(rows[0].keys())
     table = [
         [
@@ -275,8 +275,8 @@ def _printTable(rows: list[dict]) -> None:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
     if cfg.likelihood_family != 0:
         raise SystemExit(
@@ -284,31 +284,31 @@ def main() -> None:
             f'got family={cfg.likelihood_family}'
         )
 
-    device = setDevice(cfg.device)
+    device = set_device(cfg.device)
 
-    _, dl_test = _loadData(cfg)
-    model = _loadModel(cfg, device)
+    _, dl_test = _load_data(cfg)
+    model = _load_model(cfg, device)
 
     fit_label = 'ppR2'
 
-    full_batch = dl_test.fullBatch()
-    batch_rescaled = rescaleData(full_batch) if cfg.rescale else full_batch
+    full_batch = dl_test.full_batch()
+    batch_rescaled = rescale_data(full_batch) if cfg.rescale else full_batch
 
     # --- standard proposals
-    proposal_mb = _sampleMB(model, dl_test, cfg.n_samples, device, cfg.rescale)
-    proposal_nuts = _batchToProposal(full_batch, 'nuts', cfg.rescale)
-    proposal_advi = _batchToProposal(full_batch, 'advi1', cfg.rescale)
-    proposal_pf = _batchToProposal(full_batch, 'pathfinder1', cfg.rescale)
+    proposal_mb = _sample_mb(model, dl_test, cfg.n_samples, device, cfg.rescale)
+    proposal_nuts = _batch_to_proposal(full_batch, 'nuts', cfg.rescale)
+    proposal_advi = _batch_to_proposal(full_batch, 'advi1', cfg.rescale)
+    proposal_pf = _batch_to_proposal(full_batch, 'pathfinder1', cfg.rescale)
 
     # --- Gaussian analytical proposals (batched to avoid OOM on large datasets)
     logger.info('Computing Gaussian analytical proposals...')
-    proposal_ceil = _analyticalCeilingBatched(
+    proposal_ceil = _analytical_ceiling_batched(
         batch_rescaled, cfg.max_d, cfg.max_q, cfg.n_samples, cfg.batch_size
     )
-    proposal_gl_nuts = _analyticalHybridBatched(
+    proposal_gl_nuts = _analytical_hybrid_batched(
         proposal_nuts, batch_rescaled, cfg.batch_size, 'NUTS'
     )
-    proposal_gl_mb = _analyticalHybridBatched(proposal_mb, batch_rescaled, cfg.batch_size, 'MB')
+    proposal_gl_mb = _analytical_hybrid_batched(proposal_mb, batch_rescaled, cfg.batch_size, 'MB')
 
     # --- summaries
     lf = cfg.likelihood_family
@@ -323,10 +323,10 @@ def main() -> None:
         ('GaussLoc(MB)', proposal_gl_mb),
     ]:
         logger.info('  Summarising %s...', label)
-        summary = getSummary(proposal, batch_rescaled, likelihood_family=lf)
-        rows.append(_makeRow(label, summary, fit_label))
+        summary = get_summary(proposal, batch_rescaled, likelihood_family=lf)
+        rows.append(_make_row(label, summary, fit_label))
 
-    _printTable(rows)
+    _print_table(rows)
 
 
 if __name__ == '__main__':

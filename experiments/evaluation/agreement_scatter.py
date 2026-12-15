@@ -12,8 +12,8 @@ against NUTS in two panels:
      sd ratio reads as vertical distance from the identity line; the median ratio is annotated
      (1 = matched spread, < 1 = MB underdispersed).
 
-Proposals are read from the sample caches written by posterior_eval (loadOrSampleMB /
-loadOrRefine); on a cache miss, MB sampling and IMH refinement run live (slow for the medium
+Proposals are read from the sample caches written by posterior_eval (load_or_sample_mb /
+load_or_refine); on a cache miss, MB sampling and IMH refinement run live (slow for the medium
 sets on CPU). Sets are processed one at a time to bound peak memory.
 
 Usage (from within experiments/evaluation/):
@@ -30,17 +30,17 @@ import seaborn as sns
 from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 
-from agreement_marginals import CKPTS, loadProposals
+from agreement_marginals import CKPTS, load_proposals
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.plot import DPI, niceify
 from metabeta.utils.experiments import RESULTS_DIR
 
 logger = logging.getLogger(__name__)
 
-# one color per parameter type (beta/sigma/rho follow paramColor's hues; alpha gets its own
-# hue rather than paramColor's pale-beta variant, which would blend into beta when pooled)
+# one color per parameter type (beta/sigma/rho follow param_color's hues; alpha gets its own
+# hue rather than param_color's pale-beta variant, which would blend into beta when pooled)
 TYPE_COLORS = {
     r'$\beta$': '#fb73a2',
     r'$\sigma$': '#1f77b4',
@@ -87,18 +87,18 @@ def setup() -> argparse.Namespace:
 # Pooled per-parameter statistics
 
 
-def _newPool() -> dict[str, list]:
+def _new_pool() -> dict[str, list]:
     return {t: [] for t in TYPE_COLORS}
 
 
-def _corrStats(p: Proposal, b: int) -> tuple[float, float]:
+def _corr_stats(p: Proposal, b: int) -> tuple[float, float]:
     """(mean, sd) of the off-diagonal correlation marginal for dataset b."""
     c = p.corr_rfx[b]
     c = c.reshape(-1, c.shape[-2], c.shape[-1])[:, 1, 0]
     return float(c.mean()), float(c.std())
 
 
-def collectStats(
+def collect_stats(
     data_id: str,
     means: dict[str, list],
     sds: dict[str, list],
@@ -106,7 +106,7 @@ def collectStats(
 ) -> int:
     """Append (mean_nuts, mean_mb) and (sd_nuts, sd_mb) pairs per parameter type; returns the
     number of pooled datasets."""
-    batch, p_mb, p_nuts, _ = loadProposals(
+    batch, p_mb, p_nuts, _ = load_proposals(
         data_id, cfg.prefix, cfg.n_samples, cfg.batch_size, cfg.seed, refine=cfg.refine
     )
     B = batch['X'].shape[0]
@@ -154,8 +154,8 @@ def collectStats(
                 float(mom['nuts_eps'][1][b]),
             )
         if q_act == 2 and p_mb.corr_rfx is not None and p_nuts.corr_rfx is not None:
-            m_mb, s_mb = _corrStats(p_mb, b)
-            m_nu, s_nu = _corrStats(p_nuts, b)
+            m_mb, s_mb = _corr_stats(p_mb, b)
+            m_nu, s_nu = _corr_stats(p_nuts, b)
             add(r'$\rho$', m_mb, s_mb, m_nu, s_nu)
         if cfg.rfx:
             add(
@@ -174,7 +174,7 @@ def collectStats(
 # Plot
 
 
-def _scatterPanel(
+def _scatter_panel(
     ax,
     data: dict[str, np.ndarray],
     title: str,
@@ -229,7 +229,7 @@ def _scatterPanel(
     ax.grid(False)
 
 
-def plotScatter(
+def plot_scatter(
     means: dict[str, np.ndarray],
     sds: dict[str, np.ndarray],
     n_datasets: int,
@@ -243,16 +243,16 @@ def plotScatter(
     method_label = 'MB' if cfg.refine else 'MB$^0$'
     pooled_means = np.concatenate(list(means.values()))
     r = float(np.corrcoef(pooled_means[:, 0], pooled_means[:, 1])[0, 1])
-    _scatterPanel(axs[0], means, 'Posterior Means', {'$r$': r}, method_label, scale='symlog')
+    _scatter_panel(axs[0], means, 'Posterior Means', {'$r$': r}, method_label, scale='symlog')
 
     pooled_sds = np.concatenate(list(sds.values()))
     med = float(np.median(pooled_sds[:, 1] / np.clip(pooled_sds[:, 0], EPS, None)))
-    _scatterPanel(
+    _scatter_panel(
         axs[1], sds, 'Posterior SDs', {r'$\mathrm{med.\ ratio}$': med}, method_label, scale='log'
     )
     axs[1].set_ylabel('')
 
-    # same right-legend styling as plotComparison (used by evaluate.py): opaque dot proxies
+    # same right-legend styling as plot_comparison (used by evaluate.py): opaque dot proxies
     handles = [
         Line2D([], [], marker='o', linestyle='', markersize=10, color=TYPE_COLORS[t], label=t)
         for t in means
@@ -280,16 +280,16 @@ def plotScatter(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
-    means, sds = _newPool(), _newPool()
+    means, sds = _new_pool(), _new_pool()
     n_datasets = 0
     for data_id in cfg.data_ids:
         if data_id not in CKPTS:
             logger.warning('Skipping %s: no reference checkpoint known', data_id)
             continue
-        n = collectStats(data_id, means, sds, cfg)
+        n = collect_stats(data_id, means, sds, cfg)
         n_datasets += n
         logger.info('%s: pooled %d converged datasets', data_id, n)
 
@@ -301,7 +301,7 @@ def main() -> None:
 
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    plotScatter(means_arr, sds_arr, n_datasets, cfg, outdir)
+    plot_scatter(means_arr, sds_arr, n_datasets, cfg, outdir)
 
 
 if __name__ == '__main__':

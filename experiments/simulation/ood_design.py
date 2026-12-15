@@ -22,7 +22,7 @@ Conditions (family-independent, with a severity dial where applicable):
         predictors are i.i.d. standard normal.  Deterministic repeated designs cannot
         arise from the pooled-row SCM or tabular training sources.
 
-Replacement designs pass through the same transformPredictors() standardization as the
+Replacement designs pass through the same transform_predictors() standardization as the
 simulator (plus the Poisson X clip), and normal outcomes are re-standardized to unit SD
 exactly as in Simulator.sample, keeping parameters and prior context coherent.  Intercept-
 only datasets (d = 1) have no predictors to replace and only receive fresh outcome noise.
@@ -64,17 +64,17 @@ from likelihood_misspec import (
     FAMILY_IDS,
     FIT_PREFIXES,
     STAT_KEYS,
-    _rescaleDataset,
-    copyReferenceFit,
-    selectIndices,
+    _rescale_dataset,
+    copy_reference_fit,
+    select_indices,
 )
 from metabeta.simulation.simulator import simulate
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.families import POISSON_X_CLIP_ABS
-from metabeta.utils.preprocessing import transformPredictors
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.preprocessing import transform_predictors
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.experiments import DATA_DIR
-from metabeta.utils.fits import REFERENCE_TAG, availableFits, fitPath
+from metabeta.utils.fits import REFERENCE_TAG, available_fits, fit_path
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def sampleClaytonUniform(rng: np.random.Generator, n: int, k: int, tau: float) -> np.ndarray:
+def sample_clayton_uniform(rng: np.random.Generator, n: int, k: int, tau: float) -> np.ndarray:
     """Clayton copula uniforms via the Marshall-Olkin frailty construction; τ = θ/(θ+2)."""
     theta = 2.0 * tau / (1.0 - tau)
     v = np.maximum(rng.gamma(1.0 / theta, 1.0, size=n), 1e-300)
@@ -118,7 +118,7 @@ def sampleClaytonUniform(rng: np.random.Generator, n: int, k: int, tau: float) -
     return (1.0 + e / v[:, None]) ** (-1.0 / theta)
 
 
-def buildDesign(
+def build_design(
     rng: np.random.Generator,
     kind: str,
     severity: float,
@@ -134,7 +134,7 @@ def buildDesign(
     if kind == 'xtail':
         X[:, 1:] = rng.standard_t(severity, size=(n, k))
     elif kind == 'clayton':
-        u = sampleClaytonUniform(rng, n, k, severity)
+        u = sample_clayton_uniform(rng, n, k, severity)
         X[:, 1:] = ndtri(np.clip(u, 1e-12, 1.0 - 1e-12))
     elif kind == 'longitudinal':
         t = np.empty(n)
@@ -155,7 +155,7 @@ def buildDesign(
 # ---------------------------------------------------------------------------
 
 
-def regenerateXY(
+def regenerate_xy(
     batch: dict[str, np.ndarray],
     family: str,
     kind: str,
@@ -173,8 +173,8 @@ def regenerateXY(
         if d == 1:
             n_intercept_only += 1
         groups = batch['groups'][i, :n].astype(np.int64)
-        X = buildDesign(rng, kind, severity, n, d, groups)
-        X = transformPredictors(X, axis=0, exclude_binary=True, transform_counts=True)
+        X = build_design(rng, kind, severity, n, d, groups)
+        X = transform_predictors(X, axis=0, exclude_binary=True, transform_counts=True)
         if lf == 2 and d > 1:
             X[:, 1:] = np.clip(X[:, 1:], -POISSON_X_CLIP_ABS, POISSON_X_CLIP_ABS)
         params = {
@@ -184,10 +184,10 @@ def regenerateXY(
         if 'sigma_eps' in batch:
             params['sigma_eps'] = float(batch['sigma_eps'][i])
         y = simulate(rng, params, {'X': X, 'groups': groups}, lf)
-        if hasSigmaEps(lf):
+        if has_sigma_eps(lf):
             sd = max(float(y.std()), 1e-6)
             y = y / sd
-            _rescaleDataset(batch, i, sd)
+            _rescale_dataset(batch, i, sd)
         batch['X'][i] = 0.0
         batch['X'][i, :n, :d] = X.astype(batch['X'].dtype)
         batch['y'][i, :n] = y.astype(batch['y'].dtype)
@@ -205,7 +205,7 @@ def regenerateXY(
 # ---------------------------------------------------------------------------
 
 
-def writeConfig(
+def write_config(
     src_dir: Path,
     out_dir: Path,
     data_id: str,
@@ -231,7 +231,7 @@ def writeConfig(
         yaml.safe_dump(cfg, f, sort_keys=False)
 
 
-def ensureBaseline(
+def ensure_baseline(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -241,7 +241,7 @@ def ensureBaseline(
 ) -> str:
     """Reuse the shared likelihood_misspec baseline dir, creating or extending it if needed.
 
-    Valid iff the stored index list has our idx as a prefix (selectIndices returns prefixes
+    Valid iff the stored index list has our idx as a prefix (select_indices returns prefixes
     of a fixed permutation, so a larger existing baseline remains valid for smaller runs).
     """
     base_id = f'{size}-{family}-{BASE_TAG}'
@@ -252,7 +252,7 @@ def ensureBaseline(
         with open(base_dir / 'config.yaml') as f:
             base_cfg = yaml.safe_load(f)
         stored = base_cfg.get('misspec_orig_indices', [])
-        has_reference = fitPath(base_dir / 'test.npz', REFERENCE_TAG).exists()
+        has_reference = fit_path(base_dir / 'test.npz', REFERENCE_TAG).exists()
         if has_reference and len(stored) >= len(ours) and stored[: len(ours)] == ours:
             logger.info('%s: exists with compatible indices - reusing', base_id)
             return base_id
@@ -266,26 +266,26 @@ def ensureBaseline(
     kind = LIK_CONDITIONS[family][0]  # keep the sibling's family-specific baseline kind
     base_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(base_dir / 'test.npz', **{k: v[idx] for k, v in source.items()})
-    copyReferenceFit(src_dir / 'test.npz', base_dir / 'test.npz', idx)
-    writeConfig(src_dir, base_dir, base_id, cfg.n_datasets, kind, 0.0, idx, cfg.seed)
+    copy_reference_fit(src_dir / 'test.npz', base_dir / 'test.npz', idx)
+    write_config(src_dir, base_dir, base_id, cfg.n_datasets, kind, 0.0, idx, cfg.seed)
     logger.info('%s: baseline written (%d datasets)', base_id, cfg.n_datasets)
     return base_id
 
 
-def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
+def generate_combo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
     """Write the baseline + condition dirs for one (family, size); returns new data_ids."""
     src_id = f'{size}-{family}-sampled'
     src_dir = DATA_DIR / src_id
     test_path = src_dir / 'test.npz'
-    if not test_path.exists() or not fitPath(test_path, REFERENCE_TAG).exists():
+    if not test_path.exists() or not fit_path(test_path, REFERENCE_TAG).exists():
         logger.warning('%s: test.npz or its %s fit missing - skipping', src_id, REFERENCE_TAG)
         return []
 
     with np.load(test_path, allow_pickle=True) as z:
         source = {k: z[k] for k in z.files}
     B = source['y'].shape[0]
-    idx = selectIndices(B, cfg.n_datasets, cfg.seed)
-    created = [ensureBaseline(cfg, family, size, src_dir, source, idx)]
+    idx = select_indices(B, cfg.n_datasets, cfg.seed)
+    created = [ensure_baseline(cfg, family, size, src_dir, source, idx)]
 
     size_pos = DEFAULT_SIZES.index(size)
     for cond_pos, (tag, kind, severity) in enumerate(CONDITIONS):
@@ -298,7 +298,9 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
         if out_dir.exists():
             # regenerated X/y invalidates any fits of the previous data - remove them so
             # stale per-index fit files cannot be reintegrated against the new datasets
-            stale = [fitPath(out_dir / 'test.npz', t) for t in availableFits(out_dir / 'test.npz')]
+            stale = [
+                fit_path(out_dir / 'test.npz', t) for t in available_fits(out_dir / 'test.npz')
+            ]
             stale += sorted((out_dir / 'fits').glob('*.npz'))
             for p in stale:
                 p.unlink()
@@ -311,10 +313,10 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
         }
         # 100-offset on the family token keeps streams disjoint from likelihood_misspec.
         rng = np.random.default_rng([cfg.seed, 100 + FAMILY_IDS[family], size_pos, cond_pos])
-        regenerateXY(batch, family, kind, severity, rng)
+        regenerate_xy(batch, family, kind, severity, rng)
         out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_dir / 'test.npz', **batch)
-        writeConfig(
+        write_config(
             src_dir,
             out_dir,
             data_id,
@@ -336,7 +338,7 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def printCommands(families: list[str], sizes: list[str], n_datasets: int) -> None:
+def print_commands(families: list[str], sizes: list[str], n_datasets: int) -> None:
     """Print the NUTS ladder campaign, one size at a time (baseline dirs need no fits)."""
     for size in sizes:
         print(f'\n# --- {size} ---')
@@ -357,16 +359,16 @@ def printCommands(families: list[str], sizes: list[str], n_datasets: int) -> Non
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
 
     if cfg.print_commands:
-        printCommands(cfg.families, cfg.sizes, cfg.n_datasets)
+        print_commands(cfg.families, cfg.sizes, cfg.n_datasets)
         return
 
     created = []
     for family in cfg.families:
         for size in cfg.sizes:
-            created += generateCombo(cfg, family, size)
+            created += generate_combo(cfg, family, size)
     if not created:
         logger.error('No data dirs generated.')
         return
@@ -375,7 +377,7 @@ def main() -> None:
     for data_id in created:
         print(f'  {data_id}')
     print('\nNUTS fit campaign (baseline dirs reuse existing fits):')
-    printCommands(cfg.families, cfg.sizes, cfg.n_datasets)
+    print_commands(cfg.families, cfg.sizes, cfg.n_datasets)
 
 
 if __name__ == '__main__':

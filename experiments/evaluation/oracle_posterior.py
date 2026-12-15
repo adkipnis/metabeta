@@ -11,7 +11,7 @@ Markdown table with mean ± std over parameter dimensions (for NRMSE/ECE/EACE/R)
 datasets (for LOO-NLL). Unlike real_posterior.py, the sampled test sets carry ground-truth
 parameters, so the metrics are absolute (vs the true values) rather than relative to NUTS.
 The ``_conv`` tables restrict to the datasets on which the NUTS reference (``nuts2``)
-converged and the simulator did not clip (utils.evaluation.simulatorClipped); the NUTS row is
+converged and the simulator did not clip (utils.evaluation.simulator_clipped); the NUTS row is
 the composite ``nuts`` competitor.
 
 MB posterior samples, per-method summaries, and post-hoc refinements are cached next to the
@@ -39,25 +39,25 @@ import torch
 from tabulate import tabulate
 
 from metabeta.models.approximator import Approximator
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import referenceConverged, simulatorClipped, subsetProposal
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import reference_converged, simulator_clipped, subset_proposal
 from metabeta.utils.results import Proposal
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
-from metabeta.utils.fits import FIT_TAGS, REFERENCE_TAG, fitPath
+from metabeta.utils.fits import FIT_TAGS, REFERENCE_TAG, fit_path
 from metabeta.utils.posterior_eval import (
     SUPPORTED_METHODS,
     fit2proposal,
-    fitBatchMask,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    fit_batch_mask,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
 
 OUT_DIR = RESULTS_DIR
@@ -107,13 +107,13 @@ def setup() -> argparse.Namespace:
 # Batch helpers
 
 
-def capacityMask(batch: dict[str, torch.Tensor], max_d: int, max_q: int) -> np.ndarray:
+def capacity_mask(batch: dict[str, torch.Tensor], max_d: int, max_q: int) -> np.ndarray:
     d_active = batch['mask_d'].sum(-1).numpy()
     q_active = batch['mask_q'].sum(-1).numpy()
     return (d_active <= max_d) & (q_active <= max_q)
 
 
-def trimBatch(batch: dict[str, torch.Tensor], max_d: int, max_q: int) -> dict[str, torch.Tensor]:
+def trim_batch(batch: dict[str, torch.Tensor], max_d: int, max_q: int) -> dict[str, torch.Tensor]:
     """Slice all relevant tensors to model's max_d/max_q and recompute derived masks.
 
     Safe because permute=False ensures features are in natural (ascending) order,
@@ -164,18 +164,18 @@ def trimBatch(batch: dict[str, torch.Tensor], max_d: int, max_q: int) -> dict[st
 # Reference methods as (table label, fit tag); NUTS is the composite ``nuts`` competitor. The
 # multi-GB ``{tag}_rfx`` sample tensors live in one test.{tag}.npz per method, so the data-only
 # batch and each single-method fit batch are loaded separately and at most one method's fit
-# tensors are ever materialized at a time (see evaluateRegime). The tag also keys the summary
+# tensors are ever materialized at a time (see evaluate_regime). The tag also keys the summary
 # caches.
 REFERENCE_METHODS = (('NUTS', 'nuts'), ('ADVI', 'advi1'), ('PF', 'pathfinder1'), ('LA', 'laplace'))
 
 
-def methodFitBatch(batch: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
+def method_fit_batch(batch: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
     """Return only cached fit tensors for one method."""
     stem = f'{prefix}_'
     return {k: v for k, v in batch.items() if k.startswith(stem)}
 
 
-def _probeShapes(data_path: Path) -> tuple[int, int, int]:
+def _probe_shapes(data_path: Path) -> tuple[int, int, int]:
     """Read (d_file, q_file, n_total) from the npz cheaply (small top-level arrays only)."""
     with np.load(data_path, allow_pickle=True) as raw:
         d_arr = raw['d']
@@ -183,7 +183,7 @@ def _probeShapes(data_path: Path) -> tuple[int, int, int]:
         return int(d_arr.max()), int(q_arr.max()), int(d_arr.shape[0])
 
 
-def loadRegimeBatch(
+def load_regime_batch(
     data_path: Path,
     max_d: int,
     max_q: int,
@@ -203,24 +203,24 @@ def loadRegimeBatch(
     (length n_total) marking which datasets survive the capacity filter - folded into the
     posterior-sample / summary cache keys so subsets get distinct caches.
     """
-    d_file, q_file, n_total = _probeShapes(data_path)
+    d_file, q_file, n_total = _probe_shapes(data_path)
 
     if d_file <= max_d and q_file <= max_q:
         col = Collection(data_path, permute=False, max_d=max_d, max_q=max_q, fits=fits)
-        batch = collateGrouped([col[i] for i in range(n_total)])
+        batch = collate_grouped([col[i] for i in range(n_total)])
         return batch, n_total, n_total, np.ones(n_total, dtype=bool)
 
     # Some datasets exceed capacity: load natively, filter, trim
     col = Collection(data_path, permute=False, fits=fits)
-    batch = collateGrouped([col[i] for i in range(n_total)])
-    cap_mask = capacityMask(batch, max_d, max_q)
+    batch = collate_grouped([col[i] for i in range(n_total)])
+    cap_mask = capacity_mask(batch, max_d, max_q)
     n_kept = int(cap_mask.sum())
-    batch = subsetBatch(batch, cap_mask)
-    batch = trimBatch(batch, max_d, max_q)
+    batch = subset_batch(batch, cap_mask)
+    batch = trim_batch(batch, max_d, max_q)
     return batch, n_total, n_kept, cap_mask
 
 
-def _capFull(cap_mask: np.ndarray, sub: np.ndarray) -> np.ndarray:
+def _cap_full(cap_mask: np.ndarray, sub: np.ndarray) -> np.ndarray:
     """Lift a boolean mask defined over the capacity-kept datasets to the full test file."""
     full = cap_mask.copy()
     full[cap_mask] = sub
@@ -231,7 +231,7 @@ def _capFull(cap_mask: np.ndarray, sub: np.ndarray) -> np.ndarray:
 # Metric helpers
 
 
-def flattenActiveParams(
+def flatten_active_params(
     metric_dict: dict[str, torch.Tensor],
     active_d: torch.Tensor,
     active_q: torch.Tensor,
@@ -257,7 +257,7 @@ def flattenActiveParams(
     return torch.cat(parts)
 
 
-def _medianMad(t: torch.Tensor) -> tuple[float, float]:
+def _median_mad(t: torch.Tensor) -> tuple[float, float]:
     """Median and MAD, ignoring NaNs."""
     t = t[~torch.isnan(t)].double()
     if len(t) == 0:
@@ -267,7 +267,7 @@ def _medianMad(t: torch.Tensor) -> tuple[float, float]:
     return med, mad
 
 
-def _meanStd(t: torch.Tensor) -> tuple[float, float]:
+def _mean_std(t: torch.Tensor) -> tuple[float, float]:
     """Mean and Bessel-corrected std, ignoring NaNs."""
     t = t[~torch.isnan(t)].double()
     if len(t) == 0:
@@ -277,7 +277,7 @@ def _meanStd(t: torch.Tensor) -> tuple[float, float]:
 
 
 # Statistic name -> (center, spread) function.
-STATS = {'mean ± std': _meanStd, 'median ± MAD': _medianMad}
+STATS = {'mean ± std': _mean_std, 'median ± MAD': _median_mad}
 # Primary statistic per column (the paper's tables). r/NRMSE/ECE/EACE are per-parameter
 # aggregates over the test set, so their spread runs over parameter dimensions (fixed effects,
 # rfx scales, rfx, sigma_eps): the mean is the "average over all parameters" and the median
@@ -293,7 +293,7 @@ PRIMARY_STAT = {
 }
 
 
-def buildRow(
+def build_row(
     label: str,
     regime: str,
     corr_vals: torch.Tensor,
@@ -325,7 +325,7 @@ def buildRow(
 # Regime evaluation
 
 
-def _summaryRow(
+def _summary_row(
     label: str,
     method: str,
     proposal: Proposal,
@@ -349,7 +349,7 @@ def _summaryRow(
     cache without the checkpoint in the key; mb/refined key on checkpoint/n_samples/seed.
     """
     proposal.to('cpu')
-    summary = loadOrComputeSummary(
+    summary = load_or_compute_summary(
         proposal,
         batch,
         data_path,
@@ -367,24 +367,24 @@ def _summaryRow(
     active_d = batch['mask_d'].any(0)
     active_q = batch['mask_q'].any(0)
     has_eps = 'sigma_eps' in ag.nrmse
-    row = buildRow(
+    row = build_row(
         label,
         regime,
-        corr_vals=flattenActiveParams(ag.corr, active_d, active_q, has_eps),
-        nrmse_vals=flattenActiveParams(ag.nrmse, active_d, active_q, has_eps),
-        ece_vals=flattenActiveParams(ag.ece, active_d, active_q, has_eps),
-        eace_vals=flattenActiveParams(ag.eace, active_d, active_q, has_eps),
+        corr_vals=flatten_active_params(ag.corr, active_d, active_q, has_eps),
+        nrmse_vals=flatten_active_params(ag.nrmse, active_d, active_q, has_eps),
+        ece_vals=flatten_active_params(ag.ece, active_d, active_q, has_eps),
+        eace_vals=flatten_active_params(ag.eace, active_d, active_q, has_eps),
         loo_nll=summary.per_dataset.loo_nll,
         tpd_arr=tpd,
     )
-    row['classes'] = classMeans(ag, active_d, active_q)
+    row['classes'] = class_means(ag, active_d, active_q)
     return row
 
 
 PARAM_CLASSES = {'ffx': 'beta', 'sigma_rfx': 'sigma', 'rfx': 'alpha'}  # key -> table symbol
 
 
-def classMeans(ag, active_d: torch.Tensor, active_q: torch.Tensor) -> dict[str, dict[str, float]]:
+def class_means(ag, active_d: torch.Tensor, active_q: torch.Tensor) -> dict[str, dict[str, float]]:
     """Mean r and NRMSE over the active dimensions of each parameter class."""
     out = {}
     for key, name in PARAM_CLASSES.items():
@@ -398,7 +398,7 @@ def classMeans(ag, active_d: torch.Tensor, active_q: torch.Tensor) -> dict[str, 
     return out
 
 
-def evaluateRegime(
+def evaluate_regime(
     model: Approximator,
     data_path: Path,
     max_d: int,
@@ -431,8 +431,8 @@ def evaluateRegime(
     logger.info('\n--- Regime: %s ---', regime)
 
     # Data batch from {partition}.npz - carries precomputed analytical stats (beta_est,
-    # BLUPs), so collateGrouped populates data['stats'] and the model skips the live MAP fit.
-    data_batch, n_total, n_kept, cap_mask = loadRegimeBatch(data_path, max_d, max_q)
+    # BLUPs), so collate_grouped populates data['stats'] and the model skips the live MAP fit.
+    data_batch, n_total, n_kept, cap_mask = load_regime_batch(data_path, max_d, max_q)
     if 'stats' not in data_batch:
         logger.warning(
             '  No precomputed stats in %s - MB sampling will recompute glmm() live (slow). '
@@ -446,8 +446,8 @@ def evaluateRegime(
 
     # NUTS reference convergence from the small diagnostic arrays (no fit samples materialized),
     # less the datasets where the reference fits another likelihood (simulator-clipped Poisson).
-    conv = referenceConverged(data_path)
-    conv_mask = None if conv is None else (conv & ~simulatorClipped(data_path))[cap_mask]
+    conv = reference_converged(data_path)
+    conv_mask = None if conv is None else (conv & ~simulator_clipped(data_path))[cap_mask]
     have_conv = False
     conv_idx = conv_batch = conv_full = None
     if conv_mask is not None:
@@ -456,7 +456,7 @@ def evaluateRegime(
         have_conv = 0 < n_conv < n_kept
 
     # MB samples over the capacity-kept batch (cached, keyed by cap_mask).
-    proposal_mb, mb_tpd_arr = loadOrSampleMB(
+    proposal_mb, mb_tpd_arr = load_or_sample_mb(
         model,
         data_batch,
         data_path,
@@ -473,18 +473,18 @@ def evaluateRegime(
     # Rescale MB + data ONCE, before conv subsetting (rescale is in-place on the proposal).
     if rescale:
         proposal_mb.rescale(data_batch['sd_y'])
-        data_batch = rescaleData(data_batch)
+        data_batch = rescale_data(data_batch)
 
     if have_conv:
         conv_idx = torch.from_numpy(conv_mask)
-        conv_batch = subsetBatch(data_batch, conv_mask)
-        conv_full = _capFull(cap_mask, conv_mask)
+        conv_batch = subset_batch(data_batch, conv_mask)
+        conv_full = _cap_full(cap_mask, conv_mask)
 
     # Post-hoc refinements on the (rescaled) raw MB posterior (cached, keyed by cap_mask).
     refined: list[tuple[str, Proposal, float]] = []
-    for method in validMethods(methods, lf):
+    for method in valid_methods(methods, lf):
         logger.info('  Refining MB with %s', method)
-        p_ref, refine_s = loadOrRefine(
+        p_ref, refine_s = load_or_refine(
             method,
             proposal_mb,
             data_batch,
@@ -502,7 +502,7 @@ def evaluateRegime(
         refined.append((method, p_ref, refine_s))
 
     def _mrow(label, method, proposal, batch, mask, tpd, model_derived):
-        return _summaryRow(
+        return _summary_row(
             label,
             method,
             proposal,
@@ -534,7 +534,7 @@ def evaluateRegime(
                 _mrow(
                     label,
                     method,
-                    subsetProposal(proposal, conv_mask),
+                    subset_proposal(proposal, conv_mask),
                     conv_batch,
                     conv_full,
                     tpd[conv_idx],
@@ -547,26 +547,26 @@ def evaluateRegime(
 
     # ---- Reference methods, STREAMED one at a time (only one fit-tensor set resident) ----
     for label, tag in REFERENCE_METHODS:
-        if not fitPath(data_path, tag).exists():         # method absent from this test set
+        if not fit_path(data_path, tag).exists():         # method absent from this test set
             logger.info('  %s: no fit file - skipping.', label)
             continue
-        fit_batch, _, _, _ = loadRegimeBatch(data_path, max_d, max_q, fits=(tag,))
-        success = fitBatchMask(fit_batch, tag)           # (n_kept,)
+        fit_batch, _, _, _ = load_regime_batch(data_path, max_d, max_q, fits=(tag,))
+        success = fit_batch_mask(fit_batch, tag)           # (n_kept,)
         logger.info('  %s success: %d / %d', label, int(success.sum()), n_kept)
         if not success.any():
             del fit_batch
             gc.collect()
             continue
 
-        method_batch = subsetBatch(methodFitBatch(fit_batch, tag), success)
+        method_batch = subset_batch(method_fit_batch(fit_batch, tag), success)
         del fit_batch
         proposal = fit2proposal(method_batch, tag)
         tpd = method_batch.get(f'{tag}_duration')        # (n_success,)
-        data_sub = subsetBatch(data_batch, success)      # already rescaled
+        data_sub = subset_batch(data_batch, success)      # already rescaled
         if rescale:
             proposal.rescale(data_sub['sd_y'])
 
-        rows.append(_mrow(label, tag, proposal, data_sub, _capFull(cap_mask, success), tpd, False))
+        rows.append(_mrow(label, tag, proposal, data_sub, _cap_full(cap_mask, success), tpd, False))
         if have_conv:
             sel = conv_mask[success]                     # conv status within the success subset
             if sel.any():
@@ -575,9 +575,9 @@ def evaluateRegime(
                     _mrow(
                         label,
                         tag,
-                        subsetProposal(proposal, sel),
-                        subsetBatch(data_sub, sel),
-                        _capFull(cap_mask, success & conv_mask),
+                        subset_proposal(proposal, sel),
+                        subset_batch(data_sub, sel),
+                        _cap_full(cap_mask, success & conv_mask),
                         tpd[sel_idx] if tpd is not None else None,
                         False,
                     )
@@ -594,7 +594,7 @@ def evaluateRegime(
 METRICS = ['r', 'NRMSE', 'ECE', 'EACE', 'LOO-NLL', 'time']
 
 
-def _fmtMd(val: tuple[float, float] | float | None, dp: int = 2) -> str:
+def _fmt_md(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     if val is None:
         return 'NA'
     if isinstance(val, tuple):
@@ -605,7 +605,7 @@ def _fmtMd(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     return f'{val:.{dp}f}'
 
 
-def _fmtTex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
+def _fmt_tex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     if val is None:
         return 'NA'
     if isinstance(val, tuple):
@@ -616,7 +616,7 @@ def _fmtTex(val: tuple[float, float] | float | None, dp: int = 2) -> str:
     return f'${val:.{dp}f}$'
 
 
-def saveTables(
+def save_tables(
     rows_by_regime: dict[str, list[dict]],
     outdir: Path,
     run_name: str,
@@ -624,8 +624,8 @@ def saveTables(
 ) -> None:
     outdir.mkdir(parents=True, exist_ok=True)
 
-    fmt_md = lambda v: _fmtMd(v, dp)
-    fmt_tex = lambda v: _fmtTex(v, dp)
+    fmt_md = lambda v: _fmt_md(v, dp)
+    fmt_tex = lambda v: _fmt_tex(v, dp)
 
     def cell(row: dict, metric: str, stat: str):
         if stat == 'primary' or 'stats' not in row:
@@ -679,10 +679,10 @@ def saveTables(
         tex_path.write_text('\n'.join(lines))
         logger.info('Saved LaTeX -> %s', tex_path)
 
-    saveClassTable(rows_by_regime, outdir, run_name, dp)
+    save_class_table(rows_by_regime, outdir, run_name, dp)
 
 
-def saveClassTable(
+def save_class_table(
     rows_by_regime: dict[str, list[dict]], outdir: Path, run_name: str, dp: int
 ) -> None:
     """Recovery by parameter class (mean NRMSE with mean r in parentheses over the class's
@@ -749,12 +749,12 @@ def saveClassTable(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
 
     ckpt_dir = Path(cfg.checkpoint)
-    model, model_cfg_ns = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg_ns = load_model(ckpt_dir, cfg.prefix, device)
     max_d: int = model_cfg_ns.max_d
     max_q: int = model_cfg_ns.max_q
     lf: int = model_cfg_ns.likelihood_family
@@ -765,7 +765,7 @@ def main() -> None:
     stem = f'{ckpt_dir.name}_{data_id}'
 
     # --methods: explicit list (possibly empty for raw MB only) overrides the family preset.
-    methods = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
+    methods = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
 
     logger.info('Model: %s  max_d=%d  max_q=%d  likelihood=%d', ckpt_dir.name, max_d, max_q, lf)
     logger.info('Evaluating: %s', data_id)
@@ -776,7 +776,7 @@ def main() -> None:
         logger.error('%s: test.npz not found', data_id)
         return
 
-    rows, rows_conv = evaluateRegime(
+    rows, rows_conv = evaluate_regime(
         model,
         data_path,
         max_d,
@@ -801,12 +801,12 @@ def main() -> None:
     dp = getattr(cfg, 'decimals', 2)
 
     # Console summary
-    md_rows = [[regime, r['method']] + [_fmtMd(r[c], dp) for c in METRICS] for r in rows]
+    md_rows = [[regime, r['method']] + [_fmt_md(r[c], dp) for c in METRICS] for r in rows]
     print('\n' + tabulate(md_rows, headers=['regime', 'method'] + METRICS, tablefmt='simple'))
 
-    saveTables({regime: rows}, Path(cfg.outdir), stem, dp=dp)
+    save_tables({regime: rows}, Path(cfg.outdir), stem, dp=dp)
     if rows_conv:
-        saveTables({regime: rows_conv}, Path(cfg.outdir), f'{stem}_conv', dp=dp)
+        save_tables({regime: rows_conv}, Path(cfg.outdir), f'{stem}_conv', dp=dp)
 
 
 if __name__ == '__main__':

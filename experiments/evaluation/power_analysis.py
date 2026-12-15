@@ -13,7 +13,7 @@ Designs:
   binary    pass or fail, control pass rate 50%, odds ratio 1.8 (power) or 1 (type I error),
             SD of the school log-odds 0.5, under a weakly informative and a skeptical prior
 
-Every analysis prior lies inside the checkpoint's training prior (``checkTrainingRange``).
+Every analysis prior lies inside the checkpoint's training prior (``check_training_range``).
 
 Stages:
   mb        simulate every trial and fit those of each cell in one batched ``MetaBeta.sample`` call
@@ -50,19 +50,19 @@ from matplotlib.lines import Line2D
 from scipy import stats
 
 from metabeta import MetaBeta
-from metabeta.evaluation.summary import getSummary
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import nutsConverged, subsetProposal
+from metabeta.evaluation.summary import get_summary
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import nuts_converged, subset_proposal
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
 from metabeta.utils.fits import REFERENCE_TAG
 from metabeta.utils.padding import aggregate
 from metabeta.utils.plot import PALETTE, VECTOR_RASTER_DPI
 from metabeta.utils.posterior_eval import fit2proposal
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.results import Proposal
 
 # sibling experiment script (this directory is sys.path[0] at run time)
-from real_posterior import _medianMad, computeCorr, computeRankMAD, computeSigmaRatio
+from real_posterior import _median_mad, compute_corr, compute_rank_mad, compute_sigma_ratio
 
 # =============================================================================
 # Designs
@@ -136,7 +136,7 @@ TRAINED = {
 }
 
 
-def checkTrainingRange(ds: dict[str, np.ndarray]) -> None:
+def check_training_range(ds: dict[str, np.ndarray]) -> None:
     """Fail loudly when a prepared dataset's prior scales leave the training prior."""
     for key, (lo, hi) in TRAINED[int(ds['likelihood_family'])].items():
         value = np.atleast_1d(ds[key])
@@ -144,7 +144,7 @@ def checkTrainingRange(ds: dict[str, np.ndarray]) -> None:
             raise ValueError(f'{key} = {value} lies outside the training range [{lo}, {hi}]')
 
 
-def exactPower(effect: float, icc: float, m: np.ndarray) -> np.ndarray:
+def exact_power(effect: float, icc: float, m: np.ndarray) -> np.ndarray:
     """Power of the two-sided 5% t-test on school means, m / 2 schools per arm (noncentral t)."""
     se = np.sqrt(4 * (icc + (1 - icc) / N_STUDENTS) / m)  # SE of program - control means
     df = m - 2
@@ -206,7 +206,7 @@ class PowerAnalysis:
     # -------------------------------------------------------------------------
     # MB
 
-    def sampleMB(self) -> None:
+    def sample_mb(self) -> None:
         cfg, priors, formula = self.cfg, self.design['priors'], self.design['formula']
         device = torch.device(cfg.device)
         t0 = time.perf_counter()
@@ -218,7 +218,7 @@ class PowerAnalysis:
         trials = self.trials()
         for name, prior in priors.items():
             first = next(iter(trials.values()))
-            checkTrainingRange(
+            check_training_range(
                 mb.prepare_data(first, formula=formula, priors={name: prior}, stage='dataset')
             )
 
@@ -244,7 +244,7 @@ class PowerAnalysis:
                 r for key, res in results.items() for r in self._record(mb, key, res, cell[key])
             ]
             if cfg.n_nuts > 0:
-                units += self._nutsUnits(mb, cell, results)
+                units += self._nuts_units(mb, cell, results)
             del results
             if device.type == 'cuda':
                 torch.cuda.empty_cache()
@@ -273,7 +273,7 @@ class PowerAnalysis:
         (self.outdir / 'timing.json').write_text(json.dumps(timing, indent=2))
         print(json.dumps(timing, indent=2))
         if units:
-            self.exportNuts(units, sum(call_s) / rows)
+            self.export_nuts(units, sum(call_s) / rows)
 
     def _record(self, mb: MetaBeta, key: tuple, result, df: pd.DataFrame) -> list[dict]:
         m, effect, rep = key
@@ -306,7 +306,7 @@ class PowerAnalysis:
             )
         return out
 
-    def _nutsUnits(self, mb: MetaBeta, trials: dict, results: dict) -> list[tuple]:
+    def _nuts_units(self, mb: MetaBeta, trials: dict, results: dict) -> list[tuple]:
         """Per prior, the first n_nuts replicates of every cell: the unit, its fit.py dataset and
         MB's draws of it, global (S, d + q [+ 1]) and local (m, S, q)."""
         priors, formula = self.design['priors'], self.design['formula']
@@ -322,7 +322,7 @@ class PowerAnalysis:
                     priors={name: priors[name]},
                     stage='dataset',
                 )
-                checkTrainingRange(ds)
+                check_training_range(ds)
                 ds = {k: v for k, v in ds.items() if not k.startswith('_') and k != 'Z'}
                 for key in ('ffx', 'sigma_rfx', 'rfx', 'corr_rfx'):  # unknown to the references
                     ds[key] = np.full_like(ds[key], np.nan, dtype=np.float64)
@@ -338,7 +338,7 @@ class PowerAnalysis:
                 out.append((unit, ds, draws_g, draws_l))
         return out
 
-    def exportNuts(self, units: list[tuple], mb_tpd: float) -> None:
+    def export_nuts(self, units: list[tuple], mb_tpd: float) -> None:
         """The units as a fit.py batch, MB's draws of each in the same order (mb_draws.npz) and
         the units table (units.csv)."""
         table, datasets, draws_g, draws_l = zip(*units)
@@ -379,7 +379,7 @@ class PowerAnalysis:
         folder = self.batch_path.parent
         units = pd.read_csv(folder / 'units.csv')
         col = Collection(self.batch_path, permute=False, fits=(REFERENCE_TAG, TIMING_TAG))
-        batch = collateGrouped([col[i] for i in range(len(col))])
+        batch = collate_grouped([col[i] for i in range(len(col))])
         with np.load(folder / 'mb_draws.npz') as raw:
             g, local, mb_tpd = (raw[k] for k in ('samples_g', 'samples_l', 'tpd'))
         m_max = batch['mask_n'].shape[1]
@@ -391,20 +391,20 @@ class PowerAnalysis:
             has_sigma_eps=self.lf == 0,
         )
 
-        conv = nutsConverged(batch, REFERENCE_TAG)
+        conv = nuts_converged(batch, REFERENCE_TAG)
         units['converged'] = conv
         units['nuts_duration'] = batch[f'{TIMING_TAG}_duration'].numpy()
         units['nuts_level'] = batch[f'{TIMING_TAG}_level'].numpy()
-        batch, p_mb = subsetBatch(batch, conv), subsetProposal(p_mb, conv)
+        batch, p_mb = subset_batch(batch, conv), subset_proposal(p_mb, conv)
         # real_posterior.py's default --rescale to the response scale; MetaBeta.sample has already
-        # rescaled MB's draws (MetaBeta._rescaleProposal), the fit.py references are standardized
+        # rescaled MB's draws (MetaBeta._rescale_proposal), the fit.py references are standardized
         p_nuts = fit2proposal(batch, REFERENCE_TAG)
         p_nuts.rescale(batch['sd_y'])
-        batch = rescaleData(batch)
+        batch = rescale_data(batch)
 
         loo = {}
         for label, p in (('mb', p_mb), ('nuts', p_nuts)):
-            summary = getSummary(
+            summary = get_summary(
                 p, batch, likelihood_family=self.lf, compute_pred_coverage=False,
                 dataset_chunk_size=4,
             )  # fmt: skip
@@ -416,9 +416,9 @@ class PowerAnalysis:
         p_comp.rescale(batch['sd_y'])
         self._detections(units, conv, 'comp', p_comp)
         units.loc[units.nuts_level == 2, ['comp_lo', 'comp_hi', 'comp_detect']] = np.nan
-        units.loc[conv, 'r'] = computeCorr(p_mb, p_nuts, batch)
-        units.loc[conv, 'sigma_ratio'] = computeSigmaRatio(p_mb, p_nuts, batch)
-        units.loc[conv, 'rank_mad'] = computeRankMAD(p_mb, p_nuts, batch)
+        units.loc[conv, 'r'] = compute_corr(p_mb, p_nuts, batch)
+        units.loc[conv, 'sigma_ratio'] = compute_sigma_ratio(p_mb, p_nuts, batch)
+        units.loc[conv, 'rank_mad'] = compute_rank_mad(p_mb, p_nuts, batch)
         units.loc[conv, 'delta_nll'] = loo['mb'] - loo['nuts']
         units['delta_tpd'] = float(mb_tpd) - units['nuts_duration']
         units.to_csv(self.outdir / 'compare.csv', index=False)
@@ -453,7 +453,7 @@ class PowerAnalysis:
         table['skipped'] = mb[mb.skipped].groupby(['effect', 'm', 'prior']).size()
         table['skipped'] = table['skipped'].fillna(0).astype(int)
         if self.lf == 0:
-            exact = exactPower(table.index.get_level_values('effect').to_numpy(),
+            exact = exact_power(table.index.get_level_values('effect').to_numpy(),
                                self.design['icc'], table.index.get_level_values('m').to_numpy())  # fmt: skip
             table['exact'] = exact
             table['z_exact'] = (table.power - exact) / table.mc_se
@@ -512,7 +512,7 @@ class PowerAnalysis:
         metrics = ['r', 'sigma_ratio', 'rank_mad', 'delta_nll', 'delta_tpd']
         rows = []
         for keys, group in units[units.converged].groupby(['prior', 'm']):
-            stats_ = {k: _medianMad(group[k].to_numpy(dtype=float)) for k in metrics}
+            stats_ = {k: _median_mad(group[k].to_numpy(dtype=float)) for k in metrics}
             rows.append(dict(zip(('prior', 'm'), keys)) | {
                 k: f'{med:.3f} ± {mad:.3f}' for k, (med, mad) in stats_.items()
             })  # fmt: skip
@@ -618,7 +618,7 @@ if __name__ == '__main__':
     cfg = setup()
     analysis = PowerAnalysis(cfg)
     {
-        'mb': analysis.sampleMB,
+        'mb': analysis.sample_mb,
         'compare': analysis.compare,
         'report': analysis.report,
         'figure': analysis.figure,

@@ -22,17 +22,17 @@ import torch
 from tabulate import tabulate
 from tqdm import tqdm
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.config import assimilateConfig, loadDataConfig
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice, subsetBatch
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.evaluation import nutsConverged, subsetProposal
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.config import assimilate_config, load_data_config
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device, subset_batch
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.evaluation import nuts_converged, subset_proposal
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.utils.experiments import dataFilePath, loadApproximator
+from metabeta.utils.experiments import data_file_path, load_approximator
 
 logger = logging.getLogger('posterior_shape')
 
@@ -60,7 +60,7 @@ def setup() -> argparse.Namespace:
     args = parser.parse_args()
 
     checkpoint_path = Path(args.checkpoint)
-    cfg_dict = loadConfigFromCheckpoint(checkpoint_path)
+    cfg_dict = load_config_from_checkpoint(checkpoint_path)
     cfg_dict['_checkpoint_dir'] = str(checkpoint_path)
     cfg_dict['_checkpoint_prefix'] = getattr(args, 'prefix', 'latest')
     cfg_dict.setdefault('rescale', True)
@@ -72,22 +72,22 @@ def setup() -> argparse.Namespace:
     return argparse.Namespace(**cfg_dict)
 
 
-def _loadTestData(cfg) -> Dataloader:
-    data_cfg_train = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg_train)
-    data_id = loadDataConfig(cfg.data_id_valid)['data_id']
-    path = dataFilePath(data_id, 'test')
+def _load_test_data(cfg) -> Dataloader:
+    data_cfg_train = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg_train)
+    data_id = load_data_config(cfg.data_id_valid)['data_id']
+    path = data_file_path(data_id, 'test')
     assert path.exists(), f'data not found: {path}'
     return Dataloader(path, batch_size=cfg.batch_size, sortish=True, fits=('nuts2',))
 
 
-def _loadModel(cfg, device) -> 'Approximator':
-    model = loadApproximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
+def _load_model(cfg, device) -> 'Approximator':
+    model = load_approximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
     logger.info('Loaded checkpoint: %s/%s.pt', cfg._checkpoint_dir, cfg._checkpoint_prefix)
     return model
 
 
-def _batchToProposal(batch: dict, prefix: str, rescale: bool) -> Proposal:
+def _batch_to_proposal(batch: dict, prefix: str, rescale: bool) -> Proposal:
     ffx, sigma_rfx = batch[f'{prefix}_ffx'], batch[f'{prefix}_sigma_rfx']
     has_se = f'{prefix}_sigma_eps' in batch
     parts_g = [ffx, sigma_rfx] + ([batch[f'{prefix}_sigma_eps'].unsqueeze(-1)] if has_se else [])
@@ -104,16 +104,16 @@ def _batchToProposal(batch: dict, prefix: str, rescale: bool) -> Proposal:
 
 
 @torch.inference_mode()
-def _sampleMB(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
+def _sample_mb(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
     proposals = []
     for batch in tqdm(dl, desc='  MB sampling'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         p = model.estimate(batch, n_samples=n_samples)
         if rescale:
             p.rescale(batch['sd_y'])
         p.to('cpu')
         proposals.append(p)
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ def _sampleMB(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> P
 # ---------------------------------------------------------------------------
 
 
-def _widthDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict]:
+def _width_diagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict]:
     """std(MB) / std(NUTS) per parameter type, median ± IQR across active entries."""
     group_mask = batch['mask_n'].any(-1)
 
@@ -172,7 +172,7 @@ def _widthDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict
 # ---------------------------------------------------------------------------
 
 
-def _rankDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict]:
+def _rank_diagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict]:
     """Rank of each NUTS sample within the MB marginal; should be Uniform(0,1) if shapes match.
 
     Expected quantiles: p10=0.10, p25=0.25, p50=0.50, p75=0.75, p90=0.90.
@@ -240,7 +240,7 @@ def _rankDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> list[dict]
 # ---------------------------------------------------------------------------
 
 
-def _corrDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> dict:
+def _corr_diagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> dict:
     """Per-dataset mean |Corr_MB − Corr_NUTS| on active global dimensions."""
     mask_d, mask_q = batch.get('mask_d'), batch.get('mask_q')
     B = p_mb.ffx.shape[0]
@@ -285,7 +285,7 @@ def _corrDiagnostic(p_mb: Proposal, p_nuts: Proposal, batch: dict) -> dict:
 
 
 @torch.inference_mode()
-def _localUncertaintyDecomp(
+def _local_uncertainty_decomp(
     p_mb: Proposal, p_nuts: Proposal, batch: dict, batch_size: int
 ) -> list[dict]:
     """Decompose rfx marginal std into conditional (local) vs global contributions.
@@ -352,13 +352,13 @@ def _table(rows, headers) -> str:
     )
 
 
-def _printWidth(rows: list[dict]) -> None:
+def _print_width(rows: list[dict]) -> None:
     print('\n=== 1. Posterior width: std(MB) / std(NUTS) ===')
     print(_table(rows, ['Type', 'std_MB', 'std_NUTS', 'Ratio p50', 'Ratio p25', 'Ratio p75']))
     print('  Ratio > 1: MB wider (overdispersed)  |  < 1: MB narrower (underdispersed)\n')
 
 
-def _printRank(rows: list[dict]) -> None:
+def _print_rank(rows: list[dict]) -> None:
     headers = [
         'Type',
         'p10 (exp 0.10)',
@@ -378,14 +378,14 @@ def _printRank(rows: list[dict]) -> None:
     )
 
 
-def _printCorr(d: dict) -> None:
+def _print_corr(d: dict) -> None:
     print('=== 3. Global correlation structure: |Corr_MB − Corr_NUTS| ===')
     for k, v in d.items():
         print(f'  {k}: {v:.4f}')
     print('  Near 0: MB captures global correlations  |  Large: MB misses correlation structure\n')
 
 
-def _printLocalUncertainty(rows: list[dict]) -> None:
+def _print_local_uncertainty(rows: list[dict]) -> None:
     print('=== 4. Local uncertainty decomposition (rfx, standardised space) ===')
     print(
         _table(
@@ -412,33 +412,33 @@ def _printLocalUncertainty(rows: list[dict]) -> None:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
-    device = setDevice(cfg.device)
-    dl_test = _loadTestData(cfg)
-    model = _loadModel(cfg, device)
+    device = set_device(cfg.device)
+    dl_test = _load_test_data(cfg)
+    model = _load_model(cfg, device)
 
-    full_batch = dl_test.fullBatch()
-    batch_rescaled = rescaleData(full_batch) if cfg.rescale else full_batch
-    proposal_mb = _sampleMB(model, dl_test, cfg.n_samples, device, cfg.rescale)
-    proposal_nuts = _batchToProposal(full_batch, 'nuts2', cfg.rescale)
+    full_batch = dl_test.full_batch()
+    batch_rescaled = rescale_data(full_batch) if cfg.rescale else full_batch
+    proposal_mb = _sample_mb(model, dl_test, cfg.n_samples, device, cfg.rescale)
+    proposal_nuts = _batch_to_proposal(full_batch, 'nuts2', cfg.rescale)
 
-    conv_mask = nutsConverged(full_batch, 'nuts2')
+    conv_mask = nuts_converged(full_batch, 'nuts2')
     if conv_mask is not None:
         logger.info('Converged NUTS: %d / %d datasets', int(conv_mask.sum()), len(conv_mask))
-        batch_rescaled = subsetBatch(batch_rescaled, conv_mask)
-        proposal_mb = subsetProposal(proposal_mb, conv_mask)
-        proposal_nuts = subsetProposal(proposal_nuts, conv_mask)
+        batch_rescaled = subset_batch(batch_rescaled, conv_mask)
+        proposal_mb = subset_proposal(proposal_mb, conv_mask)
+        proposal_nuts = subset_proposal(proposal_nuts, conv_mask)
     else:
         logger.warning('No NUTS convergence diagnostics found; using all datasets')
 
-    _printWidth(_widthDiagnostic(proposal_mb, proposal_nuts, batch_rescaled))
-    _printRank(_rankDiagnostic(proposal_mb, proposal_nuts, batch_rescaled))
-    _printCorr(_corrDiagnostic(proposal_mb, proposal_nuts, batch_rescaled))
+    _print_width(_width_diagnostic(proposal_mb, proposal_nuts, batch_rescaled))
+    _print_rank(_rank_diagnostic(proposal_mb, proposal_nuts, batch_rescaled))
+    _print_corr(_corr_diagnostic(proposal_mb, proposal_nuts, batch_rescaled))
     if cfg.likelihood_family == 0:
-        _printLocalUncertainty(
-            _localUncertaintyDecomp(proposal_mb, proposal_nuts, batch_rescaled, cfg.batch_size)
+        _print_local_uncertainty(
+            _local_uncertainty_decomp(proposal_mb, proposal_nuts, batch_rescaled, cfg.batch_size)
         )
     else:
         logger.info('Local uncertainty diagnostic skipped (family != 0)')

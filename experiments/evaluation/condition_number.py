@@ -25,26 +25,26 @@ import torch
 from scipy.stats import spearmanr
 from tabulate import tabulate
 
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import nutsConverged
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import nuts_converged
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, CHECKPOINT_DIR
-from metabeta.utils.fits import fitPath
+from metabeta.utils.fits import fit_path
 from metabeta.utils.posterior_eval import (
     fit2proposal,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
 
 # real_posterior.py sits in this directory (on sys.path[0] at run time).
-from real_posterior import computeCorr, computeSigmaRatio, computeRankMAD, _medianMad
+from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ AGREE_METRICS = [
 # Condition number
 
 
-def conditionNumbers(batch: dict[str, torch.Tensor], standardize: bool = False) -> np.ndarray:
+def condition_numbers(batch: dict[str, torch.Tensor], standardize: bool = False) -> np.ndarray:
     """κ₂(X) per dataset from the SVD of the stacked (N_obs, d_active) fixed-effects design.
 
     ``standardize`` centres/scales non-constant columns first (κ = pure collinearity).
@@ -129,7 +129,7 @@ def conditionNumbers(batch: dict[str, torch.Tensor], standardize: bool = False) 
 # Per-size record collection
 
 
-def _agreementArrays(
+def _agreement_arrays(
     proposal,
     proposal_nuts,
     batch_c,
@@ -145,7 +145,7 @@ def _agreementArrays(
     nuts_loo,
 ) -> dict[str, np.ndarray]:
     """Per-dataset MB<->NUTS agreement (over the converged subset) for one proposal."""
-    summary = loadOrComputeSummary(
+    summary = load_or_compute_summary(
         proposal,
         batch_c,
         data_path,
@@ -160,14 +160,14 @@ def _agreementArrays(
         summary_chunk_size=summary_chunk_size,
     )
     return {
-        'r': computeCorr(proposal, proposal_nuts, batch_c),
-        'sigma_ratio': computeSigmaRatio(proposal, proposal_nuts, batch_c),
-        'rank_mad': computeRankMAD(proposal, proposal_nuts, batch_c),
+        'r': compute_corr(proposal, proposal_nuts, batch_c),
+        'sigma_ratio': compute_sigma_ratio(proposal, proposal_nuts, batch_c),
+        'rank_mad': compute_rank_mad(proposal, proposal_nuts, batch_c),
         'delta_nll': (summary.per_dataset.loo_nll - nuts_loo).float().numpy(),
     }
 
 
-def collectSizeRecords(
+def collect_size_records(
     size: str,
     family: str,
     device: torch.device,
@@ -187,26 +187,26 @@ def collectSizeRecords(
     data_id = f'{size}-{family}-real'
     ckpt_dir = CHECKPOINT_DIR / SIZE_MODELS[family][size]
     data_path = DATA_DIR / data_id / 'test.npz'
-    if not fitPath(data_path, 'nuts2').exists() or not ckpt_dir.exists():
+    if not fit_path(data_path, 'nuts2').exists() or not ckpt_dir.exists():
         logger.warning('%s: data, NUTS fit or checkpoint missing - skipping', data_id)
         return None
 
-    model, model_cfg = loadModel(ckpt_dir, prefix, device)
+    model, model_cfg = load_model(ckpt_dir, prefix, device)
     max_d, max_q, lf = model_cfg.max_d, model_cfg.max_q, model_cfg.likelihood_family
 
     col = Collection(data_path, permute=False, max_d=max_d, max_q=max_q, fits=('nuts2',))
     B_total = len(col)
-    batch = collateGrouped([col[i] for i in range(B_total)])
+    batch = collate_grouped([col[i] for i in range(B_total)])
 
-    kappa = conditionNumbers(batch, standardize=standardize)
-    conv_mask = nutsConverged(batch, 'nuts2')
+    kappa = condition_numbers(batch, standardize=standardize)
+    conv_mask = nuts_converged(batch, 'nuts2')
     if conv_mask is None:
         logger.warning('%s: no NUTS diagnostics; treating all as converged', data_id)
         conv_mask = np.ones(B_total, dtype=bool)
     n_conv = int(conv_mask.sum())
     logger.info('%s: %d datasets, %d NUTS-converged', data_id, B_total, n_conv)
 
-    active_methods = ['mb'] + validMethods(methods, lf)
+    active_methods = ['mb'] + valid_methods(methods, lf)
     out: dict[str, np.ndarray] = {
         'size': np.array([size] * B_total, dtype=object),
         'kappa': kappa,
@@ -218,16 +218,16 @@ def collectSizeRecords(
     if n_conv == 0:
         return out
 
-    batch_c = subsetBatch(batch, conv_mask)
-    proposal_mb, _ = loadOrSampleMB(
+    batch_c = subset_batch(batch, conv_mask)
+    proposal_mb, _ = load_or_sample_mb(
         model, batch_c, data_path, ckpt_dir, prefix, n_samples, batch_size, seed, device, conv_mask
     )
     proposal_nuts = fit2proposal(batch_c, 'nuts2')
     proposal_mb.rescale(batch_c['sd_y'])
     proposal_nuts.rescale(batch_c['sd_y'])
-    batch_c = rescaleData(batch_c)
+    batch_c = rescale_data(batch_c)
 
-    nuts_loo = loadOrComputeSummary(
+    nuts_loo = load_or_compute_summary(
         proposal_nuts,
         batch_c,
         data_path,
@@ -244,7 +244,7 @@ def collectSizeRecords(
             proposal = proposal_mb
         else:
             logger.info('%s: refining MB with %s', data_id, m)
-            proposal, _ = loadOrRefine(
+            proposal, _ = load_or_refine(
                 m,
                 proposal_mb,
                 batch_c,
@@ -259,7 +259,7 @@ def collectSizeRecords(
                 batch_size,
                 device=device,
             )
-        arrs = _agreementArrays(
+        arrs = _agreement_arrays(
             proposal,
             proposal_nuts,
             batch_c,
@@ -283,20 +283,20 @@ def collectSizeRecords(
 # Phase 1: κ distribution
 
 
-def _logQuantiles(kappa: np.ndarray) -> dict:
+def _log_quantiles(kappa: np.ndarray) -> dict:
     lk = np.log10(np.clip(kappa[np.isfinite(kappa)], 1.0, None))
     d = {f'p{p}': 10 ** np.percentile(lk, p) for p in (0, 25, 50, 75, 90, 95, 99, 100)}
     d['#singular(inf)'] = int(np.sum(~np.isfinite(kappa)))
     return d
 
 
-def distributionTable(records: dict[str, np.ndarray]) -> str:
+def distribution_table(records: dict[str, np.ndarray]) -> str:
     sizes = sorted(set(records['size']), key=DEFAULT_SIZES.index) + ['pooled']
     stat_names = ['p0', 'p25', 'p50', 'p75', 'p90', 'p95', 'p99', 'p100', '#singular(inf)', 'n']
     cols = {}
     for s in sizes:
         k = records['kappa'] if s == 'pooled' else records['kappa'][records['size'] == s]
-        cols[s] = {**_logQuantiles(k), 'n': len(k)}
+        cols[s] = {**_log_quantiles(k), 'n': len(k)}
     rows = [
         [name]
         + [
@@ -312,12 +312,12 @@ def distributionTable(records: dict[str, np.ndarray]) -> str:
 # Phase 2: κ-binned agreement table
 
 
-def _binLabel(lo: float, hi: float) -> str:
+def _bin_label(lo: float, hi: float) -> str:
     fmt = lambda x: '∞' if x == np.inf else (f'{x:.0e}' if x >= 1e6 else f'{x:g}')
     return f'[{fmt(lo)}, {fmt(hi)})'
 
 
-def binnedTable(
+def binned_table(
     records: dict[str, np.ndarray], edges: list[float], methods: list[str]
 ) -> list[dict]:
     """One row per (κ bin × method); bin-level stats carried on the first method row."""
@@ -334,7 +334,7 @@ def binnedTable(
         median_kappa = float(np.median(k_finite)) if len(k_finite) else np.inf
         for j, m in enumerate(methods):
             row = {
-                'bin': _binLabel(lo, hi),
+                'bin': _bin_label(lo, hi),
                 'method': METHOD_LABELS.get(m, m),
                 'first': j == 0,
                 'n': n_total,
@@ -343,19 +343,19 @@ def binnedTable(
                 'median_kappa': median_kappa,
             }
             for key, _ in AGREE_METRICS:
-                row[key] = _medianMad(records[f'{m}:{key}'][conv_in]) if n_conv > 0 else None
+                row[key] = _median_mad(records[f'{m}:{key}'][conv_in]) if n_conv > 0 else None
             rows.append(row)
     return rows
 
 
-def _fmtMs(val, dp: int) -> str:
+def _fmt_ms(val, dp: int) -> str:
     if val is None:
         return 'NA'
     m, s = val
     return 'NA' if m != m else f'{m:.{dp}f} ± {s:.{dp}f}'
 
 
-def renderBinnedMd(rows: list[dict], dp: int = 3) -> str:
+def render_binned_md(rows: list[dict], dp: int = 3) -> str:
     headers = ['κ bin', 'method', 'n', 'n_conv', '% NUTS-conv', 'median κ'] + [
         h for _, h in AGREE_METRICS
     ]
@@ -365,11 +365,11 @@ def renderBinnedMd(rows: list[dict], dp: int = 3) -> str:
         lead = (
             [r['bin'], r['n'], r['n_conv'], f"{r['pct_conv']:.0f}", mk] if r['first'] else [''] * 5
         )
-        md.append([lead[0], r['method'], *lead[1:]] + [_fmtMs(r[k], dp) for k, _ in AGREE_METRICS])
+        md.append([lead[0], r['method'], *lead[1:]] + [_fmt_ms(r[k], dp) for k, _ in AGREE_METRICS])
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderBinnedTex(rows: list[dict], dp: int = 3) -> str:
+def render_binned_tex(rows: list[dict], dp: int = 3) -> str:
     def cell(val):
         if val is None:
             return r'\textrm{NA}'
@@ -409,7 +409,7 @@ def renderBinnedTex(rows: list[dict], dp: int = 3) -> str:
 # Bins-free robustness: Spearman ρ(κ, metric)
 
 
-def spearmanTable(records: dict[str, np.ndarray], methods: list[str]) -> list[dict]:
+def spearman_table(records: dict[str, np.ndarray], methods: list[str]) -> list[dict]:
     """Rank correlation of κ with each agreement metric over all converged datasets (no bins).
 
     Sign gives the direction of degradation: for r (->1) negative ρ is degradation; for
@@ -432,7 +432,7 @@ def spearmanTable(records: dict[str, np.ndarray], methods: list[str]) -> list[di
     return rows
 
 
-def _fmtRho(cell) -> str:
+def _fmt_rho(cell) -> str:
     if cell is None:
         return 'NA'
     rho, p, _ = cell
@@ -440,9 +440,9 @@ def _fmtRho(cell) -> str:
     return f'{rho:+.2f}{star}'
 
 
-def renderSpearmanMd(rows: list[dict]) -> str:
+def render_spearman_md(rows: list[dict]) -> str:
     headers = ['method'] + [f'ρ(κ, {k})' for k, _ in AGREE_METRICS]
-    md = [[r['method']] + [_fmtRho(r[k]) for k, _ in AGREE_METRICS] for r in rows]
+    md = [[r['method']] + [_fmt_rho(r[k]) for k, _ in AGREE_METRICS] for r in rows]
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
@@ -480,7 +480,7 @@ def setup() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _distributionOnly(size: str, family: str, standardize: bool) -> dict[str, np.ndarray] | None:
+def _distribution_only(size: str, family: str, standardize: bool) -> dict[str, np.ndarray] | None:
     """Phase-1-only: κ per dataset, no model / fit proposal loaded."""
     data_path = DATA_DIR / f'{size}-{family}-real' / 'test.npz'
     if not data_path.exists():
@@ -488,7 +488,7 @@ def _distributionOnly(size: str, family: str, standardize: bool) -> dict[str, np
         return None
     col = Collection(data_path, permute=False)
     B = len(col)
-    kappa = conditionNumbers(collateGrouped([col[i] for i in range(B)]), standardize=standardize)
+    kappa = condition_numbers(collate_grouped([col[i] for i in range(B)]), standardize=standardize)
     return {
         'size': np.array([size] * B, dtype=object),
         'kappa': kappa,
@@ -502,14 +502,14 @@ def _pool(per_size: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     tag = f'{family}_{"std" if cfg.standardize else "raw"}'
-    methods = cfg.methods if cfg.methods is not None else posthocDefaults(LF_FROM_FAM[family])
+    methods = cfg.methods if cfg.methods is not None else posthoc_defaults(LF_FROM_FAM[family])
 
     per_size = []
     sizes = [s for s in cfg.sizes if s in SIZE_MODELS.get(family, {})]
@@ -521,9 +521,9 @@ def main() -> None:
         )
     for size in sizes:
         rec = (
-            _distributionOnly(size, family, cfg.standardize)
+            _distribution_only(size, family, cfg.standardize)
             if cfg.distribution_only
-            else collectSizeRecords(
+            else collect_size_records(
                 size,
                 family,
                 device,
@@ -543,7 +543,7 @@ def main() -> None:
         return
     records = _pool(per_size)
 
-    dist_md = distributionTable(records)
+    dist_md = distribution_table(records)
     print('\n=== κ₂(X) distribution (log-quantiles, %s) ===\n' % tag)
     print(dist_md)
     (outdir / f'condition_number_distribution_{tag}.md').write_text(
@@ -553,13 +553,13 @@ def main() -> None:
         return
 
     table_methods = ['mb'] + methods
-    rows = binnedTable(records, KAPPA_EDGES, table_methods)
-    binned_md = renderBinnedMd(rows, dp=cfg.decimals)
+    rows = binned_table(records, KAPPA_EDGES, table_methods)
+    binned_md = render_binned_md(rows, dp=cfg.decimals)
     print('\n=== MB<->NUTS agreement by κ₂(X) bin (median ± MAD over converged datasets) ===\n')
     print(binned_md)
 
     # Bins-free robustness check: Spearman ρ(κ, metric) over all converged datasets.
-    spearman_md = renderSpearmanMd(spearmanTable(records, table_methods))
+    spearman_md = render_spearman_md(spearman_table(records, table_methods))
     print(
         '\n=== Spearman ρ(κ, metric), bins-free (over converged datasets; *p<.05 **<.01 ***<.001) ===\n'
     )
@@ -575,7 +575,7 @@ def main() -> None:
         f'*p<.05, **p<.01, ***p<.001.\n\n'
         f'{spearman_md}\n'
     )
-    (outdir / f'{stem}.tex').write_text(renderBinnedTex(rows, dp=cfg.decimals))
+    (outdir / f'{stem}.tex').write_text(render_binned_tex(rows, dp=cfg.decimals))
     logger.info('Saved tables to %s', outdir)
 
 

@@ -25,10 +25,10 @@ import torch
 from tabulate import tabulate
 
 from metabeta.analytical.fit import glmm
-from metabeta.utils.regularization import corrToLower
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.config import loadDataConfig
-from metabeta.utils.experiments import dataFilePath
+from metabeta.utils.regularization import corr_to_lower
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.config import load_data_config
+from metabeta.utils.experiments import data_file_path
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +37,7 @@ from metabeta.utils.experiments import dataFilePath
 
 
 def _nrmse(err: np.ndarray, truth: np.ndarray) -> float:
-    """sqrt(MSE(err)) / std(truth) - matches evaluation/point.py getRMSE."""
+    """sqrt(MSE(err)) / std(truth) - matches evaluation/point.py get_rmse."""
     denom = float(np.std(truth))
     return float(np.sqrt(np.mean(err**2))) / max(denom, 1e-8)
 
@@ -109,20 +109,20 @@ def run_diagnostic(
     """
     device = torch.device('cpu')
 
-    data_cfg = loadDataConfig(data_id)
+    data_cfg = load_data_config(data_id)
     max_d = data_cfg['max_d']
     max_q = data_cfg['max_q']
     likelihood_family = data_cfg.get('likelihood_family', 0)
 
     if partition == 'train':
-        paths = [dataFilePath(data_cfg['data_id'], 'train', ep) for ep in range(1, n_epochs + 1)]
+        paths = [data_file_path(data_cfg['data_id'], 'train', ep) for ep in range(1, n_epochs + 1)]
         paths = [p for p in paths if p.exists()]
         assert paths, f"No training files found for {data_cfg['data_id']}"
     elif partition == 'test':
-        paths = [dataFilePath(data_cfg['data_id'], 'test')]
+        paths = [data_file_path(data_cfg['data_id'], 'test')]
         assert paths[0].exists(), f'missing: {paths[0]}'
     else:
-        paths = [dataFilePath(data_cfg['data_id'], 'valid')]
+        paths = [data_file_path(data_cfg['data_id'], 'valid')]
         assert paths[0].exists(), f'missing: {paths[0]}'
 
     print(
@@ -160,7 +160,7 @@ def run_diagnostic(
 
     with torch.no_grad():
         for batch in all_batches:
-            batch = toDevice(batch, device)
+            batch = to_device(batch, device)
             B = batch['X'].shape[0]
 
             Zm = batch['Z'][..., :max_q]
@@ -242,11 +242,11 @@ def run_diagnostic(
                         Psi_b = stats['Psi'][b].cpu().index_select(0, q_idx).index_select(1, q_idx)
                         std_b = Psi_b.diagonal().clamp(min=1e-8).sqrt()  # (q,)
                         psi_c = (Psi_b / (std_b.unsqueeze(0) * std_b.unsqueeze(1))).clamp(-1, 1)
-                        r_hat_b = corrToLower(psi_c.unsqueeze(0)).squeeze(0).numpy()   # (d_corr,)
+                        r_hat_b = corr_to_lower(psi_c.unsqueeze(0)).squeeze(0).numpy()   # (d_corr,)
                         corr_rfx_b = (
                             batch['corr_rfx'][b].cpu().index_select(0, q_idx).index_select(1, q_idx)
                         )
-                        r_true_b = corrToLower(corr_rfx_b.unsqueeze(0)).squeeze(0).numpy()
+                        r_true_b = corr_to_lower(corr_rfx_b.unsqueeze(0)).squeeze(0).numpy()
                         # G_mom: informative groups (mask_m AND ns > q+1)
                         G_mom_b = float(((mask_m[b]) & (ns_np[b, :] > q + 1)).sum())
                         corr_r_hat_list.append(r_hat_b)

@@ -26,7 +26,7 @@ from tabulate import tabulate
 
 from metabeta.utils.experiments import DATA_DIR
 
-from real_posterior import _medianMad
+from real_posterior import _median_mad
 
 # whole set, within-budget set, source stem of the subsamples (None: never drawn), checkpoint
 SETS = [
@@ -64,7 +64,7 @@ def methods(npz) -> list[str]:
 def cell(values: np.ndarray, dp: int = 2) -> str:
     if len(values) == 1:
         return 'NA' if np.isnan(values[0]) else f'{values[0]:.{dp}f}'
-    med, mad = _medianMad(values)
+    med, mad = _median_mad(values)
     return 'NA' if med != med else f'{med:.{dp}f} ± {mad:.{dp}f}'
 
 

@@ -8,7 +8,7 @@ warnings name MetaBeta.nuts, the NUTS diagnostics and the seconds of the nuts ca
 the datasets already written, so a task that hits its time limit resumes.
 
 A fit fails at max R-hat > 1.05 or min bulk ESS < 100, the experiments' cold-rerun rule
-(posthoc/warmnuts.py, needsEscalation); --table prints the rates per cell.
+(posthoc/warmnuts.py, needs_escalation); --table prints the rates per cell.
 
 Usage (from repo root):
     uv run python experiments/posthoc/nuts_failures.py --cell 0 --n-datasets 2
@@ -28,20 +28,20 @@ import pandas as pd
 
 import metabeta
 from metabeta.models.api import MetaBeta
-from metabeta.posthoc.warmnuts import needsEscalation
-from metabeta.utils.api import joinCheckpoints
-from metabeta.utils.dataloader import Collection, collateGrouped
-from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experimentResultsPath
+from metabeta.posthoc.warmnuts import needs_escalation
+from metabeta.utils.api import join_checkpoints
+from metabeta.utils.dataloader import Collection, collate_grouped
+from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experiment_results_path
 
 # the checkpoint-seed mapping of the published joint checkpoints
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, FAMILY_INITIAL, _ckpt_dir  # noqa: E402
 
 # ==============================================================================
-OUT_DIR = experimentResultsPath('nuts-failures')
+OUT_DIR = experiment_results_path('nuts-failures')
 COLUMNS = ('dataset', 'flags', 'rhat_max', 'ess_bulk_min', 'ess_tail_min', 'divergences', 'seconds')
 
-# the safeguards whose warnings name MetaBeta.nuts (models/api.py, _warnSafeguards)
+# the safeguards whose warnings name MetaBeta.nuts (models/api.py, _warn_safeguards)
 NUTS_FLAGS = ('accept', 'ess', 'prior', 'size', 'map_z')
 
 # (family, size, cold reruns out of 512): the cells whose warmNuts logs count the cold reruns at
@@ -73,10 +73,10 @@ class NutsFailures:
         done = set(pd.read_csv(self.out)['dataset']) if self.out.exists() else set()
         self.todo = [i for i in range(n) if i not in done]
 
-    def loadApi(self) -> None:
+    def load_api(self) -> None:
         ckpt_dir = _ckpt_dir(self.family, self.size, BEST_SEEDS[(self.family, self.size)])
         with tempfile.TemporaryDirectory() as tmp:
-            joint = joinCheckpoints(
+            joint = join_checkpoints(
                 {f'{self.family}-{self.size}': ckpt_dir},
                 Path(tmp) / 'joint.pt',
                 prefixes=self.prefix,
@@ -84,7 +84,7 @@ class NutsFailures:
             self.api = MetaBeta(joint, device='cpu')
 
     def fit(self, i: int) -> dict:
-        result = self.api.sample(collateGrouped([self.collection[i]]), seed=i)
+        result = self.api.sample(collate_grouped([self.collection[i]]), seed=i)
         flags = [f for f in NUTS_FLAGS if result.safeguards[f'{f}_flag'][0]]
         start = time.perf_counter()
         sg = self.api.nuts(result, seed=i).safeguards
@@ -115,7 +115,7 @@ class NutsFailures:
                 f.flush()
 
 
-def failureTable() -> str:
+def failure_table() -> str:
     """Per cell: the failure rate over all fits and over those sample flags, the mean seconds of
     a nuts call and the logged cold reruns."""
 
@@ -132,7 +132,7 @@ def failureTable() -> str:
         if not path.exists():
             continue
         df = pd.read_csv(path)
-        failed = df.apply(lambda r: needsEscalation(r.rhat_max, r.ess_bulk_min), axis=1)
+        failed = df.apply(lambda r: needs_escalation(r.rhat_max, r.ess_bulk_min), axis=1)
         flagged = df['flags'].fillna('') != ''
         lines.append(
             f'| {family} {size} | {rate(failed)} | {rate(failed[flagged])} '
@@ -156,8 +156,8 @@ def setup() -> argparse.Namespace:
 if __name__ == '__main__':
     args = setup()
     if args.table:
-        print(failureTable())
+        print(failure_table())
     else:
         run = NutsFailures(args.cell, args.prefix, args.n_datasets)
-        run.loadApi()
+        run.load_api()
         run.go()

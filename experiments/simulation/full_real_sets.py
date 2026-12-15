@@ -19,13 +19,13 @@ from pathlib import Path
 
 import numpy as np
 
-from metabeta.simulation.emulator import loadDataset
+from metabeta.simulation.emulator import load_dataset
 from metabeta.simulation.generate import Generator
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.experiments import DATA_DIR, PREPROCESSED_DATA_DIR
 from metabeta.utils.padding import aggregate
-from metabeta.utils.preprocessing import transformPredictors
-from metabeta.utils.priors import bambiDefaultPriors
+from metabeta.utils.preprocessing import transform_predictors
+from metabeta.utils.priors import bambi_default_priors
 
 # source file stem -> (data id, likelihood family)
 FULL_SETS = {
@@ -36,15 +36,15 @@ FULL_SETS = {
 Q = 1
 
 
-def fullDataset(source: Path, likelihood_family: int) -> dict[str, np.ndarray]:
-    """The whole source dataset in the layout of ``Generator._genDataset`` for ds_type 'real'."""
-    src = loadDataset(source)
+def full_dataset(source: Path, likelihood_family: int) -> dict[str, np.ndarray]:
+    """The whole source dataset in the layout of ``Generator._gen_dataset`` for ds_type 'real'."""
+    src = load_dataset(source)
     order = np.argsort(src['groups'], kind='stable')
     groups = src['groups'][order]
     ns = np.bincount(groups)
     assert np.array_equal(ns, src['ns']), 'group sizes differ from the stored ns'
 
-    x = transformPredictors(src['X'][order], axis=0, exclude_binary=True, transform_counts=True)
+    x = transform_predictors(src['X'][order], axis=0, exclude_binary=True, transform_counts=True)
     x = np.concatenate([np.ones((len(x), 1), dtype=x.dtype), x], axis=-1)
     y = src['y'][order]
     sd_y = max(float(y.std()), 1e-6) if likelihood_family == 0 else 1.0
@@ -58,7 +58,7 @@ def fullDataset(source: Path, likelihood_family: int) -> dict[str, np.ndarray]:
         'sigma_rfx': np.full(Q, np.nan),
         'corr_rfx': np.full((Q, Q), np.nan),
         'rfx': np.full((m, Q), np.nan),
-        **bambiDefaultPriors(d, Q, likelihood_family),
+        **bambi_default_priors(d, Q, likelihood_family),
         'y': y,
         'X': x,
         'groups': groups,
@@ -70,7 +70,7 @@ def fullDataset(source: Path, likelihood_family: int) -> dict[str, np.ndarray]:
         'sd_y': np.array(sd_y),
         'source': np.array(source.stem, dtype=object),
     }
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         out['sigma_eps'] = np.array(np.nan)
         out['r_squared'] = np.array(np.nan)
     return out
@@ -81,8 +81,8 @@ def main() -> None:
         path = DATA_DIR / data_id / 'test.npz'
         if path.exists():
             raise FileExistsError(f'{path} exists; this script never overwrites a test set')
-        ds = fullDataset(PREPROCESSED_DATA_DIR / 'test' / f'{stem}.npz', family)
-        batch = Generator._castCompactTypes(aggregate([ds]))
+        ds = full_dataset(PREPROCESSED_DATA_DIR / 'test' / f'{stem}.npz', family)
+        batch = Generator._cast_compact_types(aggregate([ds]))
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(path, **batch, allow_pickle=True)
         print(f'{data_id}: {stem}, d={ds["d"]}, m={ds["m"]}, n={ds["n"]}, -> {path}')

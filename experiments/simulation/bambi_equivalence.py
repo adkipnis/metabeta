@@ -23,9 +23,9 @@ import numpy as np
 import pandas as pd
 import bambi as bmb
 
-from metabeta.utils.constants import bambiFamilyName, FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF
+from metabeta.utils.constants import bambi_family_name, FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF
 from metabeta.utils.padding import unpad
-from metabeta.utils.pymc import buildPymc
+from metabeta.utils.pymc import build_pymc
 from metabeta.utils.experiments import DATA_DIR
 
 
@@ -87,7 +87,7 @@ def bambify(ds: dict) -> bmb.Model:
     model = bmb.Model(
         formula=formulate(ds),
         data=pandify(ds),
-        family=bambiFamilyName(int(ds.get('likelihood_family', 0))),
+        family=bambi_family_name(int(ds.get('likelihood_family', 0))),
         categorical='i',
         priors=priorize(ds),
     )
@@ -112,7 +112,7 @@ def compare_logp(ds: dict, n_points: int = 50, seed: int = 0) -> np.ndarray:
     """
     bm = bambify(ds)
     pm_bm = bm.backend.model
-    pm_ours = buildPymc(ds)
+    pm_ours = build_pymc(ds)
 
     with pm_bm:
         logp_bm = pm_bm.compile_logp()

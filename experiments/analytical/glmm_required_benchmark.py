@@ -13,9 +13,9 @@ import numpy as np
 import torch
 
 from metabeta.analytical.fit import glmm
-from metabeta.utils.config import loadDataConfig
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.experiments import dataFilePath
+from metabeta.utils.config import load_data_config
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.experiments import data_file_path
 
 
 SIZES = ['small', 'medium', 'large', 'huge']
@@ -52,10 +52,10 @@ def _nrmse(err: np.ndarray, truth: np.ndarray) -> float:
 
 
 def _paths(data_id: str, partition: str, n_epochs: int) -> list[Path]:
-    cfg = loadDataConfig(data_id)
+    cfg = load_data_config(data_id)
     if partition == 'train':
-        return [dataFilePath(cfg['data_id'], 'train', ep) for ep in range(1, n_epochs + 1)]
-    return [dataFilePath(cfg['data_id'], partition)]
+        return [data_file_path(cfg['data_id'], 'train', ep) for ep in range(1, n_epochs + 1)]
+    return [data_file_path(cfg['data_id'], partition)]
 
 
 def run_required_benchmark(args: argparse.Namespace) -> None:
@@ -70,7 +70,7 @@ def run_required_benchmark(args: argparse.Namespace) -> None:
     print(header, flush=True)
     combos = _combos(args, family)
     for data_id, partition, n_epochs in combos:
-        cfg = loadDataConfig(data_id)
+        cfg = load_data_config(data_id)
         max_q = cfg['max_q']
         likelihood_family = int(cfg.get('likelihood_family', 0))
         stores = {method: _MetricStore(likelihood_family) for method in args.methods}
@@ -83,13 +83,13 @@ def run_required_benchmark(args: argparse.Namespace) -> None:
                 ):
                     if args.max_batches is not None and batch_idx >= args.max_batches:
                         break
-                    batch = toDevice(batch, torch.device('cpu'))
+                    batch = to_device(batch, torch.device('cpu'))
                     if args.max_datasets is not None:
                         remaining = args.max_datasets - n_seen
                         if remaining <= 0:
                             break
                         if batch['X'].shape[0] > remaining:
-                            batch = _sliceBatch(batch, remaining)
+                            batch = _slice_batch(batch, remaining)
                     Zm = batch['Z'][..., :max_q]
                     common = dict(
                         eta_rfx=batch.get('eta_rfx'),
@@ -115,7 +115,7 @@ def run_required_benchmark(args: argparse.Namespace) -> None:
                             batch['n'].float(),
                             likelihood_family=likelihood_family,
                             map_refine=method != 'raw',
-                            **_methodKwargs(method),
+                            **_method_kwargs(method),
                             bernoulli_laplace_eb_diagnostics=(
                                 method in {'default', 'current', 'bernoulli_eb'}
                             ),
@@ -134,9 +134,9 @@ def run_required_benchmark(args: argparse.Namespace) -> None:
                                     'poisson_variational_gaussian_sigma_avg',
                                 }
                             ),
-                            **_bernoulliEbKwargs(method, args),
-                            **_normalEbKwargs(method, args),
-                            **_poissonEbKwargs(method, args),
+                            **_bernoulli_eb_kwargs(method, args),
+                            **_normal_eb_kwargs(method, args),
+                            **_poisson_eb_kwargs(method, args),
                             poisson_stage_timing=args.poisson_stage_timings,
                             **common,
                         )
@@ -157,7 +157,7 @@ def run_required_benchmark(args: argparse.Namespace) -> None:
 
 def _combos(args: argparse.Namespace, family: str) -> list[tuple[str, str, int]]:
     if args.combos:
-        return [_parseCombo(combo) for combo in args.combos]
+        return [_parse_combo(combo) for combo in args.combos]
     out = []
     for size in args.sizes:
         out.append((f'{size}-{family}-mixed', 'train', 2))
@@ -165,7 +165,7 @@ def _combos(args: argparse.Namespace, family: str) -> list[tuple[str, str, int]]
     return out
 
 
-def _parseCombo(combo: str) -> tuple[str, str, int]:
+def _parse_combo(combo: str) -> tuple[str, str, int]:
     parts = combo.split(':')
     if len(parts) not in {2, 3}:
         raise ValueError(f'combo must be data_id:partition[:n_epochs], got {combo!r}')
@@ -347,7 +347,7 @@ class _MetricStore:
         return ','.join(row)
 
 
-def _sliceBatch(batch: dict[str, torch.Tensor], n: int) -> dict[str, torch.Tensor]:
+def _slice_batch(batch: dict[str, torch.Tensor], n: int) -> dict[str, torch.Tensor]:
     out = {}
     B = batch['X'].shape[0]
     for key, value in batch.items():
@@ -358,7 +358,7 @@ def _sliceBatch(batch: dict[str, torch.Tensor], n: int) -> dict[str, torch.Tenso
     return out
 
 
-def _methodKwargs(method: str) -> dict[str, str | bool]:
+def _method_kwargs(method: str) -> dict[str, str | bool]:
     if method in {'default', 'current', 'poisson_latency'}:
         return {}
     if method == 'raw':
@@ -435,7 +435,7 @@ def _methodKwargs(method: str) -> dict[str, str | bool]:
     return {'bernoulli_laplace_eb': False}
 
 
-def _bernoulliEbKwargs(method: str, args: argparse.Namespace) -> dict[str, int | float | bool]:
+def _bernoulli_eb_kwargs(method: str, args: argparse.Namespace) -> dict[str, int | float | bool]:
     if method == 'bernoulli_eb':
         return {
             'bernoulli_laplace_eb_sigma_prior_cap': args.bernoulli_eb_sigma_prior_cap,
@@ -449,7 +449,7 @@ def _bernoulliEbKwargs(method: str, args: argparse.Namespace) -> dict[str, int |
     return {}
 
 
-def _normalEbKwargs(method: str, args: argparse.Namespace) -> dict[str, object]:
+def _normal_eb_kwargs(method: str, args: argparse.Namespace) -> dict[str, object]:
     if method not in {'default', 'current', 'normal_eb'}:
         return {}
     out = {
@@ -471,7 +471,7 @@ def _normalEbKwargs(method: str, args: argparse.Namespace) -> dict[str, object]:
     return out
 
 
-def _poissonEbKwargs(method: str, args: argparse.Namespace) -> dict[str, object]:
+def _poisson_eb_kwargs(method: str, args: argparse.Namespace) -> dict[str, object]:
     if method not in {
         'default',
         'current',

@@ -24,7 +24,7 @@ the same ground truth, on complementary quality dimensions:
   LOO-NLL ↓ leave-one-out predictive negative log-likelihood per dataset (γ table only).
 
 NUTS is scored on its converged subset only (% NUTS-converged per bin marks where the
-reference itself degrades); simulator-clipped datasets (utils.evaluation.simulatorClipped) are
+reference itself degrades); simulator-clipped datasets (utils.evaluation.simulator_clipped) are
 left out for every method.  All metrics reuse metabeta.evaluation functions verbatim; we
 only condition them on ρ / γ by restricting the active-parameter masks.
 
@@ -42,24 +42,24 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
-from metabeta.utils.dataloader import Collection, collateGrouped
-from metabeta.utils.evaluation import nutsConverged, simulatorClipped, subsetProposal
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.dataloader import Collection, collate_grouped
+from metabeta.utils.evaluation import nuts_converged, simulator_clipped, subset_proposal
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, CHECKPOINT_DIR
 from metabeta.utils.posterior_eval import (
     fit2proposal,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
 )
 from metabeta.utils.results import Proposal
-from metabeta.evaluation.intervals import getCredibleIntervals
-from metabeta.evaluation.point import getPointEstimates
+from metabeta.evaluation.intervals import get_credible_intervals
+from metabeta.evaluation.point import get_point_estimates
 from metabeta.evaluation.summary import EvaluationSummary
 
 # condition_number.py sits in this directory (on sys.path[0] at run time).
@@ -77,7 +77,7 @@ GAMMA_EDGES = [0.0, 2.0, 4.0, 8.0, np.inf]
 ECE_ALPHAS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
 COV90_ALPHA = 0.1
 EPS = 1e-6
-SCORE_CHUNK = 64  # datasets per credible-interval pass (see _entriesChunked)
+SCORE_CHUNK = 64  # datasets per credible-interval pass (see _entries_chunked)
 
 MB_LABEL, IMH_LABEL, NUTS_LABEL = 'MB', 'MB+IMH', 'NUTS'
 
@@ -86,7 +86,7 @@ MB_LABEL, IMH_LABEL, NUTS_LABEL = 'MB', 'MB+IMH', 'NUTS'
 # Data-to-parameter ratios
 
 
-def perGroupRho(batch: dict[str, torch.Tensor]) -> np.ndarray:
+def per_group_rho(batch: dict[str, torch.Tensor]) -> np.ndarray:
     """ρ = n_i / (d + q) for every (dataset, group); NaN off active groups.  Returns (B, m)."""
     mask_n = batch['mask_n']
     npg = mask_n.sum(-1).float()
@@ -103,7 +103,7 @@ def perGroupRho(batch: dict[str, torch.Tensor]) -> np.ndarray:
     return rho
 
 
-def datasetGamma(batch: dict[str, torch.Tensor], count: str, lf: int) -> np.ndarray:
+def dataset_gamma(batch: dict[str, torch.Tensor], count: str, lf: int) -> np.ndarray:
     """γ = N / p per dataset.  count='all' (every RE free) or 'pop' (population params only)."""
     mask_n = batch['mask_n']
     B = mask_n.shape[0]
@@ -126,10 +126,10 @@ def datasetGamma(batch: dict[str, torch.Tensor], count: str, lf: int) -> np.ndar
     return (N / p.clamp_min(1.0)).numpy()
 
 
-def datasetRho(batch: dict[str, torch.Tensor]) -> np.ndarray:
+def dataset_rho(batch: dict[str, torch.Tensor]) -> np.ndarray:
     """Per-dataset summary of local scarcity: the median active-group ρ.  Returns (B,)."""
     with np.errstate(invalid='ignore'):
-        return np.nanmedian(perGroupRho(batch), axis=1)
+        return np.nanmedian(per_group_rho(batch), axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +140,7 @@ def _flat(t: torch.Tensor, mask: torch.Tensor) -> np.ndarray:
     return t[mask].numpy()
 
 
-def _insideStack(cis, key, gt, mask, unsqueeze: bool) -> np.ndarray:
+def _inside_stack(cis, key, gt, mask, unsqueeze: bool) -> np.ndarray:
     """(E, A) 0/1 inside-CI indicators over active entries for the EACE grid."""
     cols = []
     for a in ECE_ALPHAS:
@@ -154,16 +154,16 @@ def _cov90(cis, key, gt, mask, unsqueeze: bool) -> np.ndarray:
     return _flat((ci[..., 0, :] - EPS <= gt) & (gt <= ci[..., 1, :] + EPS), mask).astype(float)
 
 
-def localEntries(proposal, batch, conv: np.ndarray) -> dict[str, np.ndarray]:
+def local_entries(proposal, batch, conv: np.ndarray) -> dict[str, np.ndarray]:
     """Per active random-effect entry: inside/α (E,A), sq-error, gt, ρ, conv."""
     mask_mq = batch['mask_mq'].bool()
     gt = batch['rfx']
-    est = getPointEstimates(proposal, 'mean')['rfx']
-    cis = getCredibleIntervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
-    rho = np.broadcast_to(perGroupRho(batch)[:, :, None], mask_mq.shape)[mask_mq.numpy()]
+    est = get_point_estimates(proposal, 'mean')['rfx']
+    cis = get_credible_intervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
+    rho = np.broadcast_to(per_group_rho(batch)[:, :, None], mask_mq.shape)[mask_mq.numpy()]
     cnv = np.broadcast_to(conv[:, None, None], mask_mq.shape)[mask_mq.numpy()]
     return {
-        'inside': _insideStack(cis, 'rfx', gt, mask_mq, False),
+        'inside': _inside_stack(cis, 'rfx', gt, mask_mq, False),
         'cov90': _cov90(cis, 'rfx', gt, mask_mq, False),
         'se': _flat((est - gt).square(), mask_mq),
         'gt': _flat(gt, mask_mq),
@@ -172,11 +172,11 @@ def localEntries(proposal, batch, conv: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
-def globalEntries(proposal, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarray]:
+def global_entries(proposal, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarray]:
     """Per active global-parameter entry (ffx, σ_rfx, σ_ε): inside/α, sq-error, gt, γ, ptype, conv."""
-    est = getPointEstimates(proposal, 'mean')
-    cis = getCredibleIntervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
-    gamma = datasetGamma(batch, 'all', lf)
+    est = get_point_estimates(proposal, 'mean')
+    cis = get_credible_intervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
+    gamma = dataset_gamma(batch, 'all', lf)
     B = batch['ffx'].shape[0]
     specs = [
         ('ffx', 0, batch['ffx'], batch['mask_d'].bool(), False),
@@ -196,7 +196,7 @@ def globalEntries(proposal, batch, conv: np.ndarray, lf: int) -> dict[str, np.nd
     cols = {k: [] for k in ('inside', 'cov90', 'se', 'gt', 'ratio', 'ptype', 'conv')}
     for name, pid, gt, mask, unsq in specs:
         e = est['sigma_eps'].unsqueeze(-1) if name == 'sigma_eps' else est[name]
-        cols['inside'].append(_insideStack(cis, name, gt, mask, unsq))
+        cols['inside'].append(_inside_stack(cis, name, gt, mask, unsq))
         cols['cov90'].append(_cov90(cis, name, gt, mask, unsq))
         cols['se'].append(_flat((e - gt).square(), mask))
         cols['gt'].append(_flat(gt, mask))
@@ -206,11 +206,11 @@ def globalEntries(proposal, batch, conv: np.ndarray, lf: int) -> dict[str, np.nd
     return {k: np.concatenate(v, axis=0) for k, v in cols.items()}
 
 
-def _entriesChunked(
+def _entries_chunked(
     fn, proposal: Proposal, batch: dict, conv: np.ndarray, keep: np.ndarray, *args
 ) -> dict:
-    """``fn`` (localEntries / globalEntries) over chunks of SCORE_CHUNK datasets, concatenated,
-    for the datasets ``keep`` selects. getCredibleIntervals sorts a copy of every draw tensor
+    """``fn`` (local_entries / global_entries) over chunks of SCORE_CHUNK datasets, concatenated,
+    for the datasets ``keep`` selects. get_credible_intervals sorts a copy of every draw tensor
     (values + int64 indices); over all 512 datasets at 4000 draws that alone is ~20 GiB per call
     at huge."""
     B = len(conv)
@@ -225,13 +225,13 @@ def _entriesChunked(
             k: v[i:j][rows] if torch.is_tensor(v) and v.shape[:1] == (B,) else v
             for k, v in batch.items()
         }
-        parts.append(fn(subsetProposal(proposal.slice_b(i, j), sel), sub, conv[i:j][sel], *args))
+        parts.append(fn(subset_proposal(proposal.slice_b(i, j), sel), sub, conv[i:j][sel], *args))
     return {k: np.concatenate([part[k] for part in parts]) for k in parts[0]}
 
 
-def _sliceDraws(p: Proposal, s: int) -> Proposal:
+def _slice_draws(p: Proposal, s: int) -> Proposal:
     """Proposal restricted to its first ``s`` draws (samples only; fit proposals carry no
-    log_prob, so this mirrors fit2proposal rather than posterior_eval._sliceSamples)."""
+    log_prob, so this mirrors fit2proposal rather than posterior_eval._slice_samples)."""
     data = {
         'global': {'samples': p.samples_g[:, :s].contiguous()},
         'local': {'samples': p.samples_l[:, :, :s].contiguous()},
@@ -240,7 +240,7 @@ def _sliceDraws(p: Proposal, s: int) -> Proposal:
     return Proposal(data, has_sigma_eps=p.has_sigma_eps, d_corr=p.d_corr, corr_rfx=corr)
 
 
-def _nutsSummary(data_path: Path, prop, batch, lf: int, chunk: int):
+def _nuts_summary(data_path: Path, prop, batch, lf: int, chunk: int):
     """NUTS LOO is checkpoint-independent and already cached full-set as summary_test_nuts2.pt;
     load it directly (25 min/size to recompute) and only fall back to computing if absent."""
     p = data_path.parent / 'summary_test_nuts2.pt'
@@ -253,16 +253,16 @@ def _nutsSummary(data_path: Path, prop, batch, lf: int, chunk: int):
             logger.warning('%s: NUTS summary length mismatch - recomputing', p)
         except (KeyError, ValueError, RuntimeError) as exc:
             logger.warning('%s: NUTS summary load failed (%s) - recomputing', p, exc)
-    return loadOrComputeSummary(
+    return load_or_compute_summary(
         prop, batch, data_path, 'nuts2', None, lf, True, summary_chunk_size=chunk
     )
 
 
-def datasetLoo(summary, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarray]:
+def dataset_loo(summary, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarray]:
     """Per-dataset LOO predictive NLL, with the dataset's γ and NUTS-converged flag."""
     return {
         'loo': summary.per_dataset.loo_nll.float().numpy(),
-        'ratio': datasetGamma(batch, 'all', lf),
+        'ratio': dataset_gamma(batch, 'all', lf),
         'conv': conv.astype(bool),
     }
 
@@ -285,7 +285,7 @@ def _nrmse(se: np.ndarray, gt: np.ndarray) -> float:
     return float(np.sqrt(se.mean()) / sd) if sd > 0 else float('nan')
 
 
-def _nrmseByType(e: dict[str, np.ndarray], sel: np.ndarray) -> float:
+def _nrmse_by_type(e: dict[str, np.ndarray], sel: np.ndarray) -> float:
     vals = [
         _nrmse(e['se'][sel & (e['ptype'] == pid)], e['gt'][sel & (e['ptype'] == pid)])
         for pid in np.unique(e['ptype'][sel])
@@ -294,7 +294,7 @@ def _nrmseByType(e: dict[str, np.ndarray], sel: np.ndarray) -> float:
     return float(np.mean(vals)) if vals else float('nan')
 
 
-def binnedRows(
+def binned_rows(
     methods: dict[str, dict],
     loos: dict[str, dict] | None,
     edges: list[float],
@@ -325,7 +325,7 @@ def binnedRows(
             loo_bin = np.isfinite(loo_ratio) & (loo_ratio >= lo) & (loo_ratio < hi)
         for j, (label, e) in enumerate(methods.items()):
             sel = (in_bin & e['conv'].astype(bool)) if label == NUTS_LABEL else in_bin
-            nrmse = _nrmseByType(e, sel) if is_global else _nrmse(e['se'][sel], e['gt'][sel])
+            nrmse = _nrmse_by_type(e, sel) if is_global else _nrmse(e['se'][sel], e['gt'][sel])
             loo_val = float('nan')
             if loo_bin is not None and label in loos:
                 ld = loos[label]
@@ -334,7 +334,7 @@ def binnedRows(
                 loo_val = float(np.nanmean(vals)) if len(vals) else float('nan')
             rows.append(
                 {
-                    'bin': _edgeLabel(lo, hi),
+                    'bin': _edge_label(lo, hi),
                     'first': j == 0,
                     'method': label,
                     'n': n,
@@ -348,12 +348,12 @@ def binnedRows(
     return rows
 
 
-def _edgeLabel(lo: float, hi: float) -> str:
+def _edge_label(lo: float, hi: float) -> str:
     fmt = lambda x: '∞' if x == np.inf else f'{x:g}'
     return f'[{fmt(lo)},{fmt(hi)})'
 
 
-def renderMetricMd(
+def render_metric_md(
     rows: list[dict], ratio_name: str, count_label: str, with_loo: bool, dp: int = 3
 ) -> str:
     headers = [
@@ -378,7 +378,7 @@ def renderMetricMd(
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def renderMetricTex(
+def render_metric_tex(
     rows: list[dict], ratio_name: str, unit_tex: str, with_loo: bool, dp: int = 3
 ) -> str:
     fmt = lambda v: r'\textrm{NA}' if (v is None or v != v) else f'${v:.{dp}f}$'
@@ -410,8 +410,8 @@ def renderMetricTex(
 # Distribution tables
 
 
-def distributionTable(per_size: dict[str, np.ndarray], edges: list[float], unit_label: str) -> str:
-    labels = [_edgeLabel(lo, hi) for lo, hi in zip(edges[:-1], edges[1:])]
+def distribution_table(per_size: dict[str, np.ndarray], edges: list[float], unit_label: str) -> str:
+    labels = [_edge_label(lo, hi) for lo, hi in zip(edges[:-1], edges[1:])]
     sizes = [s for s in DEFAULT_SIZES if s in per_size]
     pooled = np.concatenate([per_size[s] for s in sizes]) if sizes else np.empty(0)
     rows = []
@@ -433,14 +433,14 @@ def distributionTable(per_size: dict[str, np.ndarray], edges: list[float], unit_
 # Per-size collection
 
 
-def _loadFit(data_path: Path, B: int, max_d: int, max_q: int) -> dict:
+def _load_fit(data_path: Path, B: int, max_d: int, max_q: int) -> dict:
     # only the NUTS draws are scored; the ADVI and Laplace rfx draws are 15 GiB each (float64)
     # at huge, so their fit files are not loaded
     col_fit = Collection(data_path, permute=False, max_d=max_d, max_q=max_q, fits=('nuts2',))
-    return collateGrouped([col_fit[i] for i in range(B)])
+    return collate_grouped([col_fit[i] for i in range(B)])
 
 
-def collectSize(cfg, size: str, device: torch.device) -> dict | None:
+def collect_size(cfg, size: str, device: torch.device) -> dict | None:
     family = cfg.family
     data_id = f'{size}-{family}-sampled'
     if family not in SIZE_MODELS or size not in SIZE_MODELS[family]:
@@ -456,32 +456,32 @@ def collectSize(cfg, size: str, device: torch.device) -> dict | None:
     if cfg.distribution_only:
         col = Collection(data_path, permute=False)
         B = len(col)
-        batch = collateGrouped([col[i] for i in range(B)])
+        batch = collate_grouped([col[i] for i in range(B)])
         return {
             'size': size,
-            'grp_rho': perGroupRho(batch)[batch['mask_n'].any(-1).numpy()],
-            'gamma_all': datasetGamma(batch, 'all', lf),
+            'grp_rho': per_group_rho(batch)[batch['mask_n'].any(-1).numpy()],
+            'gamma_all': dataset_gamma(batch, 'all', lf),
         }
 
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     max_d, max_q, lf = model_cfg.max_d, model_cfg.max_q, model_cfg.likelihood_family
     col = Collection(data_path, permute=False, max_d=max_d, max_q=max_q)
     B = len(col)
-    batch = collateGrouped([col[i] for i in range(B)])
+    batch = collate_grouped([col[i] for i in range(B)])
 
     # The NUTS draws of the fit file are held in RAM twice (Collection, then collation): read it
     # here for the convergence mask only, and again just for the NUTS scoring.
-    fit_batch = _loadFit(data_path, B, max_d, max_q)
-    conv = nutsConverged(fit_batch, 'nuts2')
+    fit_batch = _load_fit(data_path, B, max_d, max_q)
+    conv = nuts_converged(fit_batch, 'nuts2')
     conv = np.ones(B, dtype=bool) if conv is None else conv.astype(bool)
     del fit_batch
     # where the simulator clipped (Poisson) the reference fits another likelihood: leave out
-    keep = ~simulatorClipped(data_path)
+    keep = ~simulator_clipped(data_path)
 
     group_active = batch['mask_n'].any(-1).numpy() & keep[:, None]  # (B, m)
-    grp_rho = perGroupRho(batch)[group_active]  # per active group
+    grp_rho = per_group_rho(batch)[group_active]  # per active group
     grp_conv = np.broadcast_to(conv[:, None], group_active.shape)[group_active]
-    gamma_all = datasetGamma(batch, 'all', lf)[keep]  # per dataset
+    gamma_all = dataset_gamma(batch, 'all', lf)[keep]  # per dataset
 
     out = {
         'size': size,
@@ -495,15 +495,15 @@ def collectSize(cfg, size: str, device: torch.device) -> dict | None:
 
     def score(label: str, prop: Proposal, method_name: str) -> None:
         out['methods'][label] = {
-            'local': _entriesChunked(localEntries, prop, batch, conv, keep),
-            'global': _entriesChunked(globalEntries, prop, batch, conv, keep, lf),
+            'local': _entries_chunked(local_entries, prop, batch, conv, keep),
+            'global': _entries_chunked(global_entries, prop, batch, conv, keep, lf),
         }
         if not cfg.predictive:
             return
         if label == NUTS_LABEL:
-            summary = _nutsSummary(data_path, prop, batch, lf, cfg.summary_chunk_size)
+            summary = _nuts_summary(data_path, prop, batch, lf, cfg.summary_chunk_size)
         else:
-            summary = loadOrComputeSummary(
+            summary = load_or_compute_summary(
                 prop,
                 batch,
                 data_path,
@@ -517,10 +517,10 @@ def collectSize(cfg, size: str, device: torch.device) -> dict | None:
                 seed=cfg.seed,
                 summary_chunk_size=cfg.summary_chunk_size,
             )
-        loo = datasetLoo(summary, batch, conv, lf)
+        loo = dataset_loo(summary, batch, conv, lf)
         out['loos'][label] = {k: v[keep] for k, v in loo.items()}
 
-    proposal_mb, _ = loadOrSampleMB(
+    proposal_mb, _ = load_or_sample_mb(
         model,
         batch,
         data_path,
@@ -536,10 +536,10 @@ def collectSize(cfg, size: str, device: torch.device) -> dict | None:
     # Refinement, LOO-NLL and metrics all operate in the original (rescaled) space.
     sd_y = batch['sd_y']
     proposal_mb.rescale(sd_y)
-    batch = rescaleData(batch)
+    batch = rescale_data(batch)
 
-    imh_method = posthocDefaults(lf)[0]  # imhMarginal (Normal) / imhPM (Bernoulli/Poisson)
-    proposal_imh, _ = loadOrRefine(
+    imh_method = posthoc_defaults(lf)[0]  # imhMarginal (Normal) / imhPM (Bernoulli/Poisson)
+    proposal_imh, _ = load_or_refine(
         imh_method,
         proposal_mb,
         batch,
@@ -560,21 +560,21 @@ def collectSize(cfg, size: str, device: torch.device) -> dict | None:
     score(IMH_LABEL, proposal_imh, imh_method)
     del proposal_imh
 
-    proposal_nuts = fit2proposal(_loadFit(data_path, B, max_d, max_q), 'nuts2')
+    proposal_nuts = fit2proposal(_load_fit(data_path, B, max_d, max_q), 'nuts2')
     # NUTS stores 8000 draws; subsample to n_samples draws, ample for coverage/quantiles/means.
     if proposal_nuts.n_samples > cfg.n_samples:
-        proposal_nuts = _sliceDraws(proposal_nuts, cfg.n_samples)
+        proposal_nuts = _slice_draws(proposal_nuts, cfg.n_samples)
     proposal_nuts.rescale(sd_y)
     score(NUTS_LABEL, proposal_nuts, 'nuts2')
     return out
 
 
-def _poolMethod(per: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
+def _pool_method(per: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
     parts = [r['methods'][label][kind] for r in per]
     return {sk: np.concatenate([p[sk] for p in parts]) for sk in parts[0]}
 
 
-def _poolLoo(per: list[dict], label: str) -> dict[str, np.ndarray]:
+def _pool_loo(per: list[dict], label: str) -> dict[str, np.ndarray]:
     parts = [r['loos'][label] for r in per if label in r['loos']]
     return {sk: np.concatenate([p[sk] for p in parts]) for sk in parts[0]}
 
@@ -608,22 +608,22 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     tag = f'{cfg.family}_sampled'
 
-    per = [r for r in (collectSize(cfg, s, device) for s in cfg.sizes) if r is not None]
+    per = [r for r in (collect_size(cfg, s, device) for s in cfg.sizes) if r is not None]
     if not per:
         logger.error('No sizes evaluated.')
         return
 
     md = [f'# Data-poverty posterior quality ({tag})\n']
 
-    dist_rho = distributionTable({r['size']: r['grp_rho'] for r in per}, RHO_EDGES, '# groups')
-    dist_gamma = distributionTable(
+    dist_rho = distribution_table({r['size']: r['grp_rho'] for r in per}, RHO_EDGES, '# groups')
+    dist_gamma = distribution_table(
         {r['size']: r['gamma_all'] for r in per}, GAMMA_EDGES, '# datasets'
     )
     legend = (
@@ -648,10 +648,10 @@ def main() -> None:
 
     if not cfg.distribution_only:
         labels = [MB_LABEL, IMH_LABEL, NUTS_LABEL]
-        local = {lab: _poolMethod(per, lab, 'local') for lab in labels}
-        glob = {lab: _poolMethod(per, lab, 'global') for lab in labels}
+        local = {lab: _pool_method(per, lab, 'local') for lab in labels}
+        glob = {lab: _pool_method(per, lab, 'global') for lab in labels}
         loos = (
-            {lab: _poolLoo(per, lab) for lab in labels}
+            {lab: _pool_loo(per, lab) for lab in labels}
             if cfg.predictive and per[0]['loos']
             else None
         )
@@ -660,12 +660,12 @@ def main() -> None:
         grp_conv = np.concatenate([r['grp_conv'] for r in per])
         ds_gamma = np.concatenate([r['gamma_all'] for r in per])
         ds_conv = np.concatenate([r['ds_conv'] for r in per])
-        rows_local = binnedRows(local, None, RHO_EDGES, False, grp_rho, grp_conv)
-        rows_global = binnedRows(glob, loos, GAMMA_EDGES, True, ds_gamma, ds_conv)
-        tbl_local = renderMetricMd(
+        rows_local = binned_rows(local, None, RHO_EDGES, False, grp_rho, grp_conv)
+        rows_global = binned_rows(glob, loos, GAMMA_EDGES, True, ds_gamma, ds_conv)
+        tbl_local = render_metric_md(
             rows_local, 'ρ = n_i/(d+q)', '# groups', with_loo=False, dp=cfg.decimals
         )
-        tbl_global = renderMetricMd(
+        tbl_global = render_metric_md(
             rows_global, 'γ = n/p_all', '# datasets', with_loo=loos is not None, dp=cfg.decimals
         )
 
@@ -686,11 +686,11 @@ def main() -> None:
             '',
         ]
         (outdir / f'data_poverty_{tag}.tex').write_text(
-            renderMetricTex(
+            render_metric_tex(
                 rows_local, r'$\rho=n_i/(d+q)$', r'\#\mathrm{grp}', with_loo=False, dp=cfg.decimals
             )
             + '\n\n'
-            + renderMetricTex(
+            + render_metric_tex(
                 rows_global,
                 r'$\gamma=n/p$',
                 r'\#\mathrm{ds}',

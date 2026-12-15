@@ -24,7 +24,7 @@ exact and any metabeta-NUTS gap isolates the amortization error. Two axes:
 
 Normal outcomes are re-standardized to unit SD exactly as in Simulator.sample (scale
 parameters and hyperparameters divided by sd(y)). Datasets come from the fixed permutation
-of likelihood_misspec.selectIndices, restricted to datasets with a continuous predictor.
+of likelihood_misspec.select_indices, restricted to datasets with a continuous predictor.
 The baseline {size}-{fam}-stressbase holds the selected datasets with their nuts2 fits
 sliced from the source (no refits); every other dir gets test.npz and config.yaml only.
 
@@ -45,17 +45,17 @@ from likelihood_misspec import (
     FAMILY_IDS,
     FIT_PREFIXES,
     STAT_KEYS,
-    _rescaleDataset,
-    copyReferenceFit,
-    linearPredictorPadded,
+    _rescale_dataset,
+    copy_reference_fit,
+    linear_predictor_padded,
 )
 from metabeta.simulation.simulator import SCALE_PARAMS, simulate
-from metabeta.utils.constants import hasSigmaEps
-from metabeta.utils.families import simulateYNp
-from metabeta.utils.preprocessing import checkBinary
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.constants import has_sigma_eps
+from metabeta.utils.families import simulate_y_np
+from metabeta.utils.preprocessing import check_binary
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.experiments import DATA_DIR
-from metabeta.utils.fits import REFERENCE_TAG, availableFits, fitPath
+from metabeta.utils.fits import REFERENCE_TAG, available_fits, fit_path
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ SCALE_LEVELS: dict[str, list[float]] = {
 }
 
 
-def levelTag(axis: str, level: float) -> str:
+def level_tag(axis: str, level: float) -> str:
     if axis == 'leverage':
         return f'lev{int(level)}'
     digits = f'{level:g}'.replace('0.', '').replace('.', '')
@@ -78,8 +78,8 @@ def levelTag(axis: str, level: float) -> str:
 
 def conditions(family: str) -> list[tuple[str, str, float]]:
     """(ds_type tag, axis, level) for one family."""
-    out = [(levelTag('leverage', k), 'leverage', float(k)) for k in LEVERAGE_LEVELS]
-    out += [(levelTag('scale', s), 'scale', s) for s in SCALE_LEVELS[family]]
+    out = [(level_tag('leverage', k), 'leverage', float(k)) for k in LEVERAGE_LEVELS]
+    out += [(level_tag('scale', s), 'scale', s) for s in SCALE_LEVELS[family]]
     return out
 
 
@@ -102,18 +102,18 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def continuousColumns(batch: dict[str, np.ndarray], i: int) -> np.ndarray:
+def continuous_columns(batch: dict[str, np.ndarray], i: int) -> np.ndarray:
     """Indices of dataset ``i``'s non-binary predictor columns (the intercept excluded)."""
     n, d = int(batch['n'][i]), int(batch['d'][i])
-    binary = checkBinary(batch['X'][i, :n, 1:d], axis=0)
+    binary = check_binary(batch['X'][i, :n, 1:d], axis=0)
     return np.flatnonzero(~binary) + 1
 
 
-def selectIndices(source: dict[str, np.ndarray], n_datasets: int, seed: int) -> np.ndarray:
+def select_indices(source: dict[str, np.ndarray], n_datasets: int, seed: int) -> np.ndarray:
     """First ``n_datasets`` of likelihood_misspec's permutation that have a continuous predictor."""
     B = source['y'].shape[0]
     order = np.random.default_rng(seed).permutation(B)
-    eligible = [j for j in order if continuousColumns(source, j).size > 0]
+    eligible = [j for j in order if continuous_columns(source, j).size > 0]
     if len(eligible) < n_datasets:
         raise ValueError(f'only {len(eligible)} of {B} datasets have a continuous predictor')
     return np.array(eligible[:n_datasets])
@@ -124,50 +124,50 @@ def selectIndices(source: dict[str, np.ndarray], n_datasets: int, seed: int) -> 
 # ---------------------------------------------------------------------------
 
 
-def standardizeOutcome(batch: dict[str, np.ndarray], i: int, y: np.ndarray) -> np.ndarray:
+def standardize_outcome(batch: dict[str, np.ndarray], i: int, y: np.ndarray) -> np.ndarray:
     """Unit-SD outcome with the dataset's scale (hyper)parameters divided accordingly."""
     sd = max(float(y.std()), 1e-6)
-    _rescaleDataset(batch, i, sd)
+    _rescale_dataset(batch, i, sd)
     return y / sd
 
 
-def leveragePoint(
+def leverage_point(
     batch: dict[str, np.ndarray], i: int, row: int, k: float, lf: int, rng: np.random.Generator
 ) -> tuple[int, int]:
     """Set x_ij = +-k on row ``row`` and the last continuous column; redraw y_i only."""
     n, q = int(batch['n'][i]), int(batch['q'][i])
-    col = int(continuousColumns(batch, i)[-1])
+    col = int(continuous_columns(batch, i)[-1])
     coef = float(batch['ffx'][i, col])
     if col < q:
         coef += float(batch['rfx'][i, int(batch['groups'][i, row]), col])
     sign = -1 if coef > 0 else 1
     y = batch['y'][i, :n].astype(np.float64)
-    if hasSigmaEps(lf):
-        eps = y - linearPredictorPadded(batch, i)
+    if has_sigma_eps(lf):
+        eps = y - linear_predictor_padded(batch, i)
     batch['X'][i, row, col] = sign * k
-    eta = linearPredictorPadded(batch, i)
-    if hasSigmaEps(lf):
+    eta = linear_predictor_padded(batch, i)
+    if has_sigma_eps(lf):
         y = eta + eps
-        y = standardizeOutcome(batch, i, y)
+        y = standardize_outcome(batch, i, y)
     else:
-        y[row] = simulateYNp(rng, eta[row : row + 1], 0.0, lf)[0]
+        y[row] = simulate_y_np(rng, eta[row : row + 1], 0.0, lf)[0]
     batch['y'][i, :n] = y.astype(batch['y'].dtype)
     return col, sign
 
 
-def scaleLinearPredictor(
+def scale_linear_predictor(
     batch: dict[str, np.ndarray], i: int, level: float, lf: int, rng: np.random.Generator
 ) -> float:
     """Bernoulli: sd(eta) = level; Gaussian: R^2 = level. Returns the realized value."""
     n, d, q = int(batch['n'][i]), int(batch['d'][i]), int(batch['q'][i])
-    eta = linearPredictorPadded(batch, i)
-    if hasSigmaEps(lf):
+    eta = linear_predictor_padded(batch, i)
+    if has_sigma_eps(lf):
         signal_var = float(eta.var())
         sigma_old = float(batch['sigma_eps'][i])
         sigma_new = float(np.sqrt(signal_var * (1.0 - level) / level))
         eps = (batch['y'][i, :n].astype(np.float64) - eta) * (sigma_new / sigma_old)
         batch['sigma_eps'][i] = sigma_new
-        y = standardizeOutcome(batch, i, eta + eps)
+        y = standardize_outcome(batch, i, eta + eps)
         realized = 1.0 - float(batch['sigma_eps'][i]) ** 2
     else:
         scale = level / float(eta.std())
@@ -176,7 +176,7 @@ def scaleLinearPredictor(
         params = {'ffx': batch['ffx'][i, :d], 'rfx': batch['rfx'][i, :, :q]}
         obs = {'X': batch['X'][i, :n, :d], 'groups': batch['groups'][i, :n].astype(np.int64)}
         y = simulate(rng, params, obs, lf)
-        realized = float(linearPredictorPadded(batch, i).std())
+        realized = float(linear_predictor_padded(batch, i).std())
     batch['y'][i, :n] = y.astype(batch['y'].dtype)
     return realized
 
@@ -199,12 +199,12 @@ def regenerate(
     records: dict[str, list] = {'row': [], 'col': [], 'sign': []} if axis == 'leverage' else {'realized': []}
     for i in range(B):
         if axis == 'leverage':
-            col, sign = leveragePoint(batch, i, rows[i], level, lf, rng)
+            col, sign = leverage_point(batch, i, rows[i], level, lf, rng)
             records['row'].append(rows[i])
             records['col'].append(col)
             records['sign'].append(sign)
         else:
-            records['realized'].append(scaleLinearPredictor(batch, i, level, lf, rng))
+            records['realized'].append(scale_linear_predictor(batch, i, level, lf, rng))
     return records
 
 
@@ -213,7 +213,7 @@ def regenerate(
 # ---------------------------------------------------------------------------
 
 
-def writeConfig(
+def write_config(
     src_dir: Path,
     out_dir: Path,
     data_id: str,
@@ -238,9 +238,9 @@ def writeConfig(
         yaml.safe_dump(cfg, f, sort_keys=False)
 
 
-def clearStaleFits(out_dir: Path, data_id: str) -> None:
+def clear_stale_fits(out_dir: Path, data_id: str) -> None:
     """Regenerated data invalidate every fit of the previous data in ``out_dir``."""
-    stale = [fitPath(out_dir / 'test.npz', t) for t in availableFits(out_dir / 'test.npz')]
+    stale = [fit_path(out_dir / 'test.npz', t) for t in available_fits(out_dir / 'test.npz')]
     stale += sorted((out_dir / 'fits').glob('*.npz'))
     for p in stale:
         p.unlink()
@@ -248,17 +248,17 @@ def clearStaleFits(out_dir: Path, data_id: str) -> None:
         logger.warning('%s: removed %d stale fit file(s)', data_id, len(stale))
 
 
-def generateFamily(cfg: argparse.Namespace, family: str) -> list[str]:
+def generate_family(cfg: argparse.Namespace, family: str) -> list[str]:
     """Write the baseline and condition dirs for one family; returns the data ids."""
     src_id = f'{cfg.size}-{family}-sampled'
     src_dir = DATA_DIR / src_id
     test_path = src_dir / 'test.npz'
-    if not test_path.exists() or not fitPath(test_path, REFERENCE_TAG).exists():
+    if not test_path.exists() or not fit_path(test_path, REFERENCE_TAG).exists():
         logger.warning('%s: test.npz or its %s fit missing - skipping', src_id, REFERENCE_TAG)
         return []
     with np.load(test_path, allow_pickle=True) as z:
         source = {k: z[k] for k in z.files}
-    idx = selectIndices(source, cfg.n_datasets, cfg.seed)
+    idx = select_indices(source, cfg.n_datasets, cfg.seed)
     # 200-offset on the family token keeps streams disjoint from the misspec scripts
     rng_rows = np.random.default_rng([cfg.seed, 200 + FAMILY_IDS[family]])
     rows = [int(rng_rows.integers(int(source['n'][j]))) for j in idx]
@@ -271,8 +271,8 @@ def generateFamily(cfg: argparse.Namespace, family: str) -> list[str]:
     else:
         base_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(base_dir / 'test.npz', **{k: v[idx] for k, v in source.items()})
-        copyReferenceFit(test_path, base_dir / 'test.npz', idx)
-        writeConfig(src_dir, base_dir, base_id, idx, cfg.seed, 'none', 0.0, {})
+        copy_reference_fit(test_path, base_dir / 'test.npz', idx)
+        write_config(src_dir, base_dir, base_id, idx, cfg.seed, 'none', 0.0, {})
         logger.info('%s: baseline written (%d datasets)', base_id, len(idx))
 
     for cond_pos, (tag, axis, level) in enumerate(conditions(family)):
@@ -283,7 +283,7 @@ def generateFamily(cfg: argparse.Namespace, family: str) -> list[str]:
             logger.info('%s: exists - skipping (use --overwrite)', data_id)
             continue
         if out_dir.exists():
-            clearStaleFits(out_dir, data_id)
+            clear_stale_fits(out_dir, data_id)
         batch = {
             k: v[idx].copy()
             for k, v in source.items()
@@ -293,7 +293,7 @@ def generateFamily(cfg: argparse.Namespace, family: str) -> list[str]:
         records = regenerate(batch, family, axis, level, rows, rng)
         out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_dir / 'test.npz', **batch)
-        writeConfig(src_dir, out_dir, data_id, idx, cfg.seed, axis, level, records)
+        write_config(src_dir, out_dir, data_id, idx, cfg.seed, axis, level, records)
         logger.info('%s: written (%s %g, %d datasets)', data_id, axis, level, len(idx))
     return created
 
@@ -303,7 +303,7 @@ def generateFamily(cfg: argparse.Namespace, family: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def printCommands(families: list[str], size: str, n_datasets: int) -> None:
+def print_commands(families: list[str], size: str, n_datasets: int) -> None:
     for family in families:
         for tag, _, _ in conditions(family):
             print(
@@ -321,13 +321,13 @@ def printCommands(families: list[str], size: str, n_datasets: int) -> None:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     if cfg.print_commands:
-        printCommands(cfg.families, cfg.size, cfg.n_datasets)
+        print_commands(cfg.families, cfg.size, cfg.n_datasets)
         return
     created = []
     for family in cfg.families:
-        created += generateFamily(cfg, family)
+        created += generate_family(cfg, family)
     if not created:
         logger.error('No data dirs generated.')
         return
@@ -335,7 +335,7 @@ def main() -> None:
     for data_id in created:
         print(f'  {data_id}')
     print('\nNUTS fit campaign (the baseline dirs carry their fits):')
-    printCommands(cfg.families, cfg.size, cfg.n_datasets)
+    print_commands(cfg.families, cfg.size, cfg.n_datasets)
 
 
 if __name__ == '__main__':

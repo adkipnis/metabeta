@@ -24,19 +24,19 @@ from tqdm import tqdm
 
 from metabeta.models.approximator import Approximator
 from metabeta.utils.config import (
-    assimilateConfig,
-    loadDataConfig,
+    assimilate_config,
+    load_data_config,
 )
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.evaluation import Proposal, concatProposalsBatch, dictMean
-from metabeta.utils.device import setDevice
-from metabeta.utils.names import datasetFilename
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.moe import moeEstimate, multiCheckpointEstimate
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
-from metabeta.evaluation.summary import getSummary
-from metabeta.utils.experiments import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR, loadApproximator
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.evaluation import Proposal, concat_proposals_batch, dict_mean
+from metabeta.utils.device import set_device
+from metabeta.utils.names import dataset_filename
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.moe import moe_estimate, multi_checkpoint_estimate
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
+from metabeta.evaluation.summary import get_summary
+from metabeta.utils.experiments import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR, load_approximator
 
 OUT_DIR = RESULTS_DIR
 
@@ -45,9 +45,9 @@ DEFAULT_KS = [0, 3, 7]
 
 # (display name, extractor, higher_is_better)
 METRICS = [
-    ('R', lambda s: dictMean(s.aggregated.corr), True),
-    ('NRMSE', lambda s: dictMean(s.aggregated.nrmse), False),
-    ('ECE', lambda s: dictMean(s.aggregated.ece), 'abs'),
+    ('R', lambda s: dict_mean(s.aggregated.corr), True),
+    ('NRMSE', lambda s: dict_mean(s.aggregated.nrmse), False),
+    ('ECE', lambda s: dict_mean(s.aggregated.ece), 'abs'),
     ('ppNLL', lambda s: s.per_dataset.mnll, False),
 ]
 
@@ -71,12 +71,12 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def resolveRunName(base: str, seed: int | None) -> str:
+def resolve_run_name(base: str, seed: int | None) -> str:
     """Append _s{seed} suffix to a base run name when seed is given."""
     return f'{base}_s{seed}' if seed is not None else base
 
 
-def loadRunConfig(run_name: str) -> argparse.Namespace:
+def load_run_config(run_name: str) -> argparse.Namespace:
     """Load config from the checkpoint directory."""
     path = CHECKPOINT_DIR / run_name / 'config.yaml'
     assert path.exists(), f'checkpoint config not found: {path}'
@@ -88,12 +88,12 @@ def loadRunConfig(run_name: str) -> argparse.Namespace:
     return argparse.Namespace(**cfg)
 
 
-def initModel(cfg: argparse.Namespace, device: torch.device) -> tuple[Approximator, dict, str]:
+def init_model(cfg: argparse.Namespace, device: torch.device) -> tuple[Approximator, dict, str]:
     """Load model architecture from checkpoint config and restore weights."""
-    data_cfg = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg)
+    data_cfg = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg)
 
-    model = loadApproximator(
+    model = load_approximator(
         cfg,
         device,
         CHECKPOINT_DIR / cfg.run_name,
@@ -103,14 +103,14 @@ def initModel(cfg: argparse.Namespace, device: torch.device) -> tuple[Approximat
 
     # Prefer data_id_valid for test/valid evaluation data (may differ from training data)
     eval_data_id = getattr(cfg, 'data_id_valid', None) or cfg.data_id
-    eval_data_cfg = loadDataConfig(eval_data_id)
+    eval_data_cfg = load_data_config(eval_data_id)
 
     return model, eval_data_cfg, cfg.run_name
 
 
-def getDataloader(data_cfg: dict, partition: str, batch_size: int | None = None) -> Dataloader:
+def get_dataloader(data_cfg: dict, partition: str, batch_size: int | None = None) -> Dataloader:
     """Create a dataloader for the given partition."""
-    data_fname = datasetFilename(partition)
+    data_fname = dataset_filename(partition)
     data_path = DATA_DIR / data_cfg['data_id'] / data_fname
     assert data_path.exists(), f'data not found: {data_path}'
     sortish = batch_size is not None
@@ -118,7 +118,7 @@ def getDataloader(data_cfg: dict, partition: str, batch_size: int | None = None)
 
 
 @torch.inference_mode()
-def sampleMoe(
+def sample_moe(
     model: Approximator,
     cfg: argparse.Namespace,
     dl: Dataloader,
@@ -132,13 +132,13 @@ def sampleMoe(
     t0 = time.perf_counter()
 
     for batch in tqdm(dl, desc=f'  k={k}'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         B = batch['X'].shape[0]
 
         for i in range(B):
             single = {k_: v[i : i + 1] if torch.is_tensor(v) else v for k_, v in batch.items()}
             rng = np.random.default_rng(seed + n_datasets)
-            proposal = moeEstimate(model, single, cfg.n_samples, k, rng=rng)
+            proposal = moe_estimate(model, single, cfg.n_samples, k, rng=rng)
             if cfg.rescale:
                 proposal.rescale(single['sd_y'])
             proposal.to('cpu')
@@ -146,13 +146,13 @@ def sampleMoe(
             n_datasets += 1
 
     t1 = time.perf_counter()
-    merged = concatProposalsBatch(proposals)
+    merged = concat_proposals_batch(proposals)
     merged.tpd = (t1 - t0) / max(n_datasets, 1)
     return merged
 
 
 @torch.inference_mode()
-def sampleMultiMoe(
+def sample_multi_moe(
     models: list[Approximator],
     cfg: argparse.Namespace,
     dl: Dataloader,
@@ -166,13 +166,13 @@ def sampleMultiMoe(
     t0 = time.perf_counter()
 
     for batch in tqdm(dl, desc=f'  multi k={k}'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         B = batch['X'].shape[0]
 
         for i in range(B):
             single = {k_: v[i : i + 1] if torch.is_tensor(v) else v for k_, v in batch.items()}
             rng = np.random.default_rng(seed + n_datasets)
-            proposal = multiCheckpointEstimate(models, single, cfg.n_samples, k=k, rng=rng)
+            proposal = multi_checkpoint_estimate(models, single, cfg.n_samples, k=k, rng=rng)
             if cfg.rescale:
                 proposal.rescale(single['sd_y'])
             proposal.to('cpu')
@@ -180,12 +180,12 @@ def sampleMultiMoe(
             n_datasets += 1
 
     t1 = time.perf_counter()
-    merged = concatProposalsBatch(proposals)
+    merged = concat_proposals_batch(proposals)
     merged.tpd = (t1 - t0) / max(n_datasets, 1)
     return merged
 
 
-def evaluateComparison(
+def evaluate_comparison(
     eval_runs: list[str],
     mix_runs: list[str],
     use_valid: bool,
@@ -209,30 +209,30 @@ def evaluateComparison(
         print(f'Comparison: {eval_run} vs +{mix_run}  (partition={partition})')
         print(f"{'=' * 60}")
 
-        eval_cfg = loadRunConfig(eval_run)
-        setSeed(eval_cfg.seed)
-        device = setDevice(eval_cfg.device)
+        eval_cfg = load_run_config(eval_run)
+        set_seed(eval_cfg.seed)
+        device = set_device(eval_cfg.device)
 
-        eval_model, eval_data_cfg, _ = initModel(eval_cfg, device)
+        eval_model, eval_data_cfg, _ = init_model(eval_cfg, device)
         lf = getattr(eval_cfg, 'likelihood_family', 0)
 
-        dl = getDataloader(eval_data_cfg, partition, batch_size=1)
-        full_batch = dl.fullBatch()
+        dl = get_dataloader(eval_data_cfg, partition, batch_size=1)
+        full_batch = dl.full_batch()
         if eval_cfg.rescale:
-            full_batch = rescaleData(full_batch)
+            full_batch = rescale_data(full_batch)
 
-        mix_cfg = loadRunConfig(mix_run)
+        mix_cfg = load_run_config(mix_run)
         if getattr(mix_cfg, 'likelihood_family', 0) != lf:
             raise ValueError(f'{mix_run} has different likelihood_family than {eval_run}')
-        mix_model, _, _ = initModel(mix_cfg, device)
+        mix_model, _, _ = init_model(mix_cfg, device)
 
         n = eval_cfg.n_samples
 
         print(f'\n  --- baseline ({eval_run}, k=0, S={n}) ---')
-        setSeed(eval_cfg.seed)
+        set_seed(eval_cfg.seed)
         eval_model.eval()
-        proposal = sampleMoe(eval_model, eval_cfg, dl, device, k=0, seed=eval_cfg.seed)
-        summary = getSummary(proposal, full_batch, likelihood_family=lf)
+        proposal = sample_moe(eval_model, eval_cfg, dl, device, k=0, seed=eval_cfg.seed)
+        summary = get_summary(proposal, full_batch, likelihood_family=lf)
         rows.append(
             {
                 'config': eval_run,
@@ -244,10 +244,10 @@ def evaluateComparison(
         )
 
         print(f'\n  --- pseudo-MoE ({eval_run}, k=1, S={2 * n}) ---')
-        setSeed(eval_cfg.seed)
+        set_seed(eval_cfg.seed)
         eval_model.eval()
-        proposal = sampleMoe(eval_model, eval_cfg, dl, device, k=1, seed=eval_cfg.seed)
-        summary = getSummary(proposal, full_batch, likelihood_family=lf)
+        proposal = sample_moe(eval_model, eval_cfg, dl, device, k=1, seed=eval_cfg.seed)
+        summary = get_summary(proposal, full_batch, likelihood_family=lf)
         rows.append(
             {
                 'config': eval_run,
@@ -260,12 +260,12 @@ def evaluateComparison(
 
         print(f'\n  --- true MoE ({eval_run}+{mix_run}, k=0, S={2 * n}) ---')
         for m in [eval_model, mix_model]:
-            setSeed(eval_cfg.seed)
+            set_seed(eval_cfg.seed)
             m.eval()
-        proposal = sampleMultiMoe(
+        proposal = sample_multi_moe(
             [eval_model, mix_model], eval_cfg, dl, device, k=0, seed=eval_cfg.seed
         )
-        summary = getSummary(proposal, full_batch, likelihood_family=lf)
+        summary = get_summary(proposal, full_batch, likelihood_family=lf)
         rows.append(
             {
                 'config': eval_run,
@@ -279,7 +279,7 @@ def evaluateComparison(
     return rows
 
 
-def evaluateMulti(
+def evaluate_multi(
     configs: list[str],
     ks: list[int],
     eval_run: str | None,
@@ -289,11 +289,11 @@ def evaluateMulti(
     """True MoE: load one checkpoint per run, mix proposals on shared eval data.
 
     Baselines: each individual model run separately.
-    Mixture: all models combined with multiCheckpointEstimate.
+    Mixture: all models combined with multi_checkpoint_estimate.
     """
     seed_list = seeds if seeds is not None else [None] * len(configs)
     bases = configs * len(seed_list) if len(configs) == 1 and len(seed_list) > 1 else configs
-    run_names = [resolveRunName(base, seed) for base, seed in zip(bases, seed_list)]
+    run_names = [resolve_run_name(base, seed) for base, seed in zip(bases, seed_list)]
 
     if eval_run is None:
         eval_run = run_names[0]
@@ -306,28 +306,28 @@ def evaluateMulti(
     print(f'Partition: {partition}')
     print(f"{'=' * 60}")
 
-    eval_cfg = loadRunConfig(eval_run)
-    setSeed(eval_cfg.seed)
-    device = setDevice(eval_cfg.device)
+    eval_cfg = load_run_config(eval_run)
+    set_seed(eval_cfg.seed)
+    device = set_device(eval_cfg.device)
 
-    eval_model, eval_data_cfg, _ = initModel(eval_cfg, device)
+    eval_model, eval_data_cfg, _ = init_model(eval_cfg, device)
 
-    dl = getDataloader(eval_data_cfg, partition, batch_size=1)
-    full_batch = dl.fullBatch()
+    dl = get_dataloader(eval_data_cfg, partition, batch_size=1)
+    full_batch = dl.full_batch()
     if eval_cfg.rescale:
-        full_batch = rescaleData(full_batch)
+        full_batch = rescale_data(full_batch)
 
     models: list[Approximator] = []
     labels: list[str] = []
     eval_lf = getattr(eval_cfg, 'likelihood_family', 0)
     for run_name in run_names:
-        cfg = loadRunConfig(run_name)
+        cfg = load_run_config(run_name)
         lf = getattr(cfg, 'likelihood_family', 0)
         if lf != eval_lf:
             raise ValueError(
                 f'Run {run_name} has likelihood_family={lf} but eval run has {eval_lf}'
             )
-        model, _, _ = initModel(cfg, device)
+        model, _, _ = init_model(cfg, device)
         models.append(model)
         labels.append(run_name)
 
@@ -337,10 +337,10 @@ def evaluateMulti(
     for k in ks:
         for model, label in zip(models, labels):
             print(f'\n  --- {label} (single, k={k}) ---')
-            setSeed(eval_cfg.seed)
+            set_seed(eval_cfg.seed)
             model.eval()
-            proposal = sampleMoe(model, eval_cfg, dl, device, k, eval_cfg.seed)
-            summary = getSummary(proposal, full_batch, likelihood_family=lf)
+            proposal = sample_moe(model, eval_cfg, dl, device, k, eval_cfg.seed)
+            summary = get_summary(proposal, full_batch, likelihood_family=lf)
             row = {
                 'config': eval_run,
                 'condition': f'{label} (k={k})',
@@ -356,10 +356,10 @@ def evaluateMulti(
         total = len(models) * (1 + k) * eval_cfg.n_samples
         print(f'\n  --- mixture ({len(models)} experts, k={k}, {total} total samples) ---')
         for model in models:
-            setSeed(eval_cfg.seed)
+            set_seed(eval_cfg.seed)
             model.eval()
-        proposal = sampleMultiMoe(models, eval_cfg, dl, device, k, eval_cfg.seed)
-        summary = getSummary(proposal, full_batch, likelihood_family=lf)
+        proposal = sample_multi_moe(models, eval_cfg, dl, device, k, eval_cfg.seed)
+        summary = get_summary(proposal, full_batch, likelihood_family=lf)
         row = {
             'config': eval_run,
             'condition': f'mixture ({len(models)} experts, k={k})',
@@ -389,16 +389,16 @@ def evaluate(
         print(f'Run: {run_name} (partition={partition})')
         print(f"{'=' * 60}")
 
-        cfg = loadRunConfig(run_name)
-        setSeed(cfg.seed)
-        device = setDevice(cfg.device)
+        cfg = load_run_config(run_name)
+        set_seed(cfg.seed)
+        device = set_device(cfg.device)
 
-        model, data_cfg, _ = initModel(cfg, device)
+        model, data_cfg, _ = init_model(cfg, device)
 
-        dl = getDataloader(data_cfg, partition, batch_size=1)
-        full_batch = dl.fullBatch()
+        dl = get_dataloader(data_cfg, partition, batch_size=1)
+        full_batch = dl.full_batch()
         if cfg.rescale:
-            full_batch = rescaleData(full_batch)
+            full_batch = rescale_data(full_batch)
 
         runs = []
         control_counts = set()
@@ -416,15 +416,15 @@ def evaluate(
         for k, n_samp, label, total in runs:
             print(f'\n  --- {label} ({1 + k} views, {total} total samples) ---')
 
-            setSeed(cfg.seed)
+            set_seed(cfg.seed)
             model.eval()
 
             orig_n_samples = cfg.n_samples
             cfg.n_samples = n_samp
-            proposal = sampleMoe(model, cfg, dl, device, k, cfg.seed)
+            proposal = sample_moe(model, cfg, dl, device, k, cfg.seed)
             cfg.n_samples = orig_n_samples
 
-            summary = getSummary(proposal, full_batch, likelihood_family=lf)
+            summary = get_summary(proposal, full_batch, likelihood_family=lf)
 
             row = {
                 'config': run_name,
@@ -446,7 +446,7 @@ def evaluate(
 # ---------------------------------------------------------------------------
 
 
-def bestIndices(rows: list[dict]) -> dict[str, set[int]]:
+def best_indices(rows: list[dict]) -> dict[str, set[int]]:
     """Find the row index of the best value per metric, grouped by config."""
     metric_names = [m[0] for m in METRICS]
     direction = {m[0]: m[2] for m in METRICS}
@@ -477,7 +477,7 @@ def bestIndices(rows: list[dict]) -> dict[str, set[int]]:
     return best
 
 
-def deltaTable(rows: list[dict]) -> str:
+def delta_table(rows: list[dict]) -> str:
     """Format a table showing changes from baseline (k=0) per config."""
     metric_names = [m[0] for m in METRICS]
     table_rows = []
@@ -508,10 +508,10 @@ def deltaTable(rows: list[dict]) -> str:
     return tabulate(table_rows, headers=headers, tablefmt='pipe', stralign='right')
 
 
-def formatTable(rows: list[dict], fmt: str = 'pipe') -> str:
+def format_table(rows: list[dict], fmt: str = 'pipe') -> str:
     """Format as a table with best-per-column markers."""
     metric_names = [m[0] for m in METRICS]
-    best = bestIndices(rows)
+    best = best_indices(rows)
 
     table_rows = []
     for i, r in enumerate(rows):
@@ -541,7 +541,7 @@ def formatTable(rows: list[dict], fmt: str = 'pipe') -> str:
 
 if __name__ == '__main__':
     args = setup()
-    setupLogging(args.verbosity)
+    setup_logging(args.verbosity)
 
     ks = sorted(args.ks)
 
@@ -554,7 +554,7 @@ if __name__ == '__main__':
         print(f'Eval runs : {args.configs}')
         print(f'Mix  runs : {args.mix_configs}')
         print(f"Partition : {'valid' if args.valid else 'test'}")
-        rows = evaluateComparison(args.configs, args.mix_configs, args.valid)
+        rows = evaluate_comparison(args.configs, args.mix_configs, args.valid)
         outfile = 'moe_compare'
     elif args.multi:
         multi_seeds = args.seeds
@@ -578,7 +578,7 @@ if __name__ == '__main__':
             print(f'Seeds       : {multi_seeds}')
         print(f'k values    : {ks}')
         print(f"Partition   : {'valid' if args.valid else 'test'}")
-        rows = evaluateMulti(
+        rows = evaluate_multi(
             args.configs,
             ks,
             args.eval_config,
@@ -594,18 +594,18 @@ if __name__ == '__main__':
         rows = evaluate(args.configs, ks, args.valid)
         outfile = 'moe'
 
-    print(f'\n{formatTable(rows)}')
-    print(f'\n{deltaTable(rows)}')
+    print(f'\n{format_table(rows)}')
+    print(f'\n{delta_table(rows)}')
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     md_path = outdir / f'{outfile}.md'
     md_path.write_text(
-        f'# MoE Results\n\n## Absolute\n\n{formatTable(rows)}\n\n'
-        f'## Change from Baseline\n\n{deltaTable(rows)}\n'
+        f'# MoE Results\n\n## Absolute\n\n{format_table(rows)}\n\n'
+        f'## Change from Baseline\n\n{delta_table(rows)}\n'
     )
     tex_path = outdir / f'{outfile}.tex'
-    tex_path.write_text(formatTable(rows, fmt='latex') + '\n')
+    tex_path.write_text(format_table(rows, fmt='latex') + '\n')
     print(f'\nMarkdown -> {md_path}')
     print(f'LaTeX    -> {tex_path}')
     print('\nDone.')

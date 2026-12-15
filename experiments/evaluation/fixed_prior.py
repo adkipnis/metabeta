@@ -20,7 +20,7 @@ Arms per dataset (``arm`` column):
 Conditions: P0 as a transform of each dataset's P1 (scale ratio τ₁/τ₀, location, family), or
 a fixed P0 shared by all datasets (Bambi defaults; the hyper-prior mode of simulation/prior.py).
 Datasets: the first ``--n_datasets`` of the seeded permutation used by
-experiments/simulation/likelihood_misspec.selectIndices (sorted, so the cache key is the order).
+experiments/simulation/likelihood_misspec.select_indices (sorted, so the cache key is the order).
 
 Output: one row per (dataset, condition, arm) in fixed_prior_{family}_{size}.csv, with
 agreement against NUTS(P1) (r, σ-ratio, rank-MAD, ΔLOO-NLL), IMH acceptance, the information
@@ -54,34 +54,34 @@ from metabeta.utils.constants import (
     SIGMA_FAMILIES,
     SIGMA_RFX_FAMILY_PROBS,
 )
-from metabeta.utils.dataloader import Collection, collateGrouped
-from metabeta.utils.device import setDevice
-from metabeta.utils.evaluation import nutsConverged, simulatorClipped
+from metabeta.utils.dataloader import Collection, collate_grouped
+from metabeta.utils.device import set_device
+from metabeta.utils.evaluation import nuts_converged, simulator_clipped
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.posterior_eval import (
     IMH_N_CHAINS,
     fit2proposal,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
 )
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.priors import bambiDefaultPriors
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.priors import bambi_default_priors
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
-from condition_number import LF_FROM_FAM, _fmtMs
-from data_poverty import ECE_ALPHAS, globalEntries, localEntries
+from condition_number import LF_FROM_FAM, _fmt_ms
+from data_poverty import ECE_ALPHAS, global_entries, local_entries
 from likelihood_misspec import FAMILY_NAMES
-from real_posterior import _medianMad, computeCorr, computeRankMAD, computeSigmaRatio
+from real_posterior import _median_mad, compute_corr, compute_rank_mad, compute_sigma_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -104,9 +104,9 @@ CONDITIONS: dict[str, str] = {
 IDENTITY = 'identity'   # P0 = P1: flow = MB⁰(P1), imh_P1 = MB(P1)
 SCALE = {'wide9': 9.0, 'wide3': 3.0, 'tight3': 1.0 / 3.0}
 
-# Modes of the skewedBeta hyper-priors in simulation/prior.hypersample, per likelihood family
+# Modes of the skewed_beta hyper-priors in simulation/prior.hypersample, per likelihood family
 # (τ_ffx, τ_rfx, τ_ε); ν_ffx's spike-and-slab has its mode at 0.  In the simulator's raw scale:
-# Normal data are then standardised by sd_y, and so are these scales (see fixedPrior).
+# Normal data are then standardised by sd_y, and so are these scales (see fixed_prior).
 HYPER_MODES: dict[int, tuple[float, float, float | None]] = {
     0: (0.5, 1.0, 2.0),
     1: (0.8, 0.7, None),
@@ -166,15 +166,15 @@ class FixedPriorStudy:
         self.cfg = cfg
         self.family = cfg.family
         self.lf = LF_FROM_FAM[cfg.family]
-        self.method = posthocDefaults(self.lf)[0]   # imhMarginal (Normal) / imhPM (GLMM)
-        self.device = setDevice(cfg.device)
+        self.method = posthoc_defaults(self.lf)[0]   # imhMarginal (Normal) / imhPM (GLMM)
+        self.device = set_device(cfg.device)
         self.outdir = Path(cfg.outdir)
         self.outdir.mkdir(parents=True, exist_ok=True)
 
     # --------------------------------------------------------------------------
     # Priors
 
-    def fixedPrior(self, batch: dict[str, torch.Tensor], tag: str) -> dict[str, torch.Tensor]:
+    def fixed_prior(self, batch: dict[str, torch.Tensor], tag: str) -> dict[str, torch.Tensor]:
         """Condition's P0 fields for every dataset (padded entries stay zero).
 
         The LKJ concentration eta_rfx is kept from P1: it switches the correlated model on or
@@ -185,7 +185,7 @@ class FixedPriorStudy:
         mask_q = batch['mask_q'].float()   # (B, q)
         d, q = mask_d.shape[-1], mask_q.shape[-1]
         if tag == 'bambi':
-            ref = bambiDefaultPriors(d, q, self.lf)
+            ref = bambi_default_priors(d, q, self.lf)
             tau_ffx = torch.as_tensor(ref['tau_ffx'], dtype=torch.float32)
             tau_rfx = torch.as_tensor(ref['tau_rfx'], dtype=torch.float32)
             tau_eps = float(ref['tau_eps']) if 'tau_eps' in ref else None
@@ -212,11 +212,11 @@ class FixedPriorStudy:
             out['family_sigma_eps'] = torch.full_like(batch['family_sigma_eps'], fam_eps)
         return out
 
-    def conditionPrior(self, batch: dict[str, torch.Tensor], tag: str) -> dict[str, torch.Tensor]:
+    def condition_prior(self, batch: dict[str, torch.Tensor], tag: str) -> dict[str, torch.Tensor]:
         """Shallow copy of ``batch`` carrying P0 instead of P1.
 
         ``stats`` is dropped: the analytical MAP/EB context is a function of the prior and must
-        be recomputed under P0 (as in prior_families.setPriorFamily).
+        be recomputed under P0 (as in prior_families.set_prior_family).
         """
         out = dict(batch)
         out.pop('stats', None)
@@ -235,11 +235,11 @@ class FixedPriorStudy:
                 if key in out:
                     out[key] = (batch[key] + 1) % n
         else:
-            out.update(self.fixedPrior(batch, tag))
+            out.update(self.fixed_prior(batch, tag))
         return out
 
     @staticmethod
-    def logTauRatio(p1: dict[str, torch.Tensor], p0: dict[str, torch.Tensor]) -> np.ndarray:
+    def log_tau_ratio(p1: dict[str, torch.Tensor], p0: dict[str, torch.Tensor]) -> np.ndarray:
         """Per dataset, median log10 τ₁/τ₀ over the active ffx and rfx scales."""
         active = torch.cat([p1['mask_d'], p1['mask_q']], -1).bool()   # (B, d+q)
         t1 = torch.cat([p1['tau_ffx'], p1['tau_rfx']], -1)
@@ -250,7 +250,7 @@ class FixedPriorStudy:
     # --------------------------------------------------------------------------
     # Loading
 
-    def loadBatch(self, size: str) -> tuple[dict[str, torch.Tensor], np.ndarray, Path]:
+    def load_batch(self, size: str) -> tuple[dict[str, torch.Tensor], np.ndarray, Path]:
         """Selected datasets of {size}-{family}-sampled with their NUTS fits and P1 stats."""
         data_path = DATA_DIR / f'{size}-{self.family}-sampled' / 'test.npz'
         col = Collection(
@@ -259,15 +259,15 @@ class FixedPriorStudy:
         B = len(col)
         if self.cfg.n_datasets > B:
             raise ValueError(f'n_datasets={self.cfg.n_datasets} exceeds test-set size {B}')
-        # same selection as experiments/simulation/likelihood_misspec.selectIndices
+        # same selection as experiments/simulation/likelihood_misspec.select_indices
         idx = np.sort(np.random.default_rng(self.cfg.seed).permutation(B)[: self.cfg.n_datasets])
         mask = np.zeros(B, dtype=bool)
         mask[idx] = True
         # carries the P1 analytical stats precomputed in test.npz (the paper-default context)
-        batch = collateGrouped([col[i] for i in idx])
+        batch = collate_grouped([col[i] for i in idx])
         return batch, mask, data_path
 
-    def nutsLoo(self, proposal, batch, data_path: Path, mask: np.ndarray) -> np.ndarray:
+    def nuts_loo(self, proposal, batch, data_path: Path, mask: np.ndarray) -> np.ndarray:
         """NUTS(P1) LOO-NLL: sliced from a full-set cache when present (minutes to recompute).
 
         Both names hold the same rescaled full-split summary (identical to 1e-6 on small-n).
@@ -278,7 +278,7 @@ class FixedPriorStudy:
                 loo = EvaluationSummary.load(full).per_dataset.loo_nll.float().numpy()
                 if loo.shape[0] == mask.shape[0]:
                     return loo[mask]
-        summary = loadOrComputeSummary(
+        summary = load_or_compute_summary(
             proposal,
             batch,
             data_path,
@@ -294,7 +294,7 @@ class FixedPriorStudy:
     # Scoring
 
     @staticmethod
-    def acceptRate(proposal: Proposal) -> np.ndarray:
+    def accept_rate(proposal: Proposal) -> np.ndarray:
         """Per-dataset IMH acceptance: MetropolisSampler's own record where the cache has it (after
         local moves the draws are no longer the IMH chains), else read off the chains (a step
         accepts iff the state moves)."""
@@ -305,7 +305,7 @@ class FixedPriorStudy:
         moved = (chains[:, :, 1:] != chains[:, :, :-1]).any(-1)   # (b, C, T-1)
         return moved.float().mean((1, 2)).numpy()
 
-    def hitCounts(
+    def hit_counts(
         self, proposal: Proposal, batch: dict[str, torch.Tensor]
     ) -> dict[str, np.ndarray]:
         """Per dataset: active entries and credible-interval hits per level (global / local)."""
@@ -321,8 +321,8 @@ class FixedPriorStudy:
         l_ids = np.broadcast_to(np.arange(B)[:, None, None], mask_mq.shape)[mask_mq]
         out = {}
         for kind, ids, e in (
-            ('g', g_ids, globalEntries(proposal, batch, ones, self.lf)),
-            ('l', l_ids, localEntries(proposal, batch, ones)),
+            ('g', g_ids, global_entries(proposal, batch, ones, self.lf)),
+            ('l', l_ids, local_entries(proposal, batch, ones)),
         ):
             out[f'{kind}_n'] = np.bincount(ids, minlength=B)
             for j, a in enumerate(ECE_ALPHAS):
@@ -338,7 +338,7 @@ class FixedPriorStudy:
     ) -> dict[str, np.ndarray]:
         """Per-dataset columns for one arm (proposal and batch in the rescaled data space)."""
         batch = ctx['batch']
-        summary = loadOrComputeSummary(
+        summary = load_or_compute_summary(
             proposal,
             batch,
             ctx['data_path'],
@@ -355,22 +355,22 @@ class FixedPriorStudy:
         )
         loo = summary.per_dataset.loo_nll.float().numpy()
         cols = {
-            'r': computeCorr(proposal, ctx['nuts'], batch),
-            'sigma_ratio': computeSigmaRatio(proposal, ctx['nuts'], batch),
-            'rank_mad': computeRankMAD(proposal, ctx['nuts'], batch),
+            'r': compute_corr(proposal, ctx['nuts'], batch),
+            'sigma_ratio': compute_sigma_ratio(proposal, ctx['nuts'], batch),
+            'rank_mad': compute_rank_mad(proposal, ctx['nuts'], batch),
             'loo': loo,
             'delta_nll': loo - ctx['nuts_loo'],
-            'accept': self.acceptRate(proposal) if method != 'mb' else np.full(len(loo), np.nan),
+            'accept': self.accept_rate(proposal) if method != 'mb' else np.full(len(loo), np.nan),
         }
-        return cols | self.hitCounts(proposal, batch)
+        return cols | self.hit_counts(proposal, batch)
 
     # --------------------------------------------------------------------------
     # Collection
 
-    def csvPath(self, family: str, size: str) -> Path:
+    def csv_path(self, family: str, size: str) -> Path:
         return self.outdir / f'fixed_prior_{family}_{size}.csv'
 
-    def collectSize(self, size: str) -> None:
+    def collect_size(self, size: str) -> None:
         """Evaluate one size; its CSV is rewritten after every condition, so a job that runs
         out of time still leaves a table of the conditions it finished."""
         seed = BEST_SEEDS.get((FAMILY_NAMES[self.family], size))
@@ -378,23 +378,23 @@ class FixedPriorStudy:
             logger.warning('%s-%s: no BEST_SEEDS checkpoint - skipping', size, self.family)
             return
         ckpt_dir = _ckpt_dir(FAMILY_NAMES[self.family], size, seed)
-        model, model_cfg = loadModel(ckpt_dir, self.cfg.prefix, self.device)
+        model, model_cfg = load_model(ckpt_dir, self.cfg.prefix, self.device)
         self.max_d, self.max_q = model_cfg.max_d, model_cfg.max_q
-        batch, mask, data_path = self.loadBatch(size)
+        batch, mask, data_path = self.load_batch(size)
         B = batch['X'].shape[0]
-        conv = nutsConverged(batch, 'nuts2').astype(bool) & ~simulatorClipped(data_path)[mask]
+        conv = nuts_converged(batch, 'nuts2').astype(bool) & ~simulator_clipped(data_path)[mask]
         logger.info('%s-%s: %d datasets, %d NUTS-converged', size, self.family, B, conv.sum())
 
         nuts = fit2proposal(batch, 'nuts2')
         nuts.rescale(batch['sd_y'])
-        batch_rs = rescaleData(batch)
+        batch_rs = rescale_data(batch)
         ctx = {
             'batch': batch_rs,
             'data_path': data_path,
             'mask': mask,
             'ckpt_dir': ckpt_dir,
             'nuts': nuts,
-            'nuts_loo': self.nutsLoo(nuts, batch_rs, data_path, mask),
+            'nuts_loo': self.nuts_loo(nuts, batch_rs, data_path, mask),
         }
         q_act = batch['mask_q'].bool().sum(-1).clamp(min=1).float()
         base = {
@@ -409,14 +409,14 @@ class FixedPriorStudy:
             pd.DataFrame(
                 base
                 | {'condition': '-', 'arm': 'NUTS', 'log_tau_ratio': 0.0}
-                | self.hitCounts(nuts, batch_rs)
+                | self.hit_counts(nuts, batch_rs)
             )
         ]
 
         def run(tag: str, batch_p0: dict[str, torch.Tensor]) -> None:
             variant = '' if tag == IDENTITY else f'fp-{tag}'
             # raw flow at the condition's prior, rescaled to the data space (cached per variant)
-            flow, _ = loadOrSampleMB(
+            flow, _ = load_or_sample_mb(
                 model,
                 batch_p0,
                 data_path,
@@ -433,9 +433,9 @@ class FixedPriorStudy:
             arms = {'flow': (flow, 'mb', variant)}
             targets = {'imh_P1': (batch_rs, variant)}
             if tag != IDENTITY:
-                targets['imh_P0'] = (rescaleData(batch_p0), f'{variant}-atP0')
+                targets['imh_P0'] = (rescale_data(batch_p0), f'{variant}-atP0')
             for arm, (target, v) in targets.items():
-                imh, _ = loadOrRefine(
+                imh, _ = load_or_refine(
                     self.method,
                     flow,
                     target,
@@ -452,7 +452,7 @@ class FixedPriorStudy:
                     device=self.device,
                 )
                 arms[arm] = (imh, self.method, v)
-            ratio = self.logTauRatio(batch, batch_p0)
+            ratio = self.log_tau_ratio(batch, batch_p0)
             for arm, (proposal, method, v) in arms.items():
                 logger.info('%s-%s: scoring %s / %s', size, self.family, tag, arm)
                 cols = self.score(proposal, method, v, ctx)
@@ -462,9 +462,9 @@ class FixedPriorStudy:
                     )
                 )
 
-        path = self.csvPath(self.family, size)
+        path = self.csv_path(self.family, size)
         for tag in [IDENTITY] + self.cfg.conditions:
-            run(tag, batch if tag == IDENTITY else self.conditionPrior(batch, tag))
+            run(tag, batch if tag == IDENTITY else self.condition_prior(batch, tag))
             df = pd.concat(frames, ignore_index=True)
             df.insert(0, 'family', self.family)
             df.to_csv(path, index=False)
@@ -472,7 +472,7 @@ class FixedPriorStudy:
 
     def go(self) -> None:
         for size in self.cfg.sizes:
-            self.collectSize(size)
+            self.collect_size(size)
 
     # --------------------------------------------------------------------------
     # Report
@@ -483,7 +483,7 @@ class FixedPriorStudy:
         Quartile edges come from one row per dataset (its NUTS row), so every dataset weighs
         the same whichever conditions a partial run finished.
         """
-        paths = [self.csvPath(family, s) for s in DEFAULT_SIZES]
+        paths = [self.csv_path(family, s) for s in DEFAULT_SIZES]
         paths = [p for p in paths if p.exists()]
         if not paths:
             raise FileNotFoundError(f'no fixed_prior_{family}_<size>.csv in {self.outdir}')
@@ -501,14 +501,14 @@ class FixedPriorStudy:
         return float(np.mean(np.abs(cov - (1.0 - np.array(ECE_ALPHAS)))))
 
     @staticmethod
-    def medMad(x: pd.Series) -> str:
-        return _fmtMs(_medianMad(x.to_numpy(dtype=float)), 3)
+    def med_mad(x: pd.Series) -> str:
+        return _fmt_ms(_median_mad(x.to_numpy(dtype=float)), 3)
 
     @staticmethod
     def label(tag: str) -> str:
         return 'P1 (identity)' if tag == IDENTITY else CONDITIONS.get(tag, tag)
 
-    def conditionStats(self, df: pd.DataFrame, family: str) -> list[dict]:
+    def condition_stats(self, df: pd.DataFrame, family: str) -> list[dict]:
         """Headline numbers per condition: MB⁰ at the condition's prior against NUTS(P1), the
         IMH acceptance towards P1 and towards P0, and the validity rule."""
 
@@ -540,7 +540,7 @@ class FixedPriorStudy:
             )
         return stats
 
-    def summaryRows(self, df: pd.DataFrame) -> list[list]:
+    def summary_rows(self, df: pd.DataFrame) -> list[list]:
         rows = []
         for (tag, arm), g in df.groupby(['condition', 'arm'], sort=False):
             arm_label = (
@@ -548,14 +548,14 @@ class FixedPriorStudy:
             )
             rows.append(
                 [self.label(tag), arm_label, len(g)]
-                + [self.medMad(g[c]) for c in AGREE_COLS + ['accept']]
+                + [self.med_mad(g[c]) for c in AGREE_COLS + ['accept']]
                 + [f'{self.eace(g, "g"):.3f}', f'{self.eace(g, "l"):.3f}']
             )
         return rows
 
     def report(self) -> None:
         df = self.load(self.family)
-        stats = self.conditionStats(df, self.family)
+        stats = self.condition_stats(df, self.family)
         headers = ['P0', 'arm', 'n', 'r ↑', 'σ-ratio ->1', 'rank-MAD ↓', 'ΔLOO-NLL ↓', 'accept']
         headers += ['EACE-g ↓', 'EACE-l ↓']
         validity = [
@@ -575,7 +575,7 @@ class FixedPriorStudy:
             f'Sizes: {", ".join(df["size"].unique())}. Reference NUTS(P1), '
             'converged subset; median ± MAD per dataset, EACE '
             'pooled over entries vs the generating parameters.\n',
-            tabulate(self.summaryRows(df), headers=headers, tablefmt='pipe', stralign='right'),
+            tabulate(self.summary_rows(df), headers=headers, tablefmt='pipe', stralign='right'),
             '',
             f'## Emulation validity (IMH(P0) acceptance vs MB(P1) acceptance '
             f'{stats[0]["accept_p1"]:.3f}; valid at share >= {VALIDITY_SHARE})\n',
@@ -597,9 +597,9 @@ class FixedPriorStudy:
                         arm,
                         qb,
                         len(g),
-                        self.medMad(g['sigma_ratio']),
-                        self.medMad(g['delta_nll']),
-                        self.medMad(g['accept']),
+                        self.med_mad(g['sigma_ratio']),
+                        self.med_mad(g['delta_nll']),
+                        self.med_mad(g['accept']),
                         f'{self.eace(g, "g"):.3f}',
                         f'{self.eace(g, "l"):.3f}',
                     ]
@@ -644,15 +644,15 @@ class FixedPriorStudy:
 
     def paper(self) -> None:
         families = [
-            f for f in FAMILY_LABELS if any(self.csvPath(f, s).exists() for s in DEFAULT_SIZES)
+            f for f in FAMILY_LABELS if any(self.csv_path(f, s).exists() for s in DEFAULT_SIZES)
         ]
         frames = {f: self.load(f) for f in families}
-        stats = {f: self.conditionStats(frames[f], f) for f in families}
-        (self.outdir / 'fixed_prior.tex').write_text(self.renderTex(frames, stats))
+        stats = {f: self.condition_stats(frames[f], f) for f in families}
+        (self.outdir / 'fixed_prior.tex').write_text(self.render_tex(frames, stats))
         self.plot(frames, stats, self.outdir / 'fixed_prior.pdf')
         logger.info('Saved fixed_prior.tex and fixed_prior.pdf to %s', self.outdir)
 
-    def renderTex(self, frames: dict[str, pd.DataFrame], stats: dict[str, list[dict]]) -> str:
+    def render_tex(self, frames: dict[str, pd.DataFrame], stats: dict[str, list[dict]]) -> str:
         """Families × conditions; rows failing the validity rule are greyed and daggered."""
 
         def ratio(r: float) -> str:
@@ -799,8 +799,8 @@ def setup() -> argparse.Namespace:
 
 if __name__ == '__main__':
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
     study = FixedPriorStudy(cfg)
     if not cfg.report_only:
         study.go()

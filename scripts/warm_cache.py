@@ -19,7 +19,7 @@ from pymc_extras import fit_laplace, fit_pathfinder
 
 from metabeta.simulation.fit import PATHFINDER_PATHS
 from metabeta.utils.padding import unpad
-from metabeta.utils.pymc import buildPymc
+from metabeta.utils.pymc import build_pymc
 
 SRCDIR = Path(__file__).resolve().parents[1] / 'metabeta' / 'outputs' / 'data'
 
@@ -32,12 +32,12 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def pickDatasets(q: np.ndarray) -> list[int]:
+def pick_datasets(q: np.ndarray) -> list[int]:
     return [int(np.flatnonzero(q == 1)[0]), int(np.flatnonzero(q >= 2)[0])]
 
 
 def warm(ds: dict) -> None:
-    with buildPymc(ds, force_diagonal=False):
+    with build_pymc(ds, force_diagonal=False):
         approx = pm.fit(n=200, method='advi', progressbar=False, random_seed=0)
         approx.sample(10, random_seed=0)
         for paths in PATHFINDER_PATHS:
@@ -51,7 +51,7 @@ def main() -> None:
     cfg = setup()
     with np.load(SRCDIR / cfg.data_id / 'test.npz', allow_pickle=True) as batch:
         data = dict(batch)
-    for idx in pickDatasets(data['q']):
+    for idx in pick_datasets(data['q']):
         ds = {k: v[idx] for k, v in data.items()}
         ds = unpad(ds, {k: ds[k] for k in 'dqmn'})
         t0 = time.perf_counter()

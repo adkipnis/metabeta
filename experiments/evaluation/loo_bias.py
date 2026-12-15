@@ -30,17 +30,17 @@ import torch
 from tabulate import tabulate
 from tqdm import tqdm
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.config import assimilateConfig, loadDataConfig
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.evaluation import nutsConverged
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.config import assimilate_config, load_data_config
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.evaluation import nuts_converged
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.evaluation.predictive import getPosteriorPredictive, psisLooNLL
-from metabeta.utils.experiments import dataFilePath, loadApproximator
+from metabeta.evaluation.predictive import get_posterior_predictive, psis_loo_nll
+from metabeta.utils.experiments import data_file_path, load_approximator
 
 logger = logging.getLogger('loo_bias')
 
@@ -71,7 +71,7 @@ def setup() -> argparse.Namespace:
     args = parser.parse_args()
 
     checkpoint_path = Path(args.checkpoint)
-    cfg_dict = loadConfigFromCheckpoint(checkpoint_path)
+    cfg_dict = load_config_from_checkpoint(checkpoint_path)
     cfg_dict['_checkpoint_dir'] = str(checkpoint_path)
     cfg_dict['_checkpoint_prefix'] = getattr(args, 'prefix', 'best')
     cfg_dict.setdefault('rescale', True)
@@ -91,33 +91,33 @@ def setup() -> argparse.Namespace:
     return argparse.Namespace(**cfg_dict)
 
 
-def _dataPath(cfg) -> Path:
-    data_cfg_train = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg_train)
-    data_id = loadDataConfig(cfg.data_id_valid)['data_id']
-    return dataFilePath(data_id, 'test')
+def _data_path(cfg) -> Path:
+    data_cfg_train = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg_train)
+    data_id = load_data_config(cfg.data_id_valid)['data_id']
+    return data_file_path(data_id, 'test')
 
 
-def _loadModel(cfg, device) -> Approximator:
-    model = loadApproximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
+def _load_model(cfg, device) -> Approximator:
+    model = load_approximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
     logger.info('Loaded checkpoint: %s/%s.pt', cfg._checkpoint_dir, cfg._checkpoint_prefix)
     return model
 
 
 @torch.inference_mode()
-def _sampleMB(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
+def _sample_mb(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
     proposals = []
     for batch in tqdm(dl, desc='  MB sampling'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         p = model.estimate(batch, n_samples=n_samples)
         if rescale:
             p.rescale(batch['sd_y'])
         p.to('cpu')
         proposals.append(p)
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
-def _nutsProposal(batch: dict, rescale: bool, subsample: int | None = None) -> Proposal:
+def _nuts_proposal(batch: dict, rescale: bool, subsample: int | None = None) -> Proposal:
     """Build Proposal from stored NUTS samples, optionally subsampling draws."""
     ffx = batch['nuts2_ffx']        # (B, S, d)
     sigma_rfx = batch['nuts2_sigma_rfx']  # (B, S, q)
@@ -146,7 +146,7 @@ def _nutsProposal(batch: dict, rescale: bool, subsample: int | None = None) -> P
     return p
 
 
-def _nutsReff(batch: dict, subsample: int | None = None) -> float:
+def _nuts_reff(batch: dict, subsample: int | None = None) -> float:
     """Estimate mean reff = mean_ESS / n_draws for PSIS calibration."""
     ess = batch['nuts2_ess'].numpy().copy().astype(float)
     ess[ess <= 0] = np.nan
@@ -164,7 +164,7 @@ def _nutsReff(batch: dict, subsample: int | None = None) -> float:
 
 
 @torch.no_grad()
-def computeLooNll(
+def compute_loo_nll(
     proposal: Proposal,
     batch: dict,
     likelihood_family: int,
@@ -180,9 +180,9 @@ def computeLooNll(
         p_c = proposal.slice_b(start, end)
         d_c = {k: v[start:end] for k, v in batch.items() if torch.is_tensor(v) and v.shape[0] == B}
 
-        pp_c = getPosteriorPredictive(p_c, d_c, likelihood_family)
+        pp_c = get_posterior_predictive(p_c, d_c, likelihood_family)
         log_p = pp_c.log_prob(d_c['y'].unsqueeze(-1))   # (c, m, n, s)
-        loo_c, k_c = psisLooNLL(pp_c, d_c, w=None, reff=reff, log_p=log_p)
+        loo_c, k_c = psis_loo_nll(pp_c, d_c, w=None, reff=reff, log_p=log_p)
 
         loos.append(loo_c.numpy())
         ks.append(k_c.numpy())   # (c,) mean pareto_k per dataset
@@ -195,7 +195,7 @@ def computeLooNll(
 # ---------------------------------------------------------------------------
 
 
-def _summaryRow(label: str, mb: np.ndarray, nuts: np.ndarray, mask: np.ndarray) -> dict:
+def _summary_row(label: str, mb: np.ndarray, nuts: np.ndarray, mask: np.ndarray) -> dict:
     if mask.sum() == 0:
         return {'Mode': label, 'N': 0}
     gap = mb[mask] - nuts[mask]
@@ -209,7 +209,7 @@ def _summaryRow(label: str, mb: np.ndarray, nuts: np.ndarray, mask: np.ndarray) 
     }
 
 
-def printModeComparison(
+def print_mode_comparison(
     mb_loo: np.ndarray,
     nuts_loo: np.ndarray,
     mb_k: np.ndarray,
@@ -218,16 +218,16 @@ def printModeComparison(
     k_thr: float = 0.7,
 ) -> None:
     all_mask = np.ones(len(mb_loo), dtype=bool)
-    conv_mask = nutsConverged(batch, 'nuts2')
+    conv_mask = nuts_converged(batch, 'nuts2')
     # Filter only on NUTS k: ensures the reference (NUTS LOO) is reliable.
     # MB k is intentionally NOT used as a filter - filtering on MB k would discard
     # datasets where MB's LOO estimate is unreliable, hiding potential MB failures.
     nuts_k_mask = nuts_k < k_thr
 
     rows = [
-        _summaryRow('all (no filter)', mb_loo, nuts_loo, all_mask),
-        _summaryRow('converged', mb_loo, nuts_loo, conv_mask),
-        _summaryRow(f'converged + NUTS k<{k_thr}', mb_loo, nuts_loo, conv_mask & nuts_k_mask),
+        _summary_row('all (no filter)', mb_loo, nuts_loo, all_mask),
+        _summary_row('converged', mb_loo, nuts_loo, conv_mask),
+        _summary_row(f'converged + NUTS k<{k_thr}', mb_loo, nuts_loo, conv_mask & nuts_k_mask),
     ]
     print('\n=== MB vs NUTS LOO-NLL by subset (positive gap = MB worse) ===')
     print(tabulate(rows, headers='keys', tablefmt='simple'))
@@ -240,7 +240,7 @@ def printModeComparison(
     print(f'  (NUTS k filter only - MB k retained to avoid cherry-picking)\n')
 
 
-def printDivRateBins(
+def print_div_rate_bins(
     mb_loo: np.ndarray,
     nuts_loo: np.ndarray,
     batch: dict,
@@ -269,7 +269,7 @@ def printDivRateBins(
     print()
 
 
-def printKDiagnostics(mb_k: np.ndarray, nuts_k: np.ndarray) -> None:
+def print_k_diagnostics(mb_k: np.ndarray, nuts_k: np.ndarray) -> None:
     def _frac_bad(k):
         return float(np.mean(k > 0.7))
 
@@ -286,40 +286,40 @@ def printKDiagnostics(mb_k: np.ndarray, nuts_k: np.ndarray) -> None:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
-    device = setDevice(cfg.device)
-    data_path = _dataPath(cfg)
-    # sortish=False: preserve npz order for nutsConverged alignment
+    device = set_device(cfg.device)
+    data_path = _data_path(cfg)
+    # sortish=False: preserve npz order for nuts_converged alignment
     dl = Dataloader(data_path, batch_size=8, sortish=False, fits=('nuts2',))
-    model = _loadModel(cfg, device)
+    model = _load_model(cfg, device)
 
-    full_batch = dl.fullBatch()
+    full_batch = dl.full_batch()
     rescale = cfg.rescale
 
     logger.info('Computing MB samples...')
-    proposal_mb = _sampleMB(model, dl, cfg.n_samples, device, rescale)
+    proposal_mb = _sample_mb(model, dl, cfg.n_samples, device, rescale)
 
     logger.info('Building NUTS proposal (subsample=%d)...', cfg.nuts_subsample)
-    proposal_nuts = _nutsProposal(full_batch, rescale, subsample=cfg.nuts_subsample)
+    proposal_nuts = _nuts_proposal(full_batch, rescale, subsample=cfg.nuts_subsample)
 
-    reff_nuts = _nutsReff(full_batch, subsample=cfg.nuts_subsample)
+    reff_nuts = _nuts_reff(full_batch, subsample=cfg.nuts_subsample)
     logger.info('NUTS reff (median): %.3f', reff_nuts)
 
     logger.info('Computing MB LOO-NLL...')
-    mb_loo, mb_k = computeLooNll(
+    mb_loo, mb_k = compute_loo_nll(
         proposal_mb, full_batch, cfg.likelihood_family, reff=1.0, chunk=cfg.chunk
     )
 
     logger.info('Computing NUTS LOO-NLL...')
-    nuts_loo, nuts_k = computeLooNll(
+    nuts_loo, nuts_k = compute_loo_nll(
         proposal_nuts, full_batch, cfg.likelihood_family, reff=reff_nuts, chunk=cfg.chunk
     )
 
-    printModeComparison(mb_loo, nuts_loo, mb_k, nuts_k, full_batch)
-    printDivRateBins(mb_loo, nuts_loo, full_batch)
-    printKDiagnostics(mb_k, nuts_k)
+    print_mode_comparison(mb_loo, nuts_loo, mb_k, nuts_k, full_batch)
+    print_div_rate_bins(mb_loo, nuts_loo, full_batch)
+    print_k_diagnostics(mb_k, nuts_k)
 
 
 if __name__ == '__main__':

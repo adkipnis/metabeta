@@ -12,7 +12,7 @@ simulator did not clip.
 Efficiency: reuses the cached MB samples and post-hoc refinements written by oracle_posterior.py
 (same cache keys), streams one reference method's fit tensors at a time, and computes only the
 parameter-recovery block (point estimates, credible intervals, coverage errors); the predictive
-/ LOO block, which dominates getSummary's runtime, is skipped because no column needs it.
+/ LOO block, which dominates get_summary's runtime, is skipped because no column needs it.
 
 Usage (from repo root):
     uv run python experiments/evaluation/oracle_corr.py --checkpoint PATH --data_id huge-n-sampled
@@ -33,37 +33,37 @@ from tabulate import tabulate
 from oracle_posterior import (
     REFERENCE_METHODS,
     STATS,
-    _capFull,
-    _fmtMd,
-    _fmtTex,
-    loadRegimeBatch,
-    methodFitBatch,
+    _cap_full,
+    _fmt_md,
+    _fmt_tex,
+    load_regime_batch,
+    method_fit_batch,
 )
-from metabeta.evaluation.intervals import getCoverageErrors, getCoverages, getCredibleIntervals
-from metabeta.evaluation.point import getCorrelation, getPointEstimates, getRMSE
-from metabeta.evaluation.summary import EST_TYPE, _averageOverAlpha
-from metabeta.plotting.recovery import _plotRecovery
-from metabeta.utils.dataloader import subsetBatch
-from metabeta.utils.device import setDevice
-from metabeta.utils.evaluation import referenceConverged, simulatorClipped, subsetProposal
+from metabeta.evaluation.intervals import get_coverage_errors, get_coverages, get_credible_intervals
+from metabeta.evaluation.point import get_correlation, get_point_estimates, get_rmse
+from metabeta.evaluation.summary import EST_TYPE, _average_over_alpha
+from metabeta.plotting.recovery import _plot_recovery
+from metabeta.utils.dataloader import subset_batch
+from metabeta.utils.device import set_device
+from metabeta.utils.evaluation import reference_converged, simulator_clipped, subset_proposal
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
-from metabeta.utils.fits import fitPath
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.plot import DPI, legendProxy, paramColors, savePlot
+from metabeta.utils.fits import fit_path
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.plot import DPI, legend_proxy, param_colors, save_plot
 from metabeta.utils.posterior_eval import (
     SUPPORTED_METHODS,
     fit2proposal,
-    fitBatchMask,
-    loadModel,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    fit_batch_mask,
+    load_model,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.regularization import corrToLower
-from metabeta.utils.results import Proposal, getCorrRfxNames
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.regularization import corr_to_lower
+from metabeta.utils.results import Proposal, get_corr_rfx_names
+from metabeta.utils.sampling import set_seed
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ def setup() -> argparse.Namespace:
 # Metrics
 
 
-def corrPairMask(batch: dict[str, torch.Tensor]) -> torch.Tensor:
+def corr_pair_mask(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     """(B, d_corr) mask of correlation pairs whose two dimensions are both active."""
     mask_q = batch['mask_q']
     q = mask_q.shape[-1]
@@ -122,32 +122,32 @@ def corrPairMask(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     return torch.stack([mask_q[:, i] & mask_q[:, j] for i in range(q) for j in range(i)], dim=-1)
 
 
-def correlatedMask(batch: dict[str, torch.Tensor]) -> np.ndarray:
+def correlated_mask(batch: dict[str, torch.Tensor]) -> np.ndarray:
     """Datasets whose true correlation matrix is not the identity (q >= 2 and eta_rfx > 0)."""
     q_active = batch['mask_q'].sum(-1)
     return ((q_active >= 2) & (batch['eta_rfx'] > 0)).numpy()
 
 
-def corrMetrics(proposal: Proposal, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def corr_metrics(proposal: Proposal, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """Recovery / calibration of the correlation pairs only (no predictive block).
 
-    Mirrors the parameter block of getSummary (point estimates -> r / NRMSE, credible intervals
+    Mirrors the parameter block of get_summary (point estimates -> r / NRMSE, credible intervals
     -> coverage errors -> ECE / EACE) and keeps only the ``corr_rfx`` entries, restricted to the
     pairs that are active in at least one dataset.
     """
     proposal.to('cpu')
-    est = getPointEstimates(proposal, EST_TYPE)
+    est = get_point_estimates(proposal, EST_TYPE)
     if 'corr_rfx' not in est:
         raise ValueError('proposal carries no correlation samples')
-    nrmse = getRMSE(est, batch, normalize=True)['corr_rfx']
-    corr = getCorrelation(est, batch)['corr_rfx']
-    ci_dicts = getCredibleIntervals(proposal)
-    cvrg = getCoverages(ci_dicts, batch)
-    err = getCoverageErrors(cvrg, log_ratio=False)
-    ece = _averageOverAlpha(err)['corr_rfx']
-    eace = _averageOverAlpha(err, absolute=True)['corr_rfx']
+    nrmse = get_rmse(est, batch, normalize=True)['corr_rfx']
+    corr = get_correlation(est, batch)['corr_rfx']
+    ci_dicts = get_credible_intervals(proposal)
+    cvrg = get_coverages(ci_dicts, batch)
+    err = get_coverage_errors(cvrg, log_ratio=False)
+    ece = _average_over_alpha(err)['corr_rfx']
+    eace = _average_over_alpha(err, absolute=True)['corr_rfx']
 
-    pair_mask = corrPairMask(batch)
+    pair_mask = corr_pair_mask(batch)
     active = pair_mask.any(0)
     return {
         'r': torch.as_tensor(corr)[active].float(),
@@ -155,13 +155,13 @@ def corrMetrics(proposal: Proposal, batch: dict[str, torch.Tensor]) -> dict[str,
         'ECE': ece[active].float(),
         'EACE': eace[active].float(),
         # for the recovery scatter
-        'targets': corrToLower(batch['corr_rfx']),
+        'targets': corr_to_lower(batch['corr_rfx']),
         'estimates': est['corr_rfx'],
         'pair_mask': pair_mask,
     }
 
 
-def buildRow(label: str, regime: str, metrics: dict[str, torch.Tensor]) -> dict:
+def build_row(label: str, regime: str, metrics: dict[str, torch.Tensor]) -> dict:
     row: dict = {'regime': regime, 'method': label, 'stats': {}, 'plot': metrics}
     for name, fn in STATS.items():
         row['stats'][name] = {k: fn(metrics[k]) for k in METRICS}
@@ -173,7 +173,7 @@ def buildRow(label: str, regime: str, metrics: dict[str, torch.Tensor]) -> dict:
 # Regime evaluation
 
 
-def evaluateRegime(
+def evaluate_regime(
     model,
     data_path: Path,
     max_d: int,
@@ -194,17 +194,17 @@ def evaluateRegime(
     correlated ∩ NUTS-converged subset, counts the subset sizes for the table caption."""
     logger.info('\n--- Regime: %s (correlation parameters) ---', regime)
 
-    data_batch, n_total, n_kept, cap_mask = loadRegimeBatch(data_path, max_d, max_q)
+    data_batch, n_total, n_kept, cap_mask = load_regime_batch(data_path, max_d, max_q)
     logger.info('  Capacity filter: %d / %d (d<=%d, q<=%d)', n_kept, n_total, max_d, max_q)
     if n_kept == 0 or max_q < 2:
         logger.warning('  No correlation parameters to evaluate - skipping.')
         return [], {}
 
     # Selection: non-identity correlation matrix, and NUTS-converged where diagnostics exist.
-    sel = correlatedMask(data_batch)
+    sel = correlated_mask(data_batch)
     n_corr = int(sel.sum())
-    conv = referenceConverged(data_path)
-    conv_mask = None if conv is None else (conv & ~simulatorClipped(data_path))[cap_mask]
+    conv = reference_converged(data_path)
+    conv_mask = None if conv is None else (conv & ~simulator_clipped(data_path))[cap_mask]
     if conv_mask is not None:
         sel &= conv_mask
         logger.info(
@@ -218,12 +218,12 @@ def evaluateRegime(
         return [], {}
     counts = {'total': n_total, 'kept': n_kept, 'correlated': n_corr, 'selected': n_sel}
     if conv_mask is not None:  # convergence rate on correlated vs. independent datasets (prose)
-        corr = correlatedMask(data_batch)
+        corr = correlated_mask(data_batch)
         counts['conv_corr_pct'] = round(100 * conv_mask[corr].mean(), 1)
         counts['conv_uncorr_pct'] = round(100 * conv_mask[~corr].mean(), 1)
 
     # MB samples + refinements over the capacity-kept batch: same cache keys as the oracle run.
-    proposal_mb, _ = loadOrSampleMB(
+    proposal_mb, _ = load_or_sample_mb(
         model,
         data_batch,
         data_path,
@@ -238,11 +238,11 @@ def evaluateRegime(
     )
     if rescale:
         proposal_mb.rescale(data_batch['sd_y'])
-        data_batch = rescaleData(data_batch)
+        data_batch = rescale_data(data_batch)
     refined: list[tuple[str, Proposal]] = []
-    for method in validMethods(methods, lf):
+    for method in valid_methods(methods, lf):
         logger.info('  Refining MB with %s', method)
-        p_ref, _ = loadOrRefine(
+        p_ref, _ = load_or_refine(
             method,
             proposal_mb,
             data_batch,
@@ -259,37 +259,39 @@ def evaluateRegime(
         )
         refined.append((f'MB+{method}', p_ref))
 
-    sel_batch = subsetBatch(data_batch, sel)
+    sel_batch = subset_batch(data_batch, sel)
     rows: list[dict] = []
     for label, proposal in [('MB', proposal_mb)] + refined:
-        rows.append(buildRow(label, regime, corrMetrics(subsetProposal(proposal, sel), sel_batch)))
+        rows.append(
+            build_row(label, regime, corr_metrics(subset_proposal(proposal, sel), sel_batch))
+        )
     del refined, proposal_mb
     gc.collect()
 
     # Reference methods, streamed one at a time (only one fit-tensor set resident).
     for label, tag in REFERENCE_METHODS:
-        if not fitPath(data_path, tag).exists():
+        if not fit_path(data_path, tag).exists():
             logger.info('  %s: no fit file - skipping.', label)
             continue
-        fit_batch, _, _, _ = loadRegimeBatch(data_path, max_d, max_q, fits=(tag,))
+        fit_batch, _, _, _ = load_regime_batch(data_path, max_d, max_q, fits=(tag,))
         if f'{tag}_corr_rfx' not in fit_batch:
             logger.info('  %s: no correlation fits in file - skipping.', label)
             del fit_batch
             gc.collect()
             continue
-        success = fitBatchMask(fit_batch, tag) & sel
+        success = fit_batch_mask(fit_batch, tag) & sel
         logger.info('  %s success within selection: %d / %d', label, int(success.sum()), n_sel)
         if not success.any():
             del fit_batch
             gc.collect()
             continue
-        method_batch = subsetBatch(methodFitBatch(fit_batch, tag), success)
+        method_batch = subset_batch(method_fit_batch(fit_batch, tag), success)
         del fit_batch
         proposal = fit2proposal(method_batch, tag)
-        data_sub = subsetBatch(data_batch, success)
+        data_sub = subset_batch(data_batch, success)
         if rescale:
             proposal.rescale(data_sub['sd_y'])
-        rows.append(buildRow(label, regime, corrMetrics(proposal, data_sub)))
+        rows.append(build_row(label, regime, corr_metrics(proposal, data_sub)))
         del proposal, method_batch, data_sub
         gc.collect()
 
@@ -300,7 +302,7 @@ def evaluateRegime(
 # Output
 
 
-def saveTables(rows: list[dict], counts: dict[str, int], outdir: Path, run_name: str, dp: int):
+def save_tables(rows: list[dict], counts: dict[str, int], outdir: Path, run_name: str, dp: int):
     outdir.mkdir(parents=True, exist_ok=True)
     regime = rows[0]['regime']
     note = (
@@ -317,7 +319,8 @@ def saveTables(rows: list[dict], counts: dict[str, int], outdir: Path, run_name:
     md_parts = [f'# Oracle Evaluation (correlation parameters): {run_name}', note]
     for stat in STATS:
         md_rows = [
-            [regime, r['method']] + [_fmtMd(r['stats'][stat][c], dp) for c in METRICS] for r in rows
+            [regime, r['method']] + [_fmt_md(r['stats'][stat][c], dp) for c in METRICS]
+            for r in rows
         ]
         table = tabulate(
             md_rows, headers=['regime', 'method'] + METRICS, tablefmt='pipe', stralign='right'
@@ -338,7 +341,7 @@ def saveTables(rows: list[dict], counts: dict[str, int], outdir: Path, run_name:
         ]
         for j, row in enumerate(rows):
             regime_cell = rf'\texttt{{{regime}}}' if j == 0 else ''
-            cells = ' & '.join(_fmtTex(row['stats'][stat][c], dp) for c in METRICS)
+            cells = ' & '.join(_fmt_tex(row['stats'][stat][c], dp) for c in METRICS)
             lines.append(rf'      {regime_cell} & \texttt{{{row["method"]}}} & {cells} \\')
         lines += [r'    \bottomrule', r'\end{tabular}', '']
         suffix = '' if stat == PRIMARY else '_' + stat.split(' ')[0] + stat.split(' ')[-1]
@@ -347,7 +350,7 @@ def saveTables(rows: list[dict], counts: dict[str, int], outdir: Path, run_name:
         logger.info('Saved LaTeX -> %s', tex_path)
 
 
-def resolvePlotRows(rows: list[dict], wanted: list[str]) -> list[tuple[str, dict]]:
+def resolve_plot_rows(rows: list[dict], wanted: list[str]) -> list[tuple[str, dict]]:
     """Map CLI labels to result rows: 'MB' -> refined row if present (paper's MB), 'MB0' -> raw."""
     by_label = {r['method']: r for r in rows}
     refined = [lbl for lbl in by_label if lbl.startswith('MB+')]
@@ -366,21 +369,21 @@ def resolvePlotRows(rows: list[dict], wanted: list[str]) -> list[tuple[str, dict
     return out
 
 
-def plotCorrRecovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> Path:
+def plot_corr_recovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> Path:
     """One recovery scatter per method, correlation pairs only."""
     n = len(rows)
     fig, axs = plt.subplots(1, n, figsize=(6 * n, 6), dpi=DPI, squeeze=False)
-    names = getCorrRfxNames(q)
+    names = get_corr_rfx_names(q)
     for k, (ax, (title, row)) in enumerate(zip(axs[0], rows)):
         m = row['plot']
-        _plotRecovery(
+        _plot_recovery(
             ax,
             targets=m['targets'].numpy(),
             estimates=m['estimates'].numpy(),
             mask=m['pair_mask'].numpy(),
             stats={'r': row['r'][0], 'NRMSE': row['NRMSE'][0]},
             names=names,
-            colors=paramColors(names),
+            colors=param_colors(names),
             title=title,
             ylabel='Estimate' if k == 0 else '',
             upper=True,
@@ -391,7 +394,7 @@ def plotCorrRecovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> P
     # up to q(q-1)/2 pairs: one shared legend strip below the panels instead of a box that
     # would cover the first panel's data
     handles, labels = axs[0, 0].get_legend_handles_labels()
-    proxies = [legendProxy(h, lbl) for h, lbl in zip(handles, labels)]
+    proxies = [legend_proxy(h, lbl) for h, lbl in zip(handles, labels)]
     fig.legend(
         proxies,
         labels,
@@ -405,8 +408,8 @@ def plotCorrRecovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> P
         bbox_to_anchor=(0.5, 0.0),
     )
     fig.tight_layout(rect=(0, 0.14, 1, 1))
-    path = savePlot(outdir, f'oracle_corr_{run_name}', ending='pdf')
-    savePlot(outdir, f'oracle_corr_{run_name}', ending='png')
+    path = save_plot(outdir, f'oracle_corr_{run_name}', ending='pdf')
+    save_plot(outdir, f'oracle_corr_{run_name}', ending='png')
     plt.close(fig)
     logger.info('Saved figure -> %s', path)
     return path
@@ -418,25 +421,25 @@ def plotCorrRecovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> P
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
 
     ckpt_dir = Path(cfg.checkpoint)
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     max_d, max_q, lf = model_cfg.max_d, model_cfg.max_q, model_cfg.likelihood_family
 
     data_id = cfg.data_id
     regime = data_id.split('-')[0]
     stem = f'{ckpt_dir.name}_{data_id}'
-    methods = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
+    methods = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
 
     data_path = DATA_DIR / data_id / 'test.npz'
     if not data_path.exists():
         logger.error('%s: test.npz not found', data_id)
         return
 
-    rows, counts = evaluateRegime(
+    rows, counts = evaluate_regime(
         model,
         data_path,
         max_d,
@@ -458,16 +461,16 @@ def main() -> None:
         return
 
     dp = cfg.decimals
-    md_rows = [[regime, r['method']] + [_fmtMd(r[c], dp) for c in METRICS] for r in rows]
+    md_rows = [[regime, r['method']] + [_fmt_md(r[c], dp) for c in METRICS] for r in rows]
     print(f"\n{counts['selected']} correlated, NUTS-converged datasets of {counts['kept']}")
     print(tabulate(md_rows, headers=['regime', 'method'] + METRICS, tablefmt='simple'))
 
     outdir = Path(cfg.outdir)
-    saveTables(rows, counts, outdir, f'{stem}_conv', dp)
+    save_tables(rows, counts, outdir, f'{stem}_conv', dp)
     if cfg.plot:
-        plot_rows = resolvePlotRows(rows, cfg.plot_methods)
+        plot_rows = resolve_plot_rows(rows, cfg.plot_methods)
         if plot_rows:
-            plotCorrRecovery(plot_rows, max_q, outdir, f'{stem}_conv')
+            plot_corr_recovery(plot_rows, max_q, outdir, f'{stem}_conv')
 
 
 if __name__ == '__main__':

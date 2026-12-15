@@ -2,7 +2,7 @@
 
 Produces the NUTS convergence numbers cited in the paper: per benchmark and budget
 level (``nuts0`` < ``nuts1`` < ``nuts2``) the divergence prevalence, R-hat /
-tree-depth summaries, the fraction converged under the single ``nutsConverged``
+tree-depth summaries, the fraction converged under the single ``nuts_converged``
 criterion and the share failing each of its checks (R-hat, bulk ESS, tail ESS,
 divergence rate), the sigma_eps driver analysis (Normal only, where the true
 generative sigma_eps is known), and Spearman correlations between sampler health
@@ -30,10 +30,10 @@ from metabeta.utils.evaluation import (
     NUTS_DIAG_KEYS,
     RHAT_MAX,
     EvaluationSummary,
-    nutsChecks,
+    nuts_checks,
 )
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
-from metabeta.utils.fits import fitPath, loadFits
+from metabeta.utils.fits import fit_path, load_fits
 
 FAMILIES = {'n': 'Normal', 'b': 'Bernoulli', 'p': 'Poisson'}
 SIZES = ['small', 'medium', 'large', 'huge']
@@ -61,41 +61,41 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def loadDiagnostics(path: Path, tag: str) -> dict[str, np.ndarray] | None:
+def load_diagnostics(path: Path, tag: str) -> dict[str, np.ndarray] | None:
     """Read only the diagnostic members of test.{tag}.npz (plus EXTRA_KEYS from test.npz)."""
-    if not (path.exists() and fitPath(path, tag).exists()):
+    if not (path.exists() and fit_path(path, tag).exists()):
         return None
-    diag = loadFits(path, tag, keys=[f'{tag}_{k}' for k in DIAG_KEYS])
+    diag = load_fits(path, tag, keys=[f'{tag}_{k}' for k in DIAG_KEYS])
     with np.load(path, allow_pickle=True) as f:
         diag.update({k: f[k] for k in EXTRA_KEYS if k in f.files})
     return diag
 
 
-def _paramStat(arr: np.ndarray, fn) -> np.ndarray:
+def _param_stat(arr: np.ndarray, fn) -> np.ndarray:
     """Per-dataset statistic over parameters, treating padded entries (<= 0) as missing."""
     a = arr.astype(np.float64).copy()
     a[a <= 0] = np.nan
     return fn(a, axis=-1)
 
 
-def perDataset(diag: dict[str, np.ndarray], tag: str) -> dict[str, np.ndarray]:
-    """Per-dataset diagnostics, prefix-free, plus the four checks of ``nutsConverged``.
+def per_dataset(diag: dict[str, np.ndarray], tag: str) -> dict[str, np.ndarray]:
+    """Per-dataset diagnostics, prefix-free, plus the four checks of ``nuts_converged``.
 
     ``fail_*`` are the complements of the individual checks (a dataset converged iff none
     fails), so the table can attribute every non-converged run to its reasons.
     """
-    checks = nutsChecks(diag, tag)
+    checks = nuts_checks(diag, tag)
     return {
         'total_div': diag[f'{tag}_divergences'].sum(-1),
-        'max_rhat': _paramStat(diag[f'{tag}_rhat'], np.nanmax),
-        'min_ess': _paramStat(diag[f'{tag}_ess'], np.nanmin),
+        'max_rhat': _param_stat(diag[f'{tag}_rhat'], np.nanmax),
+        'min_ess': _param_stat(diag[f'{tag}_ess'], np.nanmin),
         'td_sat': diag[f'{tag}_max_treedepth'].mean(-1),
         **{f'fail_{k}': ~ok for k, ok in checks.items()},
         'conv': np.logical_and.reduce(list(checks.values())),
     }
 
 
-def benchmarkRow(data_id: str, tag: str, per: dict[str, np.ndarray]) -> dict:
+def benchmark_row(data_id: str, tag: str, per: dict[str, np.ndarray]) -> dict:
     total_div, max_rhat, td_sat = per['total_div'], per['max_rhat'], per['td_sat']
     b = len(total_div)
     affected = total_div[total_div > 0]
@@ -116,7 +116,7 @@ def benchmarkRow(data_id: str, tag: str, per: dict[str, np.ndarray]) -> dict:
     }
 
 
-def loadLooNll(data_dir: Path, b: int) -> np.ndarray | None:
+def load_loo_nll(data_dir: Path, b: int) -> np.ndarray | None:
     """Per-dataset NUTS LOO-NLL from the cached full-split summary, if it matches."""
     path = data_dir / 'summary_test_nuts.pt'
     if not path.exists():
@@ -140,7 +140,7 @@ def _rho(x: np.ndarray, y: np.ndarray) -> str:
     return f'{rho:+.2f}{star}'
 
 
-def driverRow(
+def driver_row(
     data_id: str,
     tag: str,
     diag: dict[str, np.ndarray],
@@ -155,7 +155,7 @@ def driverRow(
     low = sigma_std < SIGMA_EPS_THRESHOLD
     mq = diag['m'].astype(np.float64) * diag['q'].astype(np.float64)
     bad_rhat = per['fail_rhat']
-    loo = loadLooNll(data_dir, len(total_div))
+    loo = load_loo_nll(data_dir, len(total_div))
     return {
         'benchmark': data_id,
         'level': tag,
@@ -170,11 +170,11 @@ def driverRow(
     }
 
 
-def _pStar(p: float) -> str:
+def _p_star(p: float) -> str:
     return '***' if p < 1e-3 else '**' if p < 1e-2 else '*' if p < 5e-2 else ''
 
 
-def variantRow(family: str, size: str, tag: str, per_s: dict, per_r: dict) -> dict:
+def variant_row(family: str, size: str, tag: str, per_s: dict, per_r: dict) -> dict:
     """Sampled-vs-real contrast for one (family, size) pair at one budget level.
 
     Divergence prevalence is compared with Fisher's exact test on the >=1-divergence
@@ -197,11 +197,11 @@ def variantRow(family: str, size: str, tag: str, per_s: dict, per_r: dict) -> di
         'level': tag,
         'pct_any_s': 100.0 * any_s.mean(),
         'pct_any_r': 100.0 * any_r.mean(),
-        'p_any': f'{p_any:.3g}{_pStar(p_any)}',
-        'p_mw': f'{p_mw:.3g}{_pStar(p_mw)}',
+        'p_any': f'{p_any:.3g}{_p_star(p_any)}',
+        'p_mw': f'{p_mw:.3g}{_p_star(p_mw)}',
         'pct_rhat_s': 100.0 * bad_s.mean(),
         'pct_rhat_r': 100.0 * bad_r.mean(),
-        'p_rhat': f'{p_rhat:.3g}{_pStar(p_rhat)}',
+        'p_rhat': f'{p_rhat:.3g}{_p_star(p_rhat)}',
     }
 
 
@@ -259,7 +259,7 @@ def _fmt(row: dict, cols: list[tuple[str, str, str]]) -> list[str]:
     return out
 
 
-def renderMd(rows: list[dict], cols: list[tuple[str, str, str]]) -> str:
+def render_md(rows: list[dict], cols: list[tuple[str, str, str]]) -> str:
     return tabulate(
         [_fmt(r, cols) for r in rows],
         headers=[h for _, h, _ in cols],
@@ -268,7 +268,7 @@ def renderMd(rows: list[dict], cols: list[tuple[str, str, str]]) -> str:
     )
 
 
-def renderBenchmarkTex(rows: list[dict]) -> str:
+def render_benchmark_tex(rows: list[dict]) -> str:
     """LaTeX table of the per-benchmark audit, styled like the other paper tables."""
     header = (
         r'    $\mathrm{benchmark}$ & $\mathrm{level}$ & $B$ & $\mathrm{divg.}$ & '
@@ -307,20 +307,20 @@ def main() -> None:
             for variant in args.variants:
                 data_id = f'{size}-{family}-{variant}'
                 for tag in LEVELS:
-                    diag = loadDiagnostics(DATA_DIR / data_id / 'test.npz', tag)
+                    diag = load_diagnostics(DATA_DIR / data_id / 'test.npz', tag)
                     if diag is None:
                         continue
-                    per = perDataset(diag, tag)
+                    per = per_dataset(diag, tag)
                     per_variant[variant, tag] = per
-                    bench_rows.append(benchmarkRow(data_id, tag, per))
+                    bench_rows.append(benchmark_row(data_id, tag, per))
                     if family == 'n' and variant == 'sampled':
-                        row = driverRow(data_id, tag, diag, per, DATA_DIR / data_id)
+                        row = driver_row(data_id, tag, diag, per, DATA_DIR / data_id)
                         if row is not None:
                             driver_rows.append(row)
             for tag in LEVELS:
                 if ('sampled', tag) in per_variant and ('real', tag) in per_variant:
                     variant_rows.append(
-                        variantRow(
+                        variant_row(
                             family, size, tag, per_variant['sampled', tag], per_variant['real', tag]
                         )
                     )
@@ -328,19 +328,19 @@ def main() -> None:
     if not bench_rows:
         raise ValueError('no test.nuts{0,1,2}.npz fit files found')
 
-    bench_md = renderMd(bench_rows, BENCH_COLS)
+    bench_md = render_md(bench_rows, BENCH_COLS)
     print('\n=== NUTS convergence audit (test.nuts{0,1,2}.npz, per budget level) ===\n')
     print(bench_md)
 
     variant_md = ''
     if variant_rows:
-        variant_md = renderMd(variant_rows, VARIANT_COLS)
+        variant_md = render_md(variant_rows, VARIANT_COLS)
         print('\n=== Sampled (oracle) vs real fits ===\n')
         print(variant_md)
 
     driver_md = ''
     if driver_rows:
-        driver_md = renderMd(driver_rows, DRIVER_COLS)
+        driver_md = render_md(driver_rows, DRIVER_COLS)
         print('\n=== Divergence drivers (Normal sampled; σ̃ε = σε/sd(y)) ===\n')
         print(driver_md)
         print('\nSpearman stars: *p<.05, **p<.01, ***p<.001')
@@ -350,7 +350,7 @@ def main() -> None:
         'Diagnostics from the `test.nuts{0,1,2}.npz` fits, one row per budget level of the '
         'NUTS ladder (4 chains each; budgets in `NUTS_LEVELS`, `metabeta/simulation/fit.py`).\n'
         'Tree-sat: fraction of datasets whose chains saturate max tree depth on >5% of draws.\n'
-        'Convergence: the single `nutsConverged` criterion (`metabeta/utils/evaluation.py`); '
+        'Convergence: the single `nuts_converged` criterion (`metabeta/utils/evaluation.py`); '
         'the `% R̂`, `% ESS`, `% ESS-tail` and `% divg. rate` columns are the shares failing '
         'each of its checks (a dataset can fail several).\n\n'
         f'{bench_md}\n'
@@ -373,7 +373,7 @@ def main() -> None:
             f'{driver_md}\n'
         )
     (outdir / 'nuts_divergences.md').write_text(md)
-    (outdir / 'nuts_divergences.tex').write_text(renderBenchmarkTex(bench_rows))
+    (outdir / 'nuts_divergences.tex').write_text(render_benchmark_tex(bench_rows))
     print(f'\nSaved {outdir / "nuts_divergences.md"} and .tex')
 
 
