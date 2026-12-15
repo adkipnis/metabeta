@@ -733,9 +733,16 @@ def posteriorPredictiveDist(
 ) -> D.Distribution:
     """Return posterior predictive distribution p(y | theta) for the given likelihood."""
     eta = _linearPredictor(ffx, rfx, X, Z)  # (b, m, n, s)
+    return familyDist(eta, sigma_eps.unsqueeze(1).unsqueeze(1), likelihood_family)
+
+
+def familyDist(
+    eta: torch.Tensor, sigma_eps: torch.Tensor | None, likelihood_family: int = 0
+) -> D.Distribution:
+    """Return p(y | eta) of a family at the linear predictors eta; sigma_eps broadcasts against
+    eta and is read by the normal family only."""
     if likelihood_family == 0:  # normal
-        scale = sigma_eps.unsqueeze(1).unsqueeze(1) + 1e-12
-        return D.Normal(loc=eta, scale=scale)
+        return D.Normal(loc=eta, scale=sigma_eps + 1e-12)
     elif likelihood_family == 1:  # bernoulli
         return D.Bernoulli(logits=eta)
     elif likelihood_family == 2:  # poisson
