@@ -4,8 +4,8 @@ compat_fits <- local({
     if (is.null(fits)) {
       data <- sim_data()
       fits <<- with_mock(list(
-        a = brm(y ~ x + (1 | g), data = data, chains = 2, iter = 100, warmup = 50, seed = 1),
-        b = brm(y ~ x + z + (1 | g), data = data, chains = 2, iter = 100, warmup = 50, seed = 2)
+        a = brm(y ~ x + (1 | g), data = data, iter = 75, warmup = 50, seed = 1),
+        b = brm(y ~ x + z + (1 | g), data = data, iter = 75, warmup = 50, seed = 2)
       ))
     }
     fits
@@ -50,7 +50,7 @@ test_that("model weights and averaging combine several models", {
 test_that("combine_models adds chains and stubs explain themselves", {
   a <- compat_fits()$a
   ab <- combine_models(a, a)
-  expect_identical(nchains(ab), 4L)
+  expect_identical(nchains(ab), 8L)
   expect_identical(ndraws(ab), 2L * ndraws(a))
   expect_error(s(x), "Terms of type 's\\(\\)' are not supported")
   expect_error(cor_ar(), "Autocorrelation")

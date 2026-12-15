@@ -25,6 +25,9 @@ test_that("default priors list every parameter in brms order", {
   gpb <- get_prior(yb ~ x + (1 | g), data = data, family = bernoulli())
   expect_identical(gpb$prior[gpb$class == "Intercept"], "normal(0, 1.5)")
   expect_false("sigma" %in% gpb$class)
+  gpp <- get_prior(yc ~ x + (1 | g), data = data, family = poisson())
+  expect_identical(gpp$prior[gpp$class == "Intercept"], sprintf("normal(%s, 1)", signif(log(mean(data$yc)), 4)))
+  expect_identical(gpp$prior[gpp$class == "sd" & gpp$coef == "Intercept"], "normal(0, 0.75)")
 })
 
 test_that("user priors propagate from class to group to coefficient", {

@@ -3,7 +3,7 @@ fit_once <- local({
   function() {
     if (is.null(fit)) {
       fit <<- with_mock(brm(
-        y ~ x + z + f + (1 + x | g), data = sim_data(), chains = 2, iter = 150, warmup = 50,
+        y ~ x + z + f + (1 + x | g), data = sim_data(), iter = 100, warmup = 50,
         seed = 1, sample_prior = "yes"
       ))
     }
@@ -18,8 +18,8 @@ test_that("fits have the structure of brmsfit objects", {
   expect_true(all(c("formula", "data", "prior", "fit", "family", "ranef", "criteria") %in% names(fit)))
   expect_identical(fit$data.name, "sim_data()")
   expect_identical(ndraws(fit), 200L)
-  expect_identical(nchains(fit), 2L)
-  expect_identical(niterations(fit), 100L)
+  expect_identical(nchains(fit), 4L)
+  expect_identical(niterations(fit), 50L)
   expect_identical(nobs(fit), 96L)
   expect_identical(ngrps(fit), list(g = 12L))
   expect_identical(fit$ranef$coef, c("Intercept", "x"))
@@ -37,7 +37,7 @@ test_that("draws carry brms variable names", {
   df <- as_draws_df(fit_once(), variable = "b_x")
   expect_s3_class(df, "draws_df")
   expect_identical(dim(as.matrix(fit_once(), variable = c("b_x", "sigma"))), c(200L, 2L))
-  expect_identical(dim(as.array(fit_once(), variable = "b_x")), c(100L, 2L, 1L))
+  expect_identical(dim(as.array(fit_once(), variable = "b_x")), c(50L, 4L, 1L))
   expect_identical(names(posterior_samples(fit_once(), pars = "^b_")), vars[1:5])
 })
 
@@ -47,7 +47,7 @@ test_that("summary() reproduces the brms layout", {
   expect_identical(out[2], "  Links: mu = identity; sigma = identity ")
   expect_identical(out[3], "Formula: y ~ x + z + f + (1 + x | g) ")
   expect_identical(out[4], "   Data: sim_data() (Number of observations: 96) ")
-  expect_identical(out[5], "  Draws: 2 chains, each with iter = 125; warmup = 25; thin = 1;")
+  expect_identical(out[5], "  Draws: 4 chains, each with iter = 75; warmup = 25; thin = 1;")
   expect_true(all(c("Multilevel Hyperparameters:", "~g (Number of levels: 12) ",
     "Regression Coefficients:", "Further Distributional Parameters:") %in% out))
   expect_match(out[grep("^sd\\(Intercept\\)", out)], "^sd\\(Intercept\\) +-?[0-9]")
@@ -118,7 +118,7 @@ test_that("model comparison criteria work like in brms", {
 test_that("marginal likelihoods, Bayes factors and model probabilities work like in brms", {
   data <- sim_data()
   fit_with <- function(formula, data, sampler = mock_sampler, ...) {
-    with_sampler(sampler, brm(formula, data = data, chains = 2, iter = 150, warmup = 50, seed = 1, ...))
+    with_sampler(sampler, brm(formula, data = data, iter = 100, warmup = 50, seed = 1, ...))
   }
   all_pars <- save_pars(all = TRUE)
   fits <- list(a = fit_with(y ~ x + (1 | g), data, save_pars = all_pars), b = fit_with(y ~ x + z + (1 | g), data, save_pars = all_pars))
@@ -136,7 +136,7 @@ test_that("marginal likelihoods, Bayes factors and model probabilities work like
   plain <- fit_with(y ~ x + (1 | g), data)
   mock_env$calls <- NULL
   expect_equal(with_mock(bridge_sampler(plain))$logml, ml$logml)
-  expect_identical(mock_env$calls, list(list(seed = plain$metabeta$seed, chains = 2, evidence = TRUE, random_walk = FALSE)))
+  expect_identical(mock_env$calls, list(list(seed = plain$metabeta$seed, n_samples = 200, evidence = TRUE, random_walk = FALSE)))
   stored <- with_mock(add_criterion(plain, "marglik"))
   expect_equal(with_sampler(no_network, bridge_sampler(stored))$logml, ml$logml)
 
@@ -167,7 +167,7 @@ test_that("marginal likelihoods, Bayes factors and model probabilities work like
 test_that("control = list(random_walk = TRUE) reaches the sampler and survives update()", {
   data <- sim_data()
   mock_env$calls <- NULL
-  fit <- with_mock(brm(y ~ x + (1 | g), data = data, chains = 2, iter = 150, warmup = 50, seed = 1,
+  fit <- with_mock(brm(y ~ x + (1 | g), data = data, iter = 100, warmup = 50, seed = 1,
     control = list(random_walk = TRUE, adapt_delta = 0.99)))
   expect_true(mock_env$calls[[1]]$random_walk)
   expect_true(with_mock(update(fit, iter = 200))$metabeta$random_walk)
@@ -228,7 +228,7 @@ test_that("sample_prior = 'only' and empty fits need no network", {
 test_that("unused levels get group-level effects from the population distribution", {
   data <- sim_data()
   data$g <- factor(data$g, levels = c(levels(data$g), "unused"))
-  fit <- with_mock(brm(y ~ x + (1 | g), data = data, drop_unused_levels = FALSE, chains = 1, iter = 80, warmup = 10, seed = 2))
+  fit <- with_mock(brm(y ~ x + (1 | g), data = data, drop_unused_levels = FALSE, iter = 30, warmup = 10, seed = 2))
   expect_identical(ngrps(fit)$g, 13L)
   expect_true("r_g[unused,Intercept]" %in% variables(fit))
 })
@@ -236,15 +236,15 @@ test_that("unused levels get group-level effects from the population distributio
 test_that("file caching, update() and fit reuse behave like brms", {
   data <- sim_data()
   file <- tempfile(fileext = ".rds")
-  fit <- with_mock(brm(y ~ x + (1 | g), data = data, chains = 1, iter = 80, warmup = 10, seed = 2, file = file))
+  fit <- with_mock(brm(y ~ x + (1 | g), data = data, iter = 30, warmup = 10, seed = 2, file = file))
   expect_true(file.exists(file))
   again <- with_sampler(no_network, brm(y ~ x + (1 | g), data = data, file = file))
   expect_identical(as.matrix(again), as.matrix(fit))
   expect_error(update(fit, formula. = ~ . + z), "New variables found: 'z'")
   up <- with_mock(update(fit, formula. = ~ . + z, newdata = data, iter = 100))
   expect_true("b_z" %in% variables(up))
-  expect_identical(ndraws(up), 50L)
-  refit <- with_mock(brm(fit = fit, chains = 2, iter = 40, warmup = 20, seed = 5))
+  expect_identical(ndraws(up), 200L)
+  refit <- with_mock(brm(fit = fit, iter = 30, warmup = 20, seed = 5))
   expect_identical(ndraws(refit), 40L)
 })
 
@@ -265,4 +265,37 @@ test_that("plots are produced through bayesplot and ggplot2", {
 test_that("Stan-only functions explain that they are unavailable", {
   expect_error(stancode(fit_once()), "not available for metabeta models")
   expect_identical(standata(fit_once())$N, 96L)
+})
+
+test_that("sampling runs 4 chains and ignores other values of 'chains' with a warning", {
+  data <- sim_data()
+  expect_warning(
+    fit <- with_mock(brm(y ~ x + (1 | g), data = data, chains = 2, iter = 100, warmup = 50, seed = 1)),
+    "runs 4 Metropolis-Hastings chains"
+  )
+  expect_identical(nchains(fit), 4L)
+  prior_only <- with_sampler(no_network, brm(y ~ x + (1 | g), data = data, sample_prior = "only",
+    chains = 2, iter = 100, warmup = 50, seed = 1))
+  expect_identical(nchains(prior_only), 2L)
+})
+
+test_that("priors and data outside the trained range warn in brms' terms", {
+  flagged <- function(...) {
+    function(...) {
+      out <- mock_sampler(...)
+      out$safeguards <- c(out$safeguards, list(
+        prior_flag = TRUE, prior_outside = "tau_rfx 2.5 outside [0.021, 1.91]",
+        size_flag = TRUE, size_outside = "m=250 > max_m=200"
+      ))
+      out
+    }
+  }
+  data <- sim_data()
+  expect_warning(
+    expect_warning(
+      with_sampler(flagged(), brm(y ~ x + (1 | g), data = data, iter = 100, warmup = 50, seed = 1)),
+      "scale of sd 2.5 outside [0.021, 1.91]", fixed = TRUE
+    ),
+    "larger than metabeta's networks were trained on: m=250 > max_m=200", fixed = TRUE
+  )
 })

@@ -4,7 +4,7 @@
 
 mock_env <- new.env()
 
-mock_sampler <- function(design, hyper, likelihood, n_samples, chains, refine, seed,
+mock_sampler <- function(design, hyper, likelihood, n_samples, refine, seed,
                          evidence = FALSE, random_walk = FALSE) {
   set.seed(seed)
   S <- n_samples
@@ -35,7 +35,7 @@ mock_sampler <- function(design, hyper, likelihood, n_samples, chains, refine, s
   )
   if (likelihood == "gaussian") out$sigma_eps <- abs(rnorm(S, 0.5, 0.1))
   if (evidence) out$evidence <- list(log_evidence = -100 - d - q, psis_k = 0.3, pool_psis_k = 0.2)
-  mock_env$calls <- c(mock_env$calls, list(list(seed = seed, chains = chains, evidence = evidence, random_walk = random_walk)))
+  mock_env$calls <- c(mock_env$calls, list(list(seed = seed, n_samples = n_samples, evidence = evidence, random_walk = random_walk)))
   mock_env$design <- design
   mock_env$hyper <- hyper
   mock_env$out <- out
@@ -87,6 +87,6 @@ python_available <- local({
 skip_if_no_python <- function() {
   testthat::skip_on_cran()
   if (!isTRUE(tryCatch(python_available(), error = function(e) FALSE))) {
-    testthat::skip("metabeta Python package (>= 0.6.0) is not available")
+    testthat::skip("metabeta Python package (>= 0.9.0) is not available")
   }
 }

@@ -22,7 +22,7 @@ expect_exact_transform <- function(fit) {
 }
 
 fit_mock <- function(formula, family = gaussian(), data = sim_data(), ...) {
-  with_mock(brm(formula, data = data, family = family, chains = 2, iter = 60, warmup = 20, seed = 3, ...))
+  with_mock(brm(formula, data = data, family = family, iter = 40, warmup = 20, seed = 3, ...))
 }
 
 test_that("draws map back exactly for correlated slopes on uncentered predictors", {
@@ -88,7 +88,7 @@ test_that("priors map exactly to the model scale", {
     prior(normal(150, 20), class = Intercept) +
     prior(normal(0, 5), class = sd, coef = x, group = g) +
     prior(exponential(0.5), class = sigma)
-  fit <- with_mock(brm(y ~ x + (1 + x | g), data = data, prior = pr, chains = 1, iter = 80, warmup = 10, seed = 1))
+  fit <- with_mock(brm(y ~ x + (1 + x | g), data = data, prior = pr, iter = 30, warmup = 10, seed = 1))
   design <- fit$metabeta$design
   hyper <- fit$metabeta$hyper
   sx <- sqrt(mean((data$x - mean(data$x))^2))

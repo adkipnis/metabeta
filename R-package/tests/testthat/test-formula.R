@@ -86,3 +86,15 @@ test_that("mixed correlation structures are rejected", {
   m <- prepare_model(y ~ x + (1 | p | g) + (0 + x | p | g), data, gaussian())
   expect_true(m$design$correlated)
 })
+
+test_that("products the networks fit poorly are rejected as in the Python interface", {
+  data <- sim_data()
+  data$w <- rep(0:1, length.out = nrow(data))
+  expect_error(prepare_model(y ~ z * w + (1 | g), data, gaussian()), "product 'z:w' of dummy")
+  expect_error(prepare_model(y ~ f * z + (1 | g), data, gaussian()), "of dummy")
+  expect_error(prepare_model(y ~ x + (1 + z * w | g), data, gaussian()), "of dummy")
+  data$rare <- c(1, 1, rep(0, nrow(data) - 2))
+  expect_error(prepare_model(y ~ x * rare + (1 | g), data, gaussian()), "near-constant")
+  m <- prepare_model(y ~ x * z + f + (1 + x | g), data, gaussian())
+  expect_true("x:z" %in% m$design$b_names)
+})
