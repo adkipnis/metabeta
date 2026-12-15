@@ -217,6 +217,15 @@ term_factors <- function(t, labels) {
   lapply(labels, function(label) rownames(factors)[factors[, label] > 0])
 }
 
+# The population-level terms of a formula, without its response and group-level terms.
+population_terms <- function(formula) {
+  t <- stats::terms(stats::as.formula(call("~", formula[[3]])))
+  labels <- attr(t, "term.labels")
+  fixed <- labels[!grepl("|", labels, fixed = TRUE)]
+  stats::terms(stats::reformulate(c(fixed, if (!length(fixed)) "1"), intercept = attr(t, "intercept") == 1,
+    env = environment(formula)))
+}
+
 # metabeta estimates all correlations between the group-level effects or none: one correlated
 # block, or blocks of one term each or with `||`.
 is_correlated <- function(blocks) {
