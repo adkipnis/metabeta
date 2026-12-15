@@ -31,10 +31,14 @@ pip install metabeta
 
 The pretrained checkpoints download from [Hugging Face](https://huggingface.co/adkipnis/metabeta) on first use.
 
-For development:
-```bash
-git clone https://github.com/adkipnis/metabeta && cd metabeta && uv sync
-```
+## Tutorials
+
+| Notebook | Content | |
+|---|---|---|
+| [01-quickstart](https://github.com/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) | First fit: summaries, plots and diagnostics | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) |
+| [02-families](https://github.com/adkipnis/metabeta/blob/main/demos/02-families.ipynb) | Bernoulli and Poisson outcomes | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/02-families.ipynb) |
+| [03-priors](https://github.com/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) | Custom priors and Bayes factors | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) |
+| [04-r-interface](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) | The R package with the interface of [brms](https://github.com/paul-buerkner/brms) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) |
 
 ## Quick start
 
@@ -76,16 +80,25 @@ draws = 1000   acceptance = 0.78   min ESS = 456   PSIS k̂ = 0.240   MAP z = 0.
   `mb.plot_parameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
   `posterior_draws`, `group_draws`, `posterior_predictive` and `bayes_factor`.
 
-## Tutorials
+## If you prefer working in R
 
-| Notebook | Content | |
-|---|---|---|
-| [01-quickstart](https://github.com/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) | First fit: summaries, plots and diagnostics | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) |
-| [02-families](https://github.com/adkipnis/metabeta/blob/main/demos/02-families.ipynb) | Bernoulli and Poisson outcomes | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/02-families.ipynb) |
-| [03-priors](https://github.com/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) | Custom priors and Bayes factors | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) |
-| [04-r-interface](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) | The R package with the interface of [brms](https://github.com/paul-buerkner/brms) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) |
+MetaBeta also has an [interface in R](https://github.com/adkipnis/metabeta/tree/main/R-package),
+which closely follows the familiar interface of [brms](https://paul-buerkner.github.io/brms/).
+Add `library(metabeta)`, and calls such as `summary()`, `fixef()`, `ranef()`, `posterior_predict()`,
+`loo()` or `hypothesis()` work the same in brms:
 
-## How it was built
+```r
+install.packages("pak")
+pak::pak("adkipnis/metabeta/R-package")
+library(metabeta)
+fit <- brm(Reaction ~ Days + (Days | Subject), data = lme4::sleepstudy)
+summary(fit)
+```
+
+The [R package's README](https://github.com/adkipnis/metabeta/blob/main/R-package/README.md)
+lists the supported models, how they map onto brms and what to watch.
+
+## How MetaBeta was built
 
 <img src="https://raw.githubusercontent.com/adkipnis/metabeta/main/assets/overview.svg" width="100%" alt="Top: training datasets are simulated from priors over the fixed effects, the random-effect SDs and their correlations. Bottom: summary networks condense each group, then all groups; flows map the summary and the prior to posterior draws.">
 
@@ -188,30 +201,6 @@ print(mb.posterior_summary(refit))
 The fish in our logo is a [betta](https://en.wikipedia.org/wiki/Siamese_fighting_fish). A meta-betta. Pretty clever, eh?
 
 </details>
-
-## Use from R as a drop-in replacement for brms
-
-The [R package](https://github.com/adkipnis/metabeta/tree/main/R-package) exposes metabeta
-through the interface of [brms](https://paul-buerkner.github.io/brms/). Replace
-`library(brms)` with `library(metabeta)` and calls such as `brm()`, `summary()`, `fixef()`,
-`ranef()`, `posterior_predict()`, `loo()` or `hypothesis()` keep working, now in one to a few
-seconds per fit:
-
-```r
-install.packages("pak")
-pak::pak("adkipnis/metabeta/R-package")
-library(metabeta)
-fit <- brm(Reaction ~ Days + (Days | Subject), data = lme4::sleepstudy)
-summary(fit)
-```
-
-- **First fit:** installs Python, the `metabeta` Python package and the network by itself, once.
-- **Guide:** the [R package's README](https://github.com/adkipnis/metabeta/blob/main/R-package/README.md)
-  lists the supported models, how they map onto brms and what to watch.
-- **Validation:** [a notebook](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/reproduce-paper)
-  reruns the paper's metabeta results from R, and
-  [eleven published brms analyses](https://github.com/adkipnis/metabeta/tree/main/R-package/validation/brms-projects)
-  rerun with metabeta in place of brms.
 
 ## Contributing
 
