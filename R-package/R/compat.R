@@ -195,6 +195,7 @@ combine_models <- function(..., mlist = NULL, check_data = TRUE) {
   }
   first$fit <- do.call(posterior::bind_draws, c(lapply(models, `[[`, "fit"), along = "chain"))
   first$criteria <- list()
+  first$metabeta$python <- NULL  # one fit's result cannot predict the combined draws
   first
 }
 
@@ -346,11 +347,8 @@ validate_newdata <- function(newdata, object, re_formula = NULL, allow_new_level
                              newdata2 = NULL, resp = NULL, check_response = TRUE,
                              incl_autocor = TRUE, group_vars = NULL, req_vars = NULL, ...) {
   newdata <- as.data.frame(newdata)
-  needs_api_predict()
-  missing_vars <- setdiff(all.vars(response(object$formula$formula)), names(newdata))
-  if (check_response && length(missing_vars)) {
-    stop2("The following variables can neither be found in 'data' nor in 'data2':\n", collapse_comma(missing_vars))
-  }
+  model <- object$metabeta$model
+  prediction_data(model, newdata, check_response, keeps_group_effects(model, re_formula), allow_new_levels)
   newdata
 }
 
