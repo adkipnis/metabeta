@@ -1,7 +1,7 @@
 # Prior draws and densities, and access to the draws of a fit (as_draws_*(), as.matrix(),
 # posterior_summary(), rhat(), ...).
 
-# Prior distributions -----------------------------------------------------------------
+# Prior draws -------------------------------------------------------------------------
 
 # Draws from a parsed prior; standard deviations are truncated at zero.
 rprior <- function(n, p, truncate = FALSE) {
@@ -13,95 +13,15 @@ rprior <- function(n, p, truncate = FALSE) {
   if (truncate) abs(x) else x
 }
 
-# Log density of a parsed prior; truncation at zero doubles the density.
-dprior <- function(x, p, truncate = FALSE) {
-  lp <- switch(p$dist,
-    normal = dnorm(x, p$args$mu, p$args$sigma, log = TRUE),
-    student_t = dt((x - p$args$mu) / p$args$sigma, p$args$nu, log = TRUE) - log(p$args$sigma),
-    exponential = stats::dexp(x, p$args$lambda, log = TRUE)
-  )
-  if (truncate && p$dist != "exponential") lp + log(2) else lp
-}
-
-# Correlation matrices from LKJ(eta), by the onion method (Lewandowski et al., 2009).
-rlkj <- function(n, K, eta) {
-  out <- array(0, dim = c(n, K, K))
-  for (s in seq_len(n)) {
-    U <- matrix(0, K, K)
-    U[1, 1] <- 1
-    beta <- eta + (K - 2) / 2
-    for (m in seq_len(K - 1)) {
-      if (m == 1) {
-        r <- 2 * stats::rbeta(1, beta, beta) - 1
-        U[1, 2] <- r
-        U[2, 2] <- sqrt(1 - r^2)
-      } else {
-        beta <- beta - 0.5
-        y <- stats::rbeta(1, m / 2, beta)
-        z <- rnorm(m)
-        U[1:m, m + 1] <- sqrt(y) * z / sqrt(sum(z^2))
-        U[m + 1, m + 1] <- sqrt(1 - y)
-      }
-    }
-    out[s, , ] <- crossprod(U)
-  }
-  out
-}
-
-# Log density of a correlation matrix under LKJ(eta), with its normalizing constant.
-dlkj <- function(R, eta) {
-  K <- nrow(R)
-  k <- seq_len(K - 1)
-  log_constant <- sum((2 * eta - 2 + K - k) * (K - k) * log(2) +
-    (K - k) * lbeta(eta + (K - k - 1) / 2, eta + (K - k - 1) / 2))
-  (eta - 1) * determinant(R)$modulus[1] - log_constant
-}
-
-# The prior of each parameter, parsed.
-parsed_priors <- function(design, table) {
-  g <- design$group
-  list(
-    b = lapply(stats::setNames(design$b_names, design$b_names), function(k) {
-      if (k == "Intercept" && design$int_type == "centered") NULL else parse_prior(prior_of(table, "b", k))
-    }),
-    Intercept = if (design$int_type == "centered") parse_prior(prior_of(table, "Intercept")),
-    sd = lapply(design$re_names, function(k) parse_prior(prior_of(table, "sd", k, g))),
-    eta = if (design$correlated) parse_prior(prior_of(table, "cor", group = g))$args$eta,
-    sigma = if (design$likelihood == "gaussian") parse_prior(prior_of(table, "sigma"))
-  )
-}
-
-# Joint draws of all parameters from the prior (sample_prior = "only"), in the format
-# of back_transform().
-draws_from_prior <- function(design, table, S) {
-  p <- parsed_priors(design, table)
-  q <- length(design$re_names)
-  b <- sapply(design$b_names, function(k) if (is.null(p$b[[k]])) rep(0, S) else rprior(S, p$b[[k]]))
-  b <- matrix(b, S, dimnames = list(NULL, design$b_names))
-  intercept <- NULL
-  if (!is.null(p$Intercept)) {
-    intercept <- rprior(S, p$Intercept)
-    slopes <- colnames(b) != "Intercept"
-    b[, "Intercept"] <- intercept - b[, slopes, drop = FALSE] %*% design$x_means[slopes]
-  }
-  sd_c <- matrix(sapply(p$sd, rprior, n = S, truncate = TRUE), S, q)
-  cor_c <- if (design$correlated) rlkj(S, q, p$eta) else array(diag(q), dim = c(q, q, S)) |> aperm(c(3, 1, 2))
-  uncentered <- uncenter_cov(sd_c, cor_c, design$B)
-  r <- array(0, dim = c(length(design$levels), S, q))
-  for (l in seq_along(design$levels)) r[l, , ] <- draw_mvn(uncentered$sd, uncentered$cor)
-  list(
-    b = b, Intercept = intercept, sd = uncentered$sd, cor = uncentered$cor, sd_c = sd_c, cor_c = cor_c,
-    sigma = if (!is.null(p$sigma)) rprior(S, p$sigma, truncate = TRUE), r = r
-  )
-}
-
-# Prior draws stored as variables "prior_*" (sample_prior = "yes"). As in brms there is
-# one variable per prior statement: e.g. prior_b for a class-wide prior, prior_b_x for a
+# Prior draws stored as variables "prior_*" (sample_prior = "yes"), from the fit's prior
+# table in the data's units, each on the parameter its prior applies to. As in brms there
+# is one variable per prior statement: e.g. prior_b for a class-wide prior, prior_b_x for a
 # prior on coefficient x.
-prior_variables <- function(design, table, S) {
-  g <- design$group
+prior_variables <- function(model, table, S) {
+  g <- model$group
   out <- list()
-  if (design$int_type == "centered") out$prior_Intercept <- rprior(S, parse_prior(prior_of(table, "Intercept")))
+  intercept <- table$prior[table$class == "Intercept"]
+  if (length(intercept)) out$prior_Intercept <- rprior(S, parse_prior(intercept))
   for (i in which(table$class %in% c("b", "sd") & nzchar(table$coef))) {
     vectorized <- table$source[i] == "(vectorized)"
     name <- if (table$class[i] == "b") {
@@ -111,27 +31,15 @@ prior_variables <- function(design, table, S) {
     }
     if (is.null(out[[name]])) out[[name]] <- rprior(S, parse_prior(table$prior[i]), truncate = table$class[i] == "sd")
   }
-  if (design$correlated) {
+  cor <- table$prior[table$class == "cor" & table$group == g]
+  if (length(cor)) {
     # the marginal of one correlation under LKJ(eta) is a scaled Beta(a, a)
-    a <- parsed_priors(design, table)$eta - 1 + length(design$re_names) / 2
+    a <- parse_prior(cor)$args$eta - 1 + sum(table$class == "sd" & nzchar(table$coef)) / 2
     out[[paste0("prior_cor_", g)]] <- 2 * stats::rbeta(S, a, a) - 1
   }
-  if (design$likelihood == "gaussian") out$prior_sigma <- rprior(S, parse_prior(prior_of(table, "sigma")), truncate = TRUE)
+  sigma <- table$prior[table$class == "sigma"]
+  if (length(sigma)) out$prior_sigma <- rprior(S, parse_prior(sigma), truncate = TRUE)
   out
-}
-
-# Log prior density of each draw ("lprior" in brms). The priors of sd and cor apply to
-# the parametrization the network used (sd_c, cor_c; see design.R).
-log_prior <- function(design, table, draws) {
-  p <- parsed_priors(design, table)
-  lp <- 0
-  for (k in design$b_names) {
-    lp <- lp + if (is.null(p$b[[k]])) dprior(draws$Intercept, p$Intercept) else dprior(draws$b[, k], p$b[[k]])
-  }
-  for (k in seq_along(p$sd)) lp <- lp + dprior(draws$sd_c[, k], p$sd[[k]], truncate = TRUE)
-  if (design$correlated) lp <- lp + apply(draws$cor_c, 1, dlkj, eta = p$eta)
-  if (!is.null(p$sigma)) lp <- lp + dprior(draws$sigma, p$sigma, truncate = TRUE)
-  lp
 }
 
 # Access to the draws -----------------------------------------------------------------
@@ -346,8 +254,8 @@ prior_draws.metabetafit <- function(x, variable = NULL, pars = NULL, ...) {
   out <- list()
   for (v in variable) {
     matches <- names(draws)[startsWith(v, names(draws))]
-    # the prior of b_Intercept is on the centered intercept, so it does not apply
-    if (!length(matches) || (v == "b_Intercept" && x$metabeta$design$int_type == "centered")) next
+    # the prior of the intercept applies at the predictor means, so not to b_Intercept
+    if (!length(matches) || v == "b_Intercept") next
     out[[v]] <- sample(draws[[matches[which.max(nchar(matches))]]])
   }
   data.frame(out, check.names = FALSE)
