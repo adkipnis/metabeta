@@ -11,7 +11,7 @@
   # Declare the Python dependency, so that reticulate installs Python and metabeta by
   # itself the first time they are needed. This has no effect when the user chose an
   # interpreter (RETICULATE_PYTHON, use_python(), ...).
-  requirement <- getOption("metabeta.python_requirement", "metabeta>=0.9.0")
+  requirement <- getOption("metabeta.python_requirement", "metabeta>=0.10.0")
   try(reticulate::py_require(requirement, python_version = ">=3.12"), silent = TRUE)
 }
 
@@ -84,10 +84,10 @@ import_api <- function() {
   })
   api <- imported$module
   version <- imported$version
-  if (utils::compareVersion(version, "0.9.0") < 0) {
+  if (utils::compareVersion(version, "0.10.0") < 0) {
     stop2(
       "The 'metabeta' Python package in ", reticulate::py_config()$python, " is version ",
-      version, "; the R interface needs version 0.9.0 or later: pip install -U metabeta"
+      version, "; the R interface needs version 0.10.0 or later: pip install -U metabeta"
     )
   }
   api

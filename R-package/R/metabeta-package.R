@@ -53,7 +53,7 @@
 #' @section Options:
 #' * `metabeta.device`: torch device of the network, `"cpu"` (default) or e.g. `"cuda"`.
 #' * `metabeta.python_requirement`: Python requirement installed by reticulate
-#'   (default `"metabeta>=0.9.0"`); set it before `library(metabeta)`.
+#'   (default `"metabeta>=0.10.0"`); set it before `library(metabeta)`.
 #' * `metabeta.verbose`: show checkpoint download progress.
 #' * `metabeta.random_walk`: the default of `control = list(random_walk = ...)` in
 #'   [brm()] (default `FALSE`).

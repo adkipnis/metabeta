@@ -68,7 +68,7 @@ offline, run `metabeta::install_metabeta()`.
 
 To use a Python environment of your own instead, point reticulate to it before loading
 the package (`Sys.setenv(RETICULATE_PYTHON = "path/to/python")`) and install the
-Python package there (`pip install "metabeta>=0.9.0"`).
+Python package there (`pip install "metabeta>=0.10.0"`).
 
 ## What can be fitted
 

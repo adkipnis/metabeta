@@ -181,6 +181,6 @@ python_available <- local({
 skip_if_no_python <- function() {
   testthat::skip_on_cran()
   if (!isTRUE(tryCatch(python_available(), error = function(e) FALSE))) {
-    testthat::skip("metabeta Python package (>= 0.9.0) is not available")
+    testthat::skip("metabeta Python package (>= 0.10.0) is not available")
   }
 }
