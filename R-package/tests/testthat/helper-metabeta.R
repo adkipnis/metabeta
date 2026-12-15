@@ -1,46 +1,120 @@
-# Shared fixtures. The mock sampler stands in for the Python network so that the R side
-# (design, priors, transformations, methods) is tested without Python; it records its
-# inputs and outputs so tests can check the transformations exactly.
+# Shared fixtures. The mock stands in for the Python calls of python.R, so that the R side
+# (translation, priors, names, warnings, methods) is tested without Python. It returns what
+# Python returns, under Python's names (tests/models/test_r_bridge.py pins them), and records
+# what R handed over.
 
 mock_env <- new.env()
 
-mock_sampler <- function(design, hyper, likelihood, n_samples, refine, seed,
-                         evidence = FALSE, random_walk = FALSE) {
+# The parts of a formula string as Python's parser reads it: the fixed terms, the random terms
+# ("1" as "Intercept"), the grouping column and whether the random effects are correlated.
+python_parts <- function(formula) {
+  rhs <- sub("^[^~]*~", "", formula)
+  bar <- regmatches(rhs, regexec("\\(([^|]+)(\\|\\|?)([^)]+)\\)", rhs))[[1]]
+  terms <- function(x) setdiff(trimws(strsplit(x, "+", fixed = TRUE)[[1]]), "")
+  fixed <- terms(sub("\\([^)]*\\)", "", rhs))
+  random <- terms(bar[2])
+  list(
+    fixed = setdiff(fixed, c("0", "1", "-1")),
+    intercept = !any(c("0", "-1") %in% fixed),
+    random = c(if (!any(c("0", "-1") %in% random)) "Intercept", setdiff(random, c("0", "1", "-1"))),
+    group = trimws(bar[4]),
+    correlated = bar[3] == "|"
+  )
+}
+
+# Python's coefficient names: a categorical column gives one dummy '<col>_<level>' per level but
+# the most frequent, in sorted order, and a product 'a:b' the products of their columns.
+python_columns <- function(term, data) {
+  columns <- list(character(0))
+  for (factor in strsplit(term, ":", fixed = TRUE)[[1]]) {
+    x <- data[[factor]]
+    own <- factor
+    if (is.character(x) || is.factor(x)) {
+      x <- as.character(x)
+      counts <- table(x)
+      own <- paste0(factor, "_", sort(setdiff(names(counts), names(counts)[which.max(counts)])))
+    }
+    columns <- unlist(lapply(columns, function(prefix) paste0(prefix, if (length(prefix) && nzchar(prefix)) ":", own)))
+  }
+  columns
+}
+
+python_fixed_names <- function(parts, data) {
+  c(if (parts$intercept) "Intercept", unlist(lapply(parts$fixed, python_columns, data = data)))
+}
+
+mock_sample <- function(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
   set.seed(seed)
   S <- n_samples
-  d <- ncol(design$X)
-  q <- ncol(design$Z)
-  m <- length(unique(design$groups))
-  cor <- array(0, dim = c(S, q, q))
-  for (s in seq_len(S)) {
-    if (q > 1 && hyper$eta_rfx > 0) {
-      A <- matrix(rnorm(q * q), q)
-      R <- stats::cov2cor(crossprod(A) + diag(q))
-    } else {
-      R <- diag(q)
+  parts <- python_parts(formula)
+  ffx <- python_fixed_names(parts, data)
+  rfx <- parts$random
+  draws <- list()
+  for (name in ffx) draws[[name]] <- rnorm(S, 0, 0.5)
+  for (name in rfx) draws[[paste0("σ_", name)]] <- abs(rnorm(S, 0.5, 0.1))
+  if (family == "gaussian") draws[["σ_Residual"]] <- abs(rnorm(S, 0.5, 0.1))
+  if (parts$correlated && length(rfx) > 1) {
+    for (p in utils::combn(length(rfx), 2, simplify = FALSE)) {
+      draws[[sprintf("Corr(%s, %s)", rfx[p[1]], rfx[p[2]])]] <- stats::runif(S, -0.5, 0.5)
     }
-    cor[s, , ] <- R
   }
+  draws <- as.data.frame(draws, check.names = FALSE)
+  levels <- sort(unique(as.character(data[[parts$group]])))
+  group <- rep(levels, each = length(rfx))
+  term <- rep(rfx, length(levels))
+  values <- vapply(seq_along(group), function(k) draws[[term[k]]] + rnorm(S, 0, 0.5), numeric(S))
   out <- list(
-    ffx = matrix(rnorm(S * d, 0, 0.5), S, d),
-    sigma_rfx = matrix(abs(rnorm(S * q, 0.5, 0.1)), S, q),
-    corr_rfx = cor,
-    rfx = array(rnorm(m * S * q, 0, 0.5), dim = c(m, S, q)),
-    method = if (refine && n_samples >= 64) "imh" else "flow",
+    draws = draws,
+    groups = list(values = matrix(values, S), group = group, term = term),
+    method = if (refine && S >= 64) "imh" else "flow",
     burnin = 25L,
-    safeguards = list(accept_rate = 0.5, accept_threshold = 0.1, accept_flag = FALSE,
-      suggested_n_samples = 1000, ess_min = 500, ess_threshold = 150, ess_flag = FALSE,
-      random_walk_ran = random_walk, psis_k = 0.2, map_z = 1, map_z_threshold = 5,
-      map_z_flag = FALSE)
+    safeguards = list(accept_rate = 0.5, accept_flag = FALSE, suggested_n_samples = 1000,
+      ess_min = 500, ess_flag = FALSE, random_walk_ran = random_walk, map_z = 1,
+      map_z_flag = FALSE, prior_flag = FALSE, prior_outside = "", size_flag = FALSE,
+      size_outside = ""),
+    evidence = if (evidence) list(log_evidence = -100 - length(ffx) - length(rfx), psis_k = 0.3, pool_psis_k = 0.2),
+    report = list()
   )
-  if (likelihood == "gaussian") out$sigma_eps <- abs(rnorm(S, 0.5, 0.1))
-  if (evidence) out$evidence <- list(log_evidence = -100 - d - q, psis_k = 0.3, pool_psis_k = 0.2)
-  mock_env$calls <- c(mock_env$calls, list(list(seed = seed, n_samples = n_samples, evidence = evidence, random_walk = random_walk)))
-  mock_env$design <- design
-  mock_env$hyper <- hyper
+  mock_env$call <- list(data = data, formula = formula, priors = priors, family = family,
+    n_samples = n_samples, refine = refine, random_walk = random_walk, evidence = evidence, seed = seed)
+  mock_env$calls <- c(mock_env$calls, list(mock_env$call))
   mock_env$out <- out
   out
 }
+
+# Python's prior table (priorTable): N(100, 25) on the intercept, N(0, 2.5) on the slopes,
+# HN(2.5) on the SDs, HT5(10) on sigma and LKJ(1), at the means of the slopes beside them.
+mock_prior_table <- function(data, formula, priors, family) {
+  parts <- python_parts(formula)
+  ffx <- python_fixed_names(parts, data)
+  rfx <- parts$random
+  slopes <- Filter(function(v) is.numeric(data[[v]]), parts$fixed)  # dummies stay at 0
+  at <- if (length(slopes)) paste("mean", paste(slopes, collapse = ", ")) else ""
+  row <- function(parameter, family, location, scale, df = NaN, eta = NaN, at = "") {
+    data.frame(prior = 0, parameter = parameter, family = family, location = location,
+      scale = scale, df = df, eta = eta, at = at)
+  }
+  rows <- list()
+  for (name in ffx) {
+    rows[[name]] <- if (name == "Intercept") row(name, "normal", 100, 25, at = at) else row(name, "normal", 0, 2.5)
+  }
+  for (name in rfx) {
+    rows[[paste0("σ_", name)]] <- row(paste0("σ_", name), "halfnormal", 0, 2.5, at = if (name == "Intercept" && length(rfx) > 1) at else "")
+  }
+  if (family == "gaussian") rows$sigma <- row("σ_Residual", "halfstudent", 0, 10, df = 5)
+  if (parts$correlated && length(rfx) > 1) {
+    for (p in utils::combn(length(rfx), 2, simplify = FALSE)) {
+      name <- sprintf("Corr(%s, %s)", rfx[p[1]], rfx[p[2]])
+      rows[[name]] <- row(name, "lkj", NaN, NaN, eta = 1, at = at)
+    }
+  }
+  mock_env$prior_call <- list(data = data, formula = formula, priors = priors, family = family)
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  out
+}
+
+mock_python <- list(sample = mock_sample, prior_table = mock_prior_table)
 
 with_sampler <- function(sampler, code) {
   old <- options(metabeta.sampler = sampler)
@@ -48,10 +122,10 @@ with_sampler <- function(sampler, code) {
   force(code)
 }
 
-with_mock <- function(code) with_sampler(mock_sampler, code)
+with_mock <- function(code) with_sampler(mock_python, code)
 
-# a sampler that fails the test if the network is consulted
-no_network <- function(...) stop("the network must not be called")
+# a mock that fails the test if Python is asked to sample
+no_network <- list(sample = function(...) stop("the network must not be called"), prior_table = mock_prior_table)
 
 # grouped data with continuous, binary and factor predictors and every response type
 sim_data <- function(m = 12, n_i = 8, seed = 1) {
