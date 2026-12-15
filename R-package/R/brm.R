@@ -36,7 +36,8 @@
 #'   `"pathfinder"`, `"laplace"` for the network's posterior without correction.
 #' @param seed Seed; `NA` takes one from R's random numbers, so `set.seed()`
 #'   makes fits reproducible.
-#' @param file File to save the fit to, or to read it from if it exists.
+#' @param file File to save the fit to, or to read it from if it exists. A fit
+#'   read back refits with its seed on its first prediction.
 #' @param file_compress Compression passed to [saveRDS()].
 #' @param file_refit `"never"`, `"always"` or `"on_change"` (refit when data,
 #'   formula, family or priors changed).
@@ -159,12 +160,7 @@ add_draws <- function(x, chains, iter, warmup, thin) {
   model <- mb$model
   n_iter <- iter - warmup
   n_samples <- chains * n_iter
-  out <- tryCatch(
-    python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
-      refine = x$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
-      evidence = isTRUE(mb$compute_evidence) && n_samples >= 64, seed = mb$seed),
-    error = explain_python_error
-  )
+  out <- sample_fit(x, n_samples, evidence = isTRUE(mb$compute_evidence) && n_samples >= 64)
   report_data_changes(out$report, names(model$data))
   report_safeguards(out, n_samples)
   variables <- brms_variables(model, out)
@@ -187,8 +183,43 @@ add_draws <- function(x, chains, iter, warmup, thin) {
   burnin <- if (out$method == "imh") out$burnin else 0
   x$metabeta[c("method", "safeguards", "iter", "warmup", "thin")] <- list(out$method, out$safeguards, n_iter + burnin, burnin, thin)
   x$metabeta$evidence <- out$evidence
+  # Python's result, for predictions; copies of the fit share it, and saveRDS() keeps a null pointer
+  x$metabeta$python <- list2env(list(result = out$result))
   x$stan_args <- list(chains = chains, iter = iter, warmup = warmup, thin = thin, seed = mb$seed)
   x
+}
+
+# Api.sample on the fit's model, as brm() called it; the same seed gives the same draws.
+sample_fit <- function(x, n_samples, evidence) {
+  mb <- x$metabeta
+  model <- mb$model
+  tryCatch(
+    python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
+      refine = x$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
+      evidence = evidence, seed = mb$seed),
+    error = explain_python_error
+  )
+}
+
+# The fit's Python result. A fit read back by readRDS() holds a null pointer, so its first
+# prediction reruns the fit's Api.sample call and keeps the result if its draws are the stored
+# ones; the fit's copies share it.
+python_result <- function(x) {
+  holder <- x$metabeta$python
+  if (is.null(holder)) stop2("Predictions need the draws of one fit by brm(); this fit has none or combines several fits.")
+  if (!inherits(holder$result, "python.builtin.object") || !reticulate::py_is_null_xptr(holder$result)) {
+    return(holder$result)
+  }
+  args <- x$stan_args
+  out <- sample_fit(x, args$chains * (args$iter - args$warmup), evidence = FALSE)
+  refit <- do.call(cbind, brms_variables(x$metabeta$model, out))[kept_draws(x), , drop = FALSE]
+  if (!isTRUE(all.equal(unname(refit), unname(as.matrix(x, variable = colnames(refit)))))) {
+    stop2(
+      "This saved fit's refit gives other draws than the stored ones (e.g. after an update of ",
+      "metabeta), so it cannot predict. Refit it with update()."
+    )
+  }
+  holder$result <- out$result
 }
 
 # From Python's draws to brms' --------------------------------------------------------

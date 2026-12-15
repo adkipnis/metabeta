@@ -93,7 +93,8 @@ entries, which tune Stan, are ignored.}
 \item{seed}{Seed; \code{NA} takes one from R's random numbers, so \code{set.seed()}
 makes fits reproducible.}
 
-\item{file}{File to save the fit to, or to read it from if it exists.}
+\item{file}{File to save the fit to, or to read it from if it exists. A fit
+read back refits with its seed on its first prediction.}
 
 \item{file_compress}{Compression passed to \code{\link[=saveRDS]{saveRDS()}}.}
 
