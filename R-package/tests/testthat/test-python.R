@@ -1,15 +1,17 @@
 # End-to-end tests with the pretrained networks (downloaded from Hugging Face on first use).
 
-# Api.sample on what brm() hands it, written by hand: the draws and each group's coefficients.
-python_fit <- function(family, data, formula, priors, n_samples, seed) {
+# Api.sample on what brm() hands it, written by hand: the result, its draws and each group's
+# coefficients.
+python_fit <- function(family, data, formula, priors, n_samples, seed, evidence = FALSE) {
   api <- network(family)
   result <- api$sample(
     data, formula = formula, priors = priors, prior_scale = "original",
     likelihood_family = LIKELIHOOD_CODES[[family]], n_samples = as.integer(n_samples),
-    seed = as.integer(seed)
+    seed = as.integer(seed), evidence = evidence
   )
   groups <- reticulate::py_call(reticulate::py_get_attr(api, "groupDraws"), result)
   list(
+    result = result,
     draws = api$posteriorDraws(result),
     groups = reticulate::py_to_r(groups$to_numpy()),
     group = unlist(reticulate::py_to_r(groups$columns$get_level_values("group")$tolist())),
@@ -20,7 +22,7 @@ python_fit <- function(family, data, formula, priors, n_samples, seed) {
 # r_<g>[level,term]: Python's group coefficient minus the fixed effect
 python_r <- function(py, level, term) py$groups[, py$group == level & py$term == term] - py$draws[[term]]
 
-test_that("brm() and Api.sample give equal draws of a Gaussian model with a product", {
+test_that("brm() and Api.sample give equal draws and predictions of a Gaussian model with a product", {
   skip_if_no_python()
   data <- sim_data(m = 20, n_i = 10, seed = 5)
   pr <- prior(normal(0, 2), class = b, coef = x) + prior(exponential(0.2), class = sd) +
@@ -43,6 +45,9 @@ test_that("brm() and Api.sample give equal draws of a Gaussian model with a prod
   )
   expect_equal(unname(draws[, "r_g[s07,x]"]), python_r(py, "s07", "x"), tolerance = 1e-12)
   expect_equal(unname(draws[, "r_g[s20,Intercept]"]), python_r(py, "s20", "Intercept"), tolerance = 1e-12)
+  api <- network("gaussian")
+  expect_equal(posterior_epred(fit), unname(as.matrix(api$predict(py$result, kind = "mean"))), tolerance = 1e-12)
+  expect_equal(log_lik(fit), unname(as.matrix(api$logLik(py$result))), tolerance = 1e-12)
 })
 
 test_that("brm() and Api.sample give equal draws of a Bernoulli model with a factor", {
@@ -62,6 +67,39 @@ test_that("brm() and Api.sample give equal draws of a Bernoulli model with a fac
     unname(as.matrix(py$draws)), tolerance = 1e-12
   )
   expect_equal(unname(draws[, "r_g[s13,Intercept]"]), python_r(py, "s13", "Intercept"), tolerance = 1e-12)
+
+  # new data with a new level of the grouping factor
+  nd <- data.frame(x = c(40, 60, 50), f = c("a", "d-e", "b c"), g = c("s01", "new", "new"))
+  yrep <- posterior_predict(fit, newdata = nd, allow_new_levels = TRUE)
+  expect_identical(dim(yrep), c(400L, 3L))
+  expect_true(all(yrep %in% c(0, 1)))
+  expect_equal(
+    posterior_linpred(fit, newdata = nd[c("x", "f")], re_formula = NA)[, 2],
+    unname(draws[, "b_Intercept"] + 60 * draws[, "b_x"] + draws[, "b_fdMe"]), tolerance = 1e-5
+  )
+})
+
+test_that("loo(), waic() and kfold() run on Python's log-likelihood", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 15, seed = 5)  # each fold's fit keeps at least 5 rows per group
+  fit <- suppressWarnings(brm(y ~ x + (1 | g), data = data, iter = 300, warmup = 200, seed = 2))
+  expect_s3_class(suppressWarnings(loo(fit)), "psis_loo")
+  expect_s3_class(suppressWarnings(waic(fit)), "waic")
+  kf <- suppressWarnings(kfold(fit, K = 3))
+  expect_s3_class(kf, "kfold")
+  expect_true(all(is.finite(kf$pointwise[, "elpd_kfold"])))
+})
+
+test_that("bayes_factor() of two fits equals Python's bayesFactor", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  all_pars <- save_pars(all = TRUE)
+  a <- suppressWarnings(brm(y ~ x + (1 | g), data = data, iter = 300, warmup = 200, seed = 6, save_pars = all_pars))
+  b <- suppressWarnings(brm(y ~ x + z + (1 | g), data = data, iter = 300, warmup = 200, seed = 7, save_pars = all_pars))
+  py_a <- python_fit("gaussian", data[c("y", "x", "g")], "y ~ x + (1 | g)", NULL, 400, 6, evidence = TRUE)
+  py_b <- python_fit("gaussian", data[c("y", "x", "z", "g")], "y ~ x + z + (1 | g)", NULL, 400, 7, evidence = TRUE)
+  bf <- network("gaussian")$bayesFactor(py_a$result, py_b$result)
+  expect_equal(bayes_factor(a, b, log = TRUE)$bf, bf[["log BF"]], tolerance = 1e-10)
 })
 
 test_that("get_prior() lists Api.priorTable's rows in brms' terms", {
@@ -185,4 +223,24 @@ test_that("random-walk moves repair chains that repeat few draws", {
     control = list(random_walk = TRUE)))
   expect_true(moved$metabeta$safeguards$random_walk_ran)
   expect_true(all(summary(moved)$fixed$Rhat < 1.05))
+})
+
+test_that("a fit read back by readRDS() refits by its seed and predicts as the original did", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  fit <- suppressWarnings(brm(y ~ x + (1 | g), data = data, iter = 300, warmup = 200, thin = 2, seed = 4))
+  file <- tempfile(fileext = ".rds")
+  saveRDS(fit, file)
+  nd <- data.frame(x = c(40, 60), g = c("s03", "new"))
+  set.seed(1)
+  before <- posterior_predict(fit, newdata = nd, allow_new_levels = TRUE)
+  set.seed(1)
+  after <- posterior_predict(readRDS(file), newdata = nd, allow_new_levels = TRUE)
+  expect_equal(after, before, tolerance = 1e-12)
+
+  altered <- fit
+  altered$fit <- posterior::mutate_variables(altered$fit, b_x = b_x + 1)
+  saveRDS(altered, file)
+  expect_error(posterior_epred(readRDS(file)), "other draws than the stored ones")
+  expect_error(posterior_epred(combine_models(fit, fit)), "combines several fits")
 })
