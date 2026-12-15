@@ -2343,3 +2343,207 @@ def test_product_of_two_dummies_raises_with_the_product_column_workaround(
         df, formula='Reaction ~ a + b + a_b + (1 | Subject)', n_samples=8, fit_preprocessor=True
     )
     assert result.param_names['ffx'] == ['Intercept', 'a', 'b', 'a_b']
+
+
+# ----------------------------------------------------------------------------------------
+# Priors in the data's units
+# ----------------------------------------------------------------------------------------
+
+
+def _priorParams(result, key: str, names: list[str] | None = None) -> np.ndarray:
+    """A result's prior array on the standardized scale, by parameter name if given."""
+    values = np.asarray(result.prior_params[key][0], dtype=float)
+    if names is None:
+        return values
+    order = result.param_names['ffx' if key.endswith('ffx') else 'sigma_rfx']
+    return values[[order.index(name) for name in names]]
+
+
+def test_original_priors_reach_the_model_divided_by_the_data_units(api: Api):
+    df = _sleepstudy()
+    priors = {
+        'fixed': {'Days': {'nu': 5.0, 'tau': 2.0}},
+        'random_sd': {'Days': {'tau': 3.0}},
+        'sigma_eps': {'tau': 20.0},
+        'corr_rfx': {'eta': 2.0},
+    }
+    result = api.sample(
+        df,
+        formula='Reaction ~ Days + (Days | Subject)',
+        priors=priors,
+        prior_scale='original',
+        n_samples=8,
+    )
+
+    # a slope and a random slope's SD in Reaction per day are s_Days / s_Reaction times theirs
+    # on the standardized scale; σ_Residual is in Reaction, and η has no units
+    factor = df['Days'].std(ddof=0) / df['Reaction'].std(ddof=0)
+    assert _priorParams(result, 'nu_ffx', ['Days']) == pytest.approx([5.0 * factor])
+    assert _priorParams(result, 'tau_ffx', ['Days']) == pytest.approx([2.0 * factor])
+    assert _priorParams(result, 'tau_rfx', ['Days']) == pytest.approx([3.0 * factor])
+    assert float(result.prior_params['tau_eps'][0]) == pytest.approx(
+        20.0 / df['Reaction'].std(ddof=0)
+    )
+    assert float(result.prior_params['eta_rfx'][0]) == pytest.approx(2.0)
+
+
+def _z(column: pd.Series) -> np.ndarray:
+    return ((column - column.mean()) / column.std(ddof=0)).to_numpy()
+
+
+def test_original_priors_on_a_product_a_dummy_and_an_exponential_sd(wide_api: Api):
+    df = _interactionStudy()
+    priors = {
+        'fixed': {'Days:Dose': {'tau': 4.0}, 'Diet_low': {'nu': 10.0, 'tau': 6.0}},
+        'random_sd': {'family': 'exponential', 'Days': {'tau': 3.0}},
+    }
+    result = wide_api.sample(
+        df,
+        formula='Reaction ~ Days*Dose + Diet + (Days | Subject)',
+        priors=priors,
+        prior_scale='original',
+        n_samples=8,
+    )
+
+    # the product's column is (z_Days z_Dose - m) / s, so its coefficient per day and dose is
+    # s_Reaction / (s s_Days s_Dose) times the model's; a dummy's is s_Reaction times the model's
+    sd_y = df['Reaction'].std(ddof=0)
+    s = (_z(df['Days']) * _z(df['Dose'])).std()
+    product = sd_y / (s * df['Days'].std(ddof=0) * df['Dose'].std(ddof=0))
+    assert _priorParams(result, 'tau_ffx', ['Days:Dose']) == pytest.approx([4.0 / product])
+    assert _priorParams(result, 'nu_ffx', ['Diet_low']) == pytest.approx([10.0 / sd_y])
+    assert _priorParams(result, 'tau_ffx', ['Diet_low']) == pytest.approx([6.0 / sd_y])
+    assert _priorParams(result, 'tau_rfx', ['Days']) == pytest.approx(
+        [3.0 * df['Days'].std(ddof=0) / sd_y]
+    )
+    assert int(result.prior_params['family_sigma_rfx'][0]) == 2  # exponential
+
+
+def test_original_priors_on_the_intercept_and_a_main_effect_apply_at_the_means(wide_api: Api):
+    df = _interactionStudy()
+    priors = {'fixed': {'Intercept': {'nu': 300.0, 'tau': 50.0}, 'Days': {'nu': 10.0, 'tau': 5.0}}}
+    result = wide_api.sample(
+        df,
+        formula='Reaction ~ Days*Dose + Diet + (1 | Subject)',
+        priors=priors,
+        prior_scale='original',
+        n_samples=8,
+    )
+
+    # the model's intercept is the mean response at mean Days and Dose with the Diet dummies at
+    # 0, and its Days slope the one at mean Dose: the priors apply there
+    y_mean, sd_y, s_days = df['Reaction'].mean(), df['Reaction'].std(ddof=0), df['Days'].std(ddof=0)
+    nu = _priorParams(result, 'nu_ffx', ['Intercept', 'Days'])
+    tau = _priorParams(result, 'tau_ffx', ['Intercept', 'Days'])
+    assert nu == pytest.approx([(300.0 - y_mean) / sd_y, 10.0 * s_days / sd_y])
+    assert tau == pytest.approx([50.0 / sd_y, 5.0 * s_days / sd_y])
+
+
+@pytest.mark.parametrize('stage', ['dataset', 'batch'])
+def test_original_priors_need_data_with_its_units(api: Api, stage: str):
+    prepared = api.prepareData(_sleepstudy(), formula=_FORMULA, stage=stage)
+
+    with pytest.raises(ValueError, match="prior_scale='original' needs a DataFrame"):
+        api.sample(prepared, prior_scale='original', n_samples=8)
+    with pytest.raises(ValueError, match="prior_scale must be 'standardized' or 'original'"):
+        api.sample(_sleepstudy(), formula=_FORMULA, prior_scale='data', n_samples=8)
+
+
+_PRIOR_COLUMNS = ['prior', 'parameter', 'family', 'location', 'scale', 'df', 'eta', 'at']
+
+
+def test_prior_table_lists_every_default_in_the_data_units_before_a_fit(wide_api: Api):
+    df = _interactionStudy()
+
+    table = wide_api.priorTable(df, formula='Reaction ~ Days*Dose + Diet + (Days | Subject)')
+
+    # the defaults are N(0, 2.5), HN(2.5), HT₅(1) and LKJ(1) on the standardized scale, each on
+    # the model's parameter, so the intercept and the main effects of the product apply at the
+    # means of the predictors they are centered at, and so do σ_Intercept and the correlation
+    y_mean, sd_y = df['Reaction'].mean(), df['Reaction'].std(ddof=0)
+    s_days, s_dose = df['Days'].std(ddof=0), df['Dose'].std(ddof=0)
+    product = sd_y / ((_z(df['Days']) * _z(df['Dose'])).std() * s_days * s_dose)
+    nan = float('nan')
+    expected = pd.DataFrame(
+        [
+            (0, 'Intercept', 'normal', y_mean, 2.5 * sd_y, nan, nan, 'mean Days, Dose'),
+            (0, 'Days', 'normal', 0.0, 2.5 * sd_y / s_days, nan, nan, 'mean Dose'),
+            (0, 'Dose', 'normal', 0.0, 2.5 * sd_y / s_dose, nan, nan, 'mean Days'),
+            (0, 'Diet_high', 'normal', 0.0, 2.5 * sd_y, nan, nan, ''),
+            (0, 'Diet_low', 'normal', 0.0, 2.5 * sd_y, nan, nan, ''),
+            (0, 'Days:Dose', 'normal', 0.0, 2.5 * product, nan, nan, ''),
+            (0, 'σ_Intercept', 'halfnormal', 0.0, 2.5 * sd_y, nan, nan, 'mean Days'),
+            (0, 'σ_Days', 'halfnormal', 0.0, 2.5 * sd_y / s_days, nan, nan, ''),
+            (0, 'σ_Residual', 'halfstudent', 0.0, sd_y, 5.0, nan, ''),
+            (0, 'Corr(Intercept, Days)', 'lkj', nan, nan, nan, 1.0, 'mean Days'),
+        ],
+        columns=_PRIOR_COLUMNS,
+    )
+    pd.testing.assert_frame_equal(table, expected, check_dtype=False, rtol=1e-9)
+
+
+def test_prior_table_values_passed_back_give_the_model_the_same_priors(wide_api: Api):
+    df = _interactionStudy()
+    formula = 'Reaction ~ Days*Dose + Diet + (Days | Subject)'
+    table = wide_api.priorTable(df, formula=formula).set_index('parameter')
+
+    ffx = ['Intercept', 'Days', 'Dose', 'Diet_high', 'Diet_low', 'Days:Dose']
+    priors = {
+        'fixed': {name: {'nu': table.location[name], 'tau': table.scale[name]} for name in ffx},
+        'random_sd': {name: {'tau': table.scale[f'σ_{name}']} for name in ('Intercept', 'Days')},
+        'sigma_eps': {'tau': table.scale['σ_Residual']},
+        'corr_rfx': {'eta': table.eta['Corr(Intercept, Days)']},
+    }
+    passed = wide_api.prepareData(
+        df, formula=formula, priors=priors, prior_scale='original', stage='dataset'
+    )
+    default = wide_api.prepareData(df, formula=formula, stage='dataset')
+
+    for key in ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps', 'eta_rfx'):
+        np.testing.assert_allclose(passed[key], default[key], rtol=1e-12, atol=1e-12, err_msg=key)
+
+
+def _priorLine(row) -> str:
+    """The summary's prior line for one row of priorTable."""
+    note = f' at {row.at}' if row.at else ''
+    if row.family == 'lkj':
+        return f'  Corr ~ LKJ({row.eta:.2g}){note}'
+    symbol = {'normal': 'N', 'student': 't₅', 'halfnormal': 'HN', 'halfstudent': 'HT₅'}
+    if row.parameter.startswith('σ_'):
+        return f'  {row.parameter} ~ {symbol[row.family]}({row.scale:.4g}){note}'
+    loc = f'{row.location:.4g}' if abs(row.location) > 1e-9 else '0'
+    return f'  {row.parameter} ~ {symbol[row.family]}({loc}, {row.scale:.4g}){note}'
+
+
+@pytest.mark.parametrize('family', ['student', 'normal'])
+def test_prior_table_agrees_with_the_summary_of_a_fit(wide_api: Api, family: str):
+    df = _interactionStudy()
+    kwargs = dict(
+        formula='Reaction ~ Days*Dose + Diet + (Days | Subject)',
+        priors={'fixed': {'family': family, 'Days': {'nu': 10.0, 'tau': 5.0}}},
+        prior_scale='original',
+    )
+
+    table = wide_api.priorTable(df, **kwargs)
+    lines = wide_api.posteriorSummary(wide_api.sample(df, n_samples=8, **kwargs)).splitlines()
+
+    # a normal prior on the intercept or a product's main effect is pushed to the predictors at 0
+    # in the summary, so only the table states it at their means
+    rows = (
+        table if family == 'student' else table[table['at'].eq('') | table['family'].ne('normal')]
+    )
+    assert len(rows) == {'student': 10, 'normal': 7}[family]
+    for row in rows.itertuples():
+        assert _priorLine(row) in lines
+    assert table.loc[table['parameter'].eq('Days'), ['location', 'scale']].values.tolist() == [
+        [10.0, 5.0]
+    ]
+
+
+def test_sample_documents_priors_in_the_data_units_and_where_they_apply():
+    doc = ' '.join(inspect.getdoc(Api.sample).split())
+
+    assert "``prior_scale='original'``" in doc and '``priorTable``' in doc
+    assert 'the response at the means with dummies at 0' in doc
+    assert 'the slope at the mean of ``b``' in doc
+    assert "the random intercept's SD and the correlations hold at the means" in doc
