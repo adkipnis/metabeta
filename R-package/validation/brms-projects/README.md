@@ -81,6 +81,14 @@ projects ran with `run.R`. For the others, `compare.R` evaluated the fits of an 
 run with the same harness, before it moved into this folder; a rerun of all projects was
 stopped when the machine ran short of memory.
 
+Since metabeta 0.9.0, three changes can alter these results:
+
+* **Products of dummies:** `brm()` rejects them, which stops 5 models: `tal`'s three,
+  `haux`'s m3.1 and `zhu`'s fit.brm_exp1a_test_typemet.
+* **Default priors:** Bernoulli and Poisson models take narrower defaults on `b`,
+  `Intercept` and `sd`, and the Poisson intercept centers at log(mean(y)).
+* **Chains:** `brm()` always runs 4.
+
 ## Files
 
 | File | Contents |
