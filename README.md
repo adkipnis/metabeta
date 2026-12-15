@@ -37,12 +37,12 @@ Fit lme4's `sleepstudy`: reaction times of 18 subjects over 10 days of sleep res
 
 ```python
 import pandas as pd
-from metabeta import Api
+from metabeta import MetaBeta
 
 df = pd.read_csv('https://vincentarelbundock.github.io/Rdatasets/csv/lme4/sleepstudy.csv')
-mb = Api.from_pretrained('gaussian')
+mb = MetaBeta.from_pretrained('gaussian')
 result = mb.sample(df, formula='Reaction ~ Days + (Days | Subject)')
-print(mb.posteriorSummary(result))
+print(mb.posterior_summary(result))
 ```
 
 ```text
@@ -67,9 +67,9 @@ draws = 1000   acceptance = 0.78   min ESS = 456   PSIS k̂ = 0.240   MAP z = 0.
 
 - **Units**: ms, and ms per day for `Days` (lme4: 251.4 and 10.47).
 - **Last line**: the diagnostics are explained in the [FAQ](#faq).
-- **More**: `mb.rfxSummary(result)` prints each subject's random effects, and
-  `mb.plotParameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
-  `posteriorDraws`, `groupDraws`, `posteriorPredictive` and `bayesFactor`.
+- **More**: `mb.rfx_summary(result)` prints each subject's random effects, and
+  `mb.plot_parameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
+  `posterior_draws`, `group_draws`, `posterior_predictive` and `bayes_factor`.
 
 ## Tutorials
 
@@ -132,7 +132,7 @@ A GLMM fit is then a forward pass through the trained networks. Metropolis-Hasti
 
 No. A fit takes 0.2 to 1 second on a laptop CPU, and about 0.2 seconds on an H100 GPU. Colab's
 free runtimes are slower: one to a few seconds on CPU or T4. To use a GPU, pass `device='cuda'` to
-`Api.from_pretrained`.
+`MetaBeta.from_pretrained`.
 
 </details>
 
@@ -169,7 +169,7 @@ When `sample` still warns after more draws (`n_samples`), or warns about the pri
 ```python
 # pip install "metabeta[nuts]"
 refit = mb.nuts(result)
-print(mb.posteriorSummary(refit))
+print(mb.posterior_summary(refit))
 ```
 
 `02-families` compares a Poisson fit with NUTS.

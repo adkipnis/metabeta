@@ -38,7 +38,7 @@ uv run blue --check metabeta tests   # the formatting that CI checks
 
 ```
 metabeta/
-  models/       the public Api (api.py), the approximator, Set Transformers and flows
+  models/       the public MetaBeta class (api.py), the approximator, Set Transformers and flows
   analytical/   closed-form estimates that join the summaries
   posthoc/      corrections of the networks' draws: importance sampling, Metropolis-Hastings
   evaluation/   posterior summaries, intervals, predictive checks and calibration
@@ -54,8 +54,8 @@ experiments/    the scripted studies behind the paper; see its README
 scripts/        the cluster job scripts
 ```
 
-The pipeline runs from simulation to training to evaluation. Users only meet `Api`, which routes
-each dataset to a pretrained `Approximator`.
+The pipeline runs from simulation to training to evaluation. Users only meet `MetaBeta`, which
+routes each dataset to a pretrained `Approximator`.
 
 ## Pull requests
 
@@ -68,7 +68,7 @@ each dataset to a pretrained `Approximator`.
 Style:
 
 - `blue` at 100 columns.
-- Absolute imports: `from metabeta.models.api import Api`.
+- Absolute imports: `from metabeta.models.api import MetaBeta`.
 - `PascalCase` for classes, `camelCase` for functions and methods, `snake_case` for variables,
   `UPPER_SNAKE_CASE` for constants.
 - Modern typing: `X | Y`, built-in generics, `from __future__ import annotations`. Configs are
