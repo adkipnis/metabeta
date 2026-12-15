@@ -43,6 +43,11 @@ summary(fit)
 #> ...
 ```
 
+The [demo notebook](https://github.com/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
+carries this example on to priors, predictions and model comparison.
+
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/05-r-interface.ipynb)
+
 ## Installation
 
 ```r
