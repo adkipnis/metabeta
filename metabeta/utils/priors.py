@@ -1,11 +1,11 @@
 import numpy as np
 
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.constants import has_sigma_eps
 
 # Smallest and largest value the network saw of each hyperparameter it conditions on, by
 # likelihood family, rounded outward: the stored values of the sampled test and validation sets
 # of every size, which share the training generator (simulation/prior.py, hypersample;
-# experiments/simulation/prior_misspec.py, trainedRange). Stored values are standardized, so
+# experiments/simulation/prior_misspec.py, trained_range). Stored values are standardized, so
 # the range is not the drawn one: Gaussian scales are divided by sd(y), which widens it, and
 # Bernoulli and Poisson scales are shrunk by the linear-predictor cap, which ends it below the
 # draw's bound. nu_ffx is symmetric about 0; eta_rfx is its draw's (0 means uncorrelated).
@@ -39,15 +39,15 @@ API_DEFAULT_SCALES: dict[int, dict[str, float]] = {
 }
 
 
-def apiDefaultPriors(
+def api_default_priors(
     d: int, q: int, likelihood_family: int = 0, y: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
-    """Bambi's defaults (bambiDefaultPriors) with the scales the network was not trained on
+    """Bambi's defaults (bambi_default_priors) with the scales the network was not trained on
     lowered into its range (API_DEFAULT_SCALES).  Given the response ``y`` of a model whose
     first fixed effect is the intercept, the Poisson intercept is centered at log(mean(y)),
     clipped to TRAINED_RANGE: at mean 0 with scale 1, counts of mean above about 7 would sit in
     its tail."""
-    out = bambiDefaultPriors(d, q, likelihood_family)
+    out = bambi_default_priors(d, q, likelihood_family)
     for key, value in API_DEFAULT_SCALES.get(likelihood_family, {}).items():
         out[key] = np.full_like(out[key], value)
     if likelihood_family == 2 and y is not None:
@@ -57,7 +57,7 @@ def apiDefaultPriors(
     return out
 
 
-def outsideTrainedRange(hyper: dict[str, np.ndarray], likelihood_family: int) -> np.ndarray:
+def outside_trained_range(hyper: dict[str, np.ndarray], likelihood_family: int) -> np.ndarray:
     """(B,) per dataset, its hyperparameters outside TRAINED_RANGE, e.g. 'tau_rfx 2.5 outside
     [0.021, 1.91]', and '' where all lie inside.  ``hyper`` holds batch-stage arrays: nu_ffx and
     tau_ffx (B, d) with mask_d, tau_rfx (B, q) with mask_q, tau_eps and eta_rfx (B,)."""
@@ -80,7 +80,7 @@ def outsideTrainedRange(hyper: dict[str, np.ndarray], likelihood_family: int) ->
     return np.array(['; '.join(f) for f in found])
 
 
-def bambiDefaultPriors(
+def bambi_default_priors(
     d: int,
     q: int,
     likelihood_family: int = 0,
@@ -116,14 +116,14 @@ def bambiDefaultPriors(
 
     out['tau_rfx'] = np.full(q, 2.5)
 
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         out['tau_eps'] = np.array(1.0)
 
     out['eta_rfx'] = np.array(1.0) if q > 1 else np.array(0.0)
 
     out['family_ffx'] = np.array(0)
     out['family_sigma_rfx'] = np.array(0)
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         out['family_sigma_eps'] = np.array(1)
 
     return out

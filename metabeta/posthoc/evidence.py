@@ -18,18 +18,22 @@ from torch import distributions as D
 
 from metabeta.posthoc.importance import ImportanceSampler
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
-from metabeta.utils.dataloader import subsetBatch
-from metabeta.utils.families import logProbCorrRfx
-from metabeta.utils.preprocessing import logJacobianStandardization
+from metabeta.utils.dataloader import subset_batch
+from metabeta.utils.families import log_prob_corr_rfx
+from metabeta.utils.preprocessing import log_jacobian_standardization
 from metabeta.utils.psis import psislw
-from metabeta.utils.regularization import corrToLower, corrToUnconstrained, unconstrainedToCholesky
+from metabeta.utils.regularization import (
+    corr_to_lower,
+    corr_to_unconstrained,
+    unconstrained_to_cholesky,
+)
 from metabeta.utils.results import Proposal
 
 T_NU = 5  # dof of the t proposal
 T_N_INNER = 4  # IS² draws per group (GLMMs)
 
 
-def isSummary(lw: torch.Tensor) -> dict[str, np.ndarray]:
+def is_summary(lw: torch.Tensor) -> dict[str, np.ndarray]:
     """IS log-evidence, PSIS k and efficiency per row of log weights (b, S) on the cpu."""
     lw_psis, k = psislw(lw.numpy())
     w = torch.softmax(torch.as_tensor(lw_psis), -1)
@@ -40,7 +44,7 @@ def isSummary(lw: torch.Tensor) -> dict[str, np.ndarray]:
     }
 
 
-def tEvidence(
+def t_evidence(
     batch: dict[str, torch.Tensor],
     posterior: Proposal,
     lf: int,
@@ -64,16 +68,16 @@ def tEvidence(
     for key in structure.unique(dim=0):
         sel = (structure == key).all(-1)
         sel_np = sel.cpu().numpy()
-        block = batch if sel_np.all() else subsetBatch(batch, sel_np)
-        res = _tEvidenceBlock(block, posterior, sel, lf, n_draws, gen)
+        block = batch if sel_np.all() else subset_batch(batch, sel_np)
+        res = _t_evidence_block(block, posterior, sel, lf, n_draws, gen)
         for k in out:
             out[k][sel_np] = res[k]
     if posterior.has_sigma_eps:
-        out['log_ev'] += logJacobianStandardization(batch).cpu().numpy()
+        out['log_ev'] += log_jacobian_standardization(batch).cpu().numpy()
     return out
 
 
-def _tEvidenceBlock(
+def _t_evidence_block(
     batch64: dict[str, torch.Tensor],
     posterior: Proposal,
     sel: torch.Tensor,
@@ -81,7 +85,7 @@ def _tEvidenceBlock(
     n_draws: int,
     gen: torch.Generator | None,
 ) -> dict[str, np.ndarray]:
-    """tEvidence on standardized data for the datasets `sel` of `posterior`, which share d, q and
+    """t_evidence on standardized data for the datasets `sel` of `posterior`, which share d, q and
     the LKJ switch; batch64 holds those datasets only."""
     dt, dev = torch.float64, batch64['X'].device
     b, m = batch64['X'].shape[:2]
@@ -101,7 +105,7 @@ def _tEvidenceBlock(
     if eps:
         parts.append(posterior.sigma_eps[sel].to(dt).clamp_min(1e-8).log().unsqueeze(-1))
     if corr:
-        parts.append(corrToUnconstrained(posterior.corr_rfx[sel][..., :q_i, :q_i].to(dt)))
+        parts.append(corr_to_unconstrained(posterior.corr_rfx[sel][..., :q_i, :q_i].to(dt)))
     u_post = torch.cat(parts, -1)
     p = u_post.shape[-1]
 
@@ -133,11 +137,11 @@ def _tEvidenceBlock(
     supported = torch.ones(b, n_draws, dtype=torch.bool, device=dev)
     if corr:
         z_corr = u[..., sl_sig.stop :]
-        supported = D.constraints.corr_cholesky.check(unconstrainedToCholesky(z_corr, q_i))
+        supported = D.constraints.corr_cholesky.check(unconstrained_to_cholesky(z_corr, q_i))
         z_corr = torch.where(supported.unsqueeze(-1), z_corr, 0.0)
-        L_corr = unconstrainedToCholesky(z_corr, q_i)
+        L_corr = unconstrained_to_cholesky(z_corr, q_i)
         off = d_max + q_max + eps
-        g[..., off : off + dc_i] = corrToLower(L_corr @ L_corr.mT)
+        g[..., off : off + dc_i] = corr_to_lower(L_corr @ L_corr.mT)
     if lf == 0:  # the marginal target ignores the rfx
         rfx = g.new_zeros(b, m, n_draws, q_max)
     else:  # Laplace mode-search seed
@@ -159,12 +163,12 @@ def _tEvidenceBlock(
         sampler = LaplaceImportanceSampler(
             batch64, n_inner=T_N_INNER, corr_prior=False, likelihood_family=lf
         )
-    ll, lp = sampler.unnormalizedPosterior(proposal)
+    ll, lp = sampler.unnormalized_posterior(proposal)
     log_joint = ll + lp + u[..., sl_sig].sum(-1)
     if corr:
         z_pad = u.new_zeros(b, n_draws, dc_max)
         z_pad[..., :dc_i] = z_corr
         q_active = torch.full((b,), q_i, dtype=torch.long, device=dev)
-        log_joint = log_joint + logProbCorrRfx(z_pad, q_max, eta, q_active=q_active)
+        log_joint = log_joint + log_prob_corr_rfx(z_pad, q_max, eta, q_active=q_active)
     log_joint = torch.nan_to_num(log_joint, nan=-math.inf, posinf=-math.inf)
-    return isSummary((torch.where(supported, log_joint, -math.inf) - log_t).cpu())
+    return is_summary((torch.where(supported, log_joint, -math.inf) - log_t).cpu())

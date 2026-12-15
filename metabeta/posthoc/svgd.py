@@ -53,13 +53,13 @@ from metabeta.models.approximator import Approximator
 from metabeta.posthoc.generative import HierarchicalModel
 from metabeta.utils.results import Proposal
 from metabeta.utils.families import (
-    logMarginalLikelihoodNormal,
-    logProbFfx,
-    logProbSigma,
+    log_marginal_likelihood_normal,
+    log_prob_ffx,
+    log_prob_sigma,
 )
-from metabeta.utils.linalg import choleskySolve
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.regularization import unconstrainedToCholesky
+from metabeta.utils.linalg import chol_solve
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.regularization import unconstrained_to_cholesky
 
 
 class SVGDRefiner:
@@ -102,7 +102,7 @@ class SVGDRefiner:
     # RBF kernel
     # ------------------------------------------------------------------
 
-    def _rbfKernel(self, X: Tensor) -> tuple[Tensor, Tensor]:
+    def _rbf_kernel(self, X: Tensor) -> tuple[Tensor, Tensor]:
         """Per-dimension RBF kernel with median-heuristic bandwidth.
 
         Uses a separate bandwidth h_d per dimension so that tight dimensions
@@ -141,7 +141,7 @@ class SVGDRefiner:
     # Gradient computation
     # ------------------------------------------------------------------
 
-    def _marginalGrads(
+    def _marginal_grads(
         self,
         g: Tensor,  # (b, s, D_g) detached
         d: int,
@@ -162,7 +162,7 @@ class SVGDRefiner:
             cursor += 1
         zc = g_leaf[..., cursor:] if has_zc else None
 
-        lml = logMarginalLikelihoodNormal(
+        lml = log_marginal_likelihood_normal(
             ffx,
             sr,
             se,
@@ -172,27 +172,27 @@ class SVGDRefiner:
             self.model.mask_n,
             self.model._mask_m.unsqueeze(-1),
         )
-        lp = logProbFfx(
+        lp = log_prob_ffx(
             ffx,
             self.model.nu_ffx,
             self.model.tau_ffx,
             self.model.family_ffx,
             self.model._mask_d_lp,
         )
-        lp = lp + logProbSigma(
+        lp = lp + log_prob_sigma(
             sr,
             self.model.tau_rfx,
             self.model.family_sigma_rfx,
             self.model._mask_q_lp,
         )
-        lp = lp + logProbSigma(se, self.model.tau_eps, self.model.family_sigma_eps)
+        lp = lp + log_prob_sigma(se, self.model.tau_eps, self.model.family_sigma_eps)
         log_p = lml + lp   # (b, s)
         log_p.sum().backward()
 
         grad_g = g_leaf.grad.clamp(-self.grad_clip, self.grad_clip).detach()
         return grad_g, log_p.detach()
 
-    def _jointGrads(
+    def _joint_grads(
         self,
         g: Tensor,  # (b, s, D_g) detached
         u: Tensor,  # (b, m, s, q) detached
@@ -216,7 +216,7 @@ class SVGDRefiner:
             cursor += 1
         zc = g_leaf[..., cursor:] if has_zc else None
 
-        log_p = self.model.logJoint(ffx, sr, se, u_leaf, zc)   # (b, s)
+        log_p = self.model.log_joint(ffx, sr, se, u_leaf, zc)   # (b, s)
         log_p.sum().backward()
 
         grad_g = g_leaf.grad.clamp(-self.grad_clip, self.grad_clip).detach()
@@ -227,7 +227,7 @@ class SVGDRefiner:
     # SVGD steps
     # ------------------------------------------------------------------
 
-    def _stepMarginal(
+    def _step_marginal(
         self,
         g: Tensor,  # (b, s, D_g)
         d: int,
@@ -239,12 +239,12 @@ class SVGDRefiner:
         """One SVGD step on global params using the marginal log p (Normal)."""
         if lr is None:
             lr = self.lr
-        grad_g, log_p = self._marginalGrads(g, d, q, has_se, has_zc)
-        K, rep = self._rbfKernel(g)
+        grad_g, log_p = self._marginal_grads(g, d, q, has_se, has_zc)
+        K, rep = self._rbf_kernel(g)
         phi = torch.bmm(K, grad_g) / g.shape[1] + rep   # (b, s, D_g)
         return g + lr * phi, float(log_p.mean().item())
 
-    def _stepJoint(
+    def _step_joint(
         self,
         g: Tensor,  # (b, s, D_g)
         u: Tensor,  # (b, m, s, q)
@@ -260,13 +260,13 @@ class SVGDRefiner:
         b, s, D_g = g.shape
         m, q_u = u.shape[1], u.shape[-1]
 
-        grad_g, grad_u, log_p = self._jointGrads(g, u, d, q, has_se, has_zc)
+        grad_g, grad_u, log_p = self._joint_grads(g, u, d, q, has_se, has_zc)
 
-        K_g, rep_g = self._rbfKernel(g)
+        K_g, rep_g = self._rbf_kernel(g)
         phi_g = torch.bmm(K_g, grad_g) / s + rep_g
 
         u_flat = u.permute(0, 2, 1, 3).reshape(b, s, m * q_u)   # (b, s, m*q)
-        K_u, rep_u = self._rbfKernel(u_flat)
+        K_u, rep_u = self._rbf_kernel(u_flat)
         grad_u_flat = grad_u.permute(0, 2, 1, 3).reshape(b, s, m * q_u)
         phi_u_flat = torch.bmm(K_u, grad_u_flat) / s + rep_u
         phi_u = phi_u_flat.reshape(b, s, m, q_u).permute(0, 2, 1, 3)
@@ -277,7 +277,7 @@ class SVGDRefiner:
     # Final u-sampling (Normal only)
     # ------------------------------------------------------------------
 
-    def _sampleU(
+    def _sample_u(
         self,
         ffx: Tensor,  # (b, s, d)
         sigma_rfx: Tensor,  # (b, s, q)
@@ -289,7 +289,7 @@ class SVGDRefiner:
         For each group j:
             M_j  = Σ_rfx⁻¹ + Z_j^T Z_j / σ²_eps
             rfx_j ~ N(M_j⁻¹ Z_j^T r_j / σ²_eps,  M_j⁻¹)
-        Returns u = uFromRfx(σ_rfx, rfx) of shape (b, m, s, q).
+        Returns u = u_from_rfx(σ_rfx, rfx) of shape (b, m, s, q).
         """
         X, Z, y = self.model.X, self.model.Z, self.model.y
         mask_n, mask_m = self.model.mask_n, self.model._mask_m
@@ -306,13 +306,13 @@ class SVGDRefiner:
 
         sigma_rfx_c = sigma_rfx.clamp(min=1e-6)
         if z_corr is not None:
-            L_corr = unconstrainedToCholesky(z_corr, q)
+            L_corr = unconstrained_to_cholesky(z_corr, q)
             L_rfx = L_corr * sigma_rfx_c.unsqueeze(-1)
         else:
             L_rfx = torch.diag_embed(sigma_rfx_c)
 
         eye = torch.eye(q, device=ffx.device, dtype=ffx.dtype).expand(b, s, q, q)
-        Sigma_inv = choleskySolve(eye, L_rfx)
+        Sigma_inv = chol_solve(eye, L_rfx)
 
         s2e = sigma_eps.pow(2)
         M = Sigma_inv.unsqueeze(1) + ZtZ.unsqueeze(2) / s2e[:, None, :, None, None]
@@ -320,7 +320,7 @@ class SVGDRefiner:
         chol_M = torch.linalg.cholesky(M + jitter)
 
         rhs = Ztr / s2e[:, None, :, None]
-        rfx_mean = choleskySolve(rhs.unsqueeze(-1), chol_M).squeeze(-1)
+        rfx_mean = chol_solve(rhs.unsqueeze(-1), chol_M).squeeze(-1)
 
         active = mask_m[:, :, None, None].float()
         z = torch.randn_like(rfx_mean)
@@ -330,7 +330,7 @@ class SVGDRefiner:
         )
         rfx = rfx_mean * active + noise
 
-        return self.model.uFromRfx(sigma_rfx, rfx, z_corr)
+        return self.model.u_from_rfx(sigma_rfx, rfx, z_corr)
 
     # ------------------------------------------------------------------
     # Main entry point
@@ -351,7 +351,7 @@ class SVGDRefiner:
         diagnostics : dict
             'log_p_history' : list[float] - mean log p per step
         """
-        ncp = self.model.initFromProposal(proposal)
+        ncp = self.model.init_from_proposal(proposal)
 
         d = ncp.ffx.shape[-1]
         q = ncp.sigma_rfx.shape[-1]
@@ -377,9 +377,9 @@ class SVGDRefiner:
             cos_factor = 0.5 * (1.0 + math.cos(math.pi * t))
             lr_t = self.lr * (self.lr_decay + (1.0 - self.lr_decay) * cos_factor)
             if self.lf == 0:
-                g, lp_val = self._stepMarginal(g, d, q, has_se, has_zc, lr=lr_t)
+                g, lp_val = self._step_marginal(g, d, q, has_se, has_zc, lr=lr_t)
             else:
-                g, u, lp_val = self._stepJoint(g, u, d, q, has_se, has_zc, lr=lr_t)
+                g, u, lp_val = self._step_joint(g, u, d, q, has_se, has_zc, lr=lr_t)
             log_p_history.append(lp_val)
 
         # Unpack final g
@@ -395,9 +395,9 @@ class SVGDRefiner:
 
             # Normal: sample rfx from exact conditional; GLMM: use final u
             if self.lf == 0:
-                u = self._sampleU(ffx_f, sr_f, se_f, zc_f)
+                u = self._sample_u(ffx_f, sr_f, se_f, zc_f)
 
-            proposal_out = self.model.toProposal(ffx_f, sr_f, se_f, u, zc_f)
+            proposal_out = self.model.to_proposal(ffx_f, sr_f, se_f, u, zc_f)
 
         proposal_out.tpd = proposal.tpd
         return proposal_out, {'log_p_history': log_p_history}
@@ -408,7 +408,7 @@ class SVGDRefiner:
 # ---------------------------------------------------------------------------
 
 
-def runSVGD(
+def run_svgd(
     model: Approximator,
     data: dict[str, torch.Tensor],
     cfg: argparse.Namespace,
@@ -434,7 +434,7 @@ def runSVGD(
     proposal = model.estimate(data, n_samples=cfg.n_samples)
     if cfg.rescale:
         proposal.rescale(data['sd_y'])
-        data = rescaleData(data)
+        data = rescale_data(data)
 
     gen_model = HierarchicalModel(data, likelihood_family=lf)
     refiner = SVGDRefiner(gen_model, n_steps=n_steps, lr=lr, grad_clip=grad_clip, lr_decay=lr_decay)

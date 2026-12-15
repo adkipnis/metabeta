@@ -12,21 +12,21 @@ from torch.nn import functional as F
 from metabeta.posthoc.laplace_glmm import (
     IS2_N_INNER,
     LaplaceImportanceSampler,
-    exactImportanceSampler,
-    laplaceRfxModes,
-    logMarginalLikelihoodAGQ,
-    logMarginalLikelihoodIS2,
-    refreshRfxIS2,
+    exact_importance_sampler,
+    laplace_rfx_modes,
+    log_marginal_likelihood_agq,
+    log_marginal_likelihood_is2,
+    refresh_rfx_is2,
 )
 from metabeta.posthoc.metropolis import LocalMoves, MetropolisSampler
-from metabeta.utils.families import logMarginalLikelihoodNormal
+from metabeta.utils.families import log_marginal_likelihood_normal
 from metabeta.utils.results import Proposal
 
 # dense grid over a scalar random effect, shared by the reference integrators (float64)
 _B_GRID = torch.linspace(-12.0, 12.0, 8001, dtype=torch.float64)
 
 
-def _gridLogMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps, mask_m, likelihood_family):
+def _grid_log_marginal(X, Z, y, ffx, sigma_rfx, sigma_eps, mask_m, likelihood_family):
     """log p(y | θ) by dense-grid integration over a scalar random intercept, one θ (float64).
 
     X, Z, y: per-group lists of (n_j, d), (n_j, 1), (n_j,); ffx (d,), sigma_rfx / sigma_eps scalars.
@@ -54,7 +54,7 @@ def _gridLogMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps, mask_m, likelihood_fami
     return out
 
 
-def _gridPosteriorMean(X, Z, y, ffx, sigma_rfx, likelihood_family):
+def _grid_posterior_mean(X, Z, y, ffx, sigma_rfx, likelihood_family):
     """E[b | θ, y_j] of one group's scalar random intercept by dense-grid integration."""
     grid = _B_GRID
     eta = (X @ ffx)[None, :] + grid[:, None] * Z[:, 0][None, :]
@@ -92,7 +92,7 @@ def _problem(likelihood_family, seed=0):
 def _estimate(problem, likelihood_family, n_rep, n_inner, **kwargs):
     """n_rep independent IS² estimates of log p(y | θ) at one θ (replicates on the s axis)."""
     X, Z, y, mask_n, mask_m, ffx, sigma_rfx, sigma_eps = problem
-    ll, rfx, _, _ = logMarginalLikelihoodIS2(
+    ll, rfx, _, _ = log_marginal_likelihood_is2(
         ffx.expand(1, n_rep, -1),
         torch.tensor([sigma_rfx, 0.0], dtype=torch.float64).expand(1, n_rep, -1),
         torch.full((1, n_rep), sigma_eps, dtype=torch.float64),
@@ -116,7 +116,7 @@ def test_is2_marginal_is_unbiased(likelihood_family):
     X, Z, y, mask_n, mask_m, ffx, sigma_rfx, sigma_eps = problem
     # the grid sees only each group's observed rows
     keep = [mask_n[j, :, 0].bool() for j in range(3)]
-    want = _gridLogMarginal(
+    want = _grid_log_marginal(
         [X[j, keep[j]] for j in range(3)],
         [Z[j, keep[j]] for j in range(3)],
         [y[j, keep[j]] for j in range(3)],
@@ -144,7 +144,7 @@ def test_is2_rfx_weighted_by_estimate_recover_conditional_mean(likelihood_family
     w = torch.softmax(ll, 0)  # (n_rep,)
     for j in range(2):
         keep = mask_n[j, :, 0].bool()
-        want = _gridPosteriorMean(
+        want = _grid_posterior_mean(
             X[j, keep], Z[j, keep], y[j, keep], ffx, sigma_rfx, likelihood_family
         )
         b = rfx[j, :, 0]
@@ -188,9 +188,9 @@ def test_rfx_refresh_leaves_exact_conditional_invariant(supply_laplace):
     )
     laplace = None
     if supply_laplace:
-        modes, chol_H, *_ = laplaceRfxModes(*args[:9])
+        modes, chol_H, *_ = laplace_rfx_modes(*args[:9])
         laplace = (modes, chol_H)
-    out = refreshRfxIS2(
+    out = refresh_rfx_is2(
         *args,
         rfx,
         n_inner=4,
@@ -210,7 +210,7 @@ def test_rfx_refresh_leaves_exact_conditional_invariant(supply_laplace):
 TAU_FFX, TAU_RFX = 1.5, 1.0  # β₀ ~ N(0, 1.5²), σ ~ HalfNormal(1)
 
 
-def _tinyBernoulli(m=4, n=5, seed=3):
+def _tiny_bernoulli(m=4, n=5, seed=3):
     g = torch.Generator().manual_seed(seed)
     b_true = torch.randn(m, 1, generator=g) * 1.2
     y = torch.bernoulli(torch.sigmoid(0.4 + b_true).expand(m, n), generator=g).double()
@@ -237,7 +237,7 @@ def _tinyBernoulli(m=4, n=5, seed=3):
     }
 
 
-def _gridLogJoint(data):
+def _grid_log_joint(data):
     """(β grid, σ grid, log p(y, β, σ) on it, log cell area, E[b_0 | β, σ, y_0])."""
     y = data['y'][0]  # (m, n)
     beta = torch.linspace(-7.0, 7.0, 281, dtype=torch.float64)
@@ -265,9 +265,9 @@ def _gridLogJoint(data):
     return beta, sigma, log_joint, log_cell, b0
 
 
-def _gridPosterior(data):
+def _grid_posterior(data):
     """(log p(D), E[β₀ | D], E[σ | D], E[b_0 | D]) by nested grid integration."""
-    beta, sigma, log_joint, log_cell, b0 = _gridLogJoint(data)
+    beta, sigma, log_joint, log_cell, b0 = _grid_log_joint(data)
     log_z = float(torch.logsumexp(log_joint.flatten(), 0)) + log_cell
     post = torch.softmax(log_joint.flatten(), 0).view_as(log_joint)
     return (
@@ -278,7 +278,7 @@ def _gridPosterior(data):
     )
 
 
-def _gaussianProposal(s, m, loc_beta, scale_beta, scale_sigma):
+def _gaussian_proposal(s, m, loc_beta, scale_beta, scale_sigma):
     """β₀ ~ N, σ ~ HalfNormal (covers σ -> 0, where the posterior keeps mass); the rfx are
     zeros, they only seed the Newton search."""
     q_beta = D.Normal(torch.tensor(loc_beta, dtype=torch.float64), scale_beta)
@@ -297,15 +297,15 @@ def _gaussianProposal(s, m, loc_beta, scale_beta, scale_sigma):
 
 def test_is2_log_evidence_matches_quadrature_under_two_proposals():
     torch.manual_seed(4)
-    data = _tinyBernoulli()
-    want = _gridPosterior(data)[0]
+    data = _tiny_bernoulli()
+    want = _grid_posterior(data)[0]
     m = data['X'].shape[1]
     # the Laplace evidence is off by ≈ −0.05 nats here (tiny groups, one all-success group)
     for params in ((0.6, 1.2, 1.5), (1.0, 1.0, 2.0)):
         sampler = LaplaceImportanceSampler(
             data, n_inner=4, likelihood_family=1, pareto=False, constrain=False
         )
-        out = sampler(_gaussianProposal(40_000, m, *params))
+        out = sampler(_gaussian_proposal(40_000, m, *params))
         got = out.log_evidence.item()
         assert abs(got - want) < 0.02, (params, got, want)
 
@@ -314,8 +314,8 @@ def test_pseudo_marginal_imh_targets_exact_posterior():
     """With IS² weights the IMH is pseudo-marginal: posterior means of the globals and of an
     all-success group's intercept match quadrature (the Laplace redraw gives E[b_0] ≈ 0.83)."""
     torch.manual_seed(5)
-    data = _tinyBernoulli()
-    _, want_beta, want_sigma, want_b0 = _gridPosterior(data)
+    data = _tiny_bernoulli()
+    _, want_beta, want_sigma, want_b0 = _grid_posterior(data)
     n_chains, n_steps = 100, 200
     sampler = MetropolisSampler(
         data,
@@ -327,15 +327,15 @@ def test_pseudo_marginal_imh_targets_exact_posterior():
         n_eff_target=None,
         n_inner=4,
     )
-    out, _ = sampler(_gaussianProposal(n_chains * n_steps, data['X'].shape[1], 0.6, 1.2, 1.5))
+    out, _ = sampler(_gaussian_proposal(n_chains * n_steps, data['X'].shape[1], 0.6, 1.2, 1.5))
     assert abs(out.ffx.mean().item() - want_beta) < 0.04
     assert abs(out.sigma_rfx.mean().item() - want_sigma) < 0.03
     assert abs(out.rfx[0, 0].mean().item() - want_b0) < 0.04
 
 
-def _gridSd(data) -> tuple[float, float]:
+def _grid_sd(data) -> tuple[float, float]:
     """Posterior sd of β₀ and σ by grid integration."""
-    beta, sigma, log_joint, _, _ = _gridLogJoint(data)
+    beta, sigma, log_joint, _, _ = _grid_log_joint(data)
     post = torch.softmax(log_joint.flatten(), 0).view_as(log_joint)
     sd = lambda g: float(((post * g**2).sum() - (post * g).sum() ** 2).sqrt())
     return sd(beta[:, None]), sd(sigma[None, :])
@@ -346,9 +346,9 @@ def test_local_moves_widen_an_undercovering_proposal():
     (it can only revisit pool members); random-walk moves on the same target restore the
     posterior means and sds of the globals."""
     torch.manual_seed(6)
-    data = _tinyBernoulli()
-    _, want_beta, want_sigma, _ = _gridPosterior(data)
-    sd_beta, sd_sigma = _gridSd(data)
+    data = _tiny_bernoulli()
+    _, want_beta, want_sigma, _ = _grid_posterior(data)
+    sd_beta, sd_sigma = _grid_sd(data)
     m = data['X'].shape[1]
     n_steps = 1025
     moves = LocalMoves()
@@ -366,7 +366,7 @@ def test_local_moves_widen_an_undercovering_proposal():
             n_inner=4,
             moves=mv,
         )
-        out, diag = sampler(_gaussianProposal(4 * n_steps, m, *narrow))
+        out, diag = sampler(_gaussian_proposal(4 * n_steps, m, *narrow))
         sds[label] = (out.ffx.std().item(), out.sigma_rfx.std().item())
         # the IMH acceptance survives the moves on the output (they replace the chains)
         assert torch.equal(out.is_results['imh_accept_rate'], diag['accept_rate'].mean(-1))
@@ -381,12 +381,12 @@ def test_local_moves_widen_an_undercovering_proposal():
 
 def test_local_moves_gate_leaves_high_ess_datasets_untouched():
     """A gate no dataset falls below must reproduce the plain IMH draw for draw."""
-    data = _tinyBernoulli()
+    data = _tiny_bernoulli()
     m = data['X'].shape[1]
     outs = []
     for moves in (None, LocalMoves(gate_ess=0.0)):
         torch.manual_seed(3)
-        proposal = _gaussianProposal(4 * 100, m, 0.6, 1.2, 1.5)
+        proposal = _gaussian_proposal(4 * 100, m, 0.6, 1.2, 1.5)
         sampler = MetropolisSampler(
             data, n_chains=4, n_steps=100, mode='laplace', likelihood_family=1,
             n_eff_target=None, n_inner=4, moves=moves,
@@ -402,7 +402,7 @@ def test_local_moves_ignore_a_stray_first_rfx_draw():
     """The moves' mode search starts at the median of the pool's Laplace modes: an extreme first
     rfx draw (as the flow's local draws give on Poisson real data) must not change the result.
     Seeded by that draw, the moves shifted every group's rfx mean by 1-5."""
-    data = _tinyBernoulli(m=6)
+    data = _tiny_bernoulli(m=6)
     g = torch.Generator().manual_seed(3)
     b = 1.5 * torch.randn(6, 1, generator=g, dtype=torch.float64)
     y = torch.poisson(torch.exp(1.0 + b).expand(6, 5), generator=g)
@@ -411,7 +411,7 @@ def test_local_moves_ignore_a_stray_first_rfx_draw():
     means = []
     for first in (0.0, 20.0):
         torch.manual_seed(7)
-        proposal = _gaussianProposal(4 * 400, 6, 1.0, 0.6, 1.5)
+        proposal = _gaussian_proposal(4 * 400, 6, 1.0, 0.6, 1.5)
         proposal.data['local']['samples'][:, :, 0] = first
         sampler = MetropolisSampler(
             data, n_chains=4, n_steps=400, mode='laplace', likelihood_family=2,
@@ -424,9 +424,9 @@ def test_local_moves_ignore_a_stray_first_rfx_draw():
 
 def test_local_moves_settings():
     """No burn-in still records a full chain-major sample; invalid settings fail early."""
-    data = _tinyBernoulli()
+    data = _tiny_bernoulli()
     torch.manual_seed(3)
-    proposal = _gaussianProposal(4 * 100, data['X'].shape[1], 0.6, 1.2, 1.5)
+    proposal = _gaussian_proposal(4 * 100, data['X'].shape[1], 0.6, 1.2, 1.5)
     sampler = MetropolisSampler(
         data, n_chains=4, n_steps=100, mode='laplace', likelihood_family=1,
         n_eff_target=None, n_inner=4, moves=LocalMoves(burnin_per_dim=0.0),
@@ -442,12 +442,12 @@ def test_imh_without_laplace_weights_runs():
     """The pseudo-marginal rfx refresh must not touch the non-Laplace modes ('joint' here;
     'marginal', the Gaussian default, shares the path), whose sampler has no IS² inner draws."""
     torch.manual_seed(5)
-    data = _tinyBernoulli()
+    data = _tiny_bernoulli()
     m = data['X'].shape[1]
     sampler = MetropolisSampler(
         data, n_chains=4, n_steps=50, mode='joint', likelihood_family=1, n_eff_target=None
     )
-    out, _ = sampler(_gaussianProposal(200, m, 0.6, 1.2, 1.5))
+    out, _ = sampler(_gaussian_proposal(200, m, 0.6, 1.2, 1.5))
     assert out.rfx.shape[:2] == (1, m) and torch.isfinite(out.rfx).all()
 
 
@@ -456,7 +456,7 @@ def test_imh_without_laplace_weights_runs():
 # ---------------------------------------------------------------------------
 
 
-def _slopeProblem(likelihood_family, seed=6):
+def _slope_problem(likelihood_family, seed=6):
     """Two active groups with random intercept + slope (q = 2), one padded group, one padded
     rfx dim (q_max = 3); b = 1, s = 2 global draws."""
     g = torch.Generator().manual_seed(seed)
@@ -478,7 +478,7 @@ def _slopeProblem(likelihood_family, seed=6):
     return ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m
 
 
-def _grid2dLogMarginal(ffx, sigma_rfx, y, X, Z, mask_m, likelihood_family):
+def _grid2d_log_marginal(ffx, sigma_rfx, y, X, Z, mask_m, likelihood_family):
     """Σ_j log ∫∫ p(y_j | b) N(b; 0, diag σ²) db over a dense 2D grid, per global draw (b, s)."""
     u = torch.linspace(-7.0, 7.0, 561, dtype=torch.float64)  # b_k = σ_k u
     log_du = math.log(float(u[1] - u[0]))
@@ -506,15 +506,15 @@ def _grid2dLogMarginal(ffx, sigma_rfx, y, X, Z, mask_m, likelihood_family):
 
 @pytest.mark.parametrize('likelihood_family', [0, 1, 2])
 def test_agq_marginal_matches_exact_integral(likelihood_family):
-    ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m = _slopeProblem(likelihood_family)
-    got = logMarginalLikelihoodAGQ(
+    ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m = _slope_problem(likelihood_family)
+    got = log_marginal_likelihood_agq(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family, n_nodes=12
     )
     if likelihood_family == 0:
-        want = logMarginalLikelihoodNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+        want = log_marginal_likelihood_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
         atol = 1e-6
     else:
-        want = _grid2dLogMarginal(ffx, sigma_rfx, y, X, Z, mask_m, likelihood_family)
+        want = _grid2d_log_marginal(ffx, sigma_rfx, y, X, Z, mask_m, likelihood_family)
         atol = 1e-5  # Laplace (n_nodes=1) is off by 0.02-0.04 nats here
     assert got.shape == (1, 2)
     assert torch.allclose(got, want, atol=atol), (got, want)
@@ -523,14 +523,14 @@ def test_agq_marginal_matches_exact_integral(likelihood_family):
 def test_agq_padded_rfx_dims_with_covariates_cost_one_node():
     """Real batches fill the Z columns of padded rfx dims (σ = 0); they must neither change the
     marginal nor multiply the node count (12^8 tensor-product nodes would not fit in memory)."""
-    ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m = _slopeProblem(1)
+    ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m = _slope_problem(1)
     n_pad = 6
     Z_pad = torch.cat([Z[..., :2], Z[..., 1:2].expand(*Z.shape[:-1], n_pad + 1)], -1)
     sigma_pad = torch.cat([sigma_rfx[..., :2], sigma_rfx.new_zeros(1, 2, n_pad + 1)], -1)
-    got = logMarginalLikelihoodAGQ(
+    got = log_marginal_likelihood_agq(
         ffx, sigma_pad, sigma_eps, y, X, Z_pad, mask_n, mask_m, 1, n_nodes=12
     )
-    want = _grid2dLogMarginal(ffx, sigma_rfx, y, X, Z, mask_m, 1)
+    want = _grid2d_log_marginal(ffx, sigma_rfx, y, X, Z, mask_m, 1)
     assert torch.allclose(got, want, atol=1e-5), (got, want)
 
 
@@ -568,7 +568,7 @@ def test_agq_finds_the_mode_of_an_extreme_count_group(name):
     sigma_rfx = torch.tensor([[sigma]], dtype=torch.float64)
     L_corr = torch.tensor([[1.0, 0.0], [rho, math.sqrt(1 - rho**2)]], dtype=torch.float64)
     Y = y[None, None, :, None]
-    got = logMarginalLikelihoodAGQ(
+    got = log_marginal_likelihood_agq(
         ffx, sigma_rfx, sigma_rfx[..., 0], Y, X, Z, torch.ones_like(Y),
         torch.ones(1, 1, 1, dtype=torch.float64), 2, n_nodes=12, L_corr=L_corr[None, None],
     )  # fmt: skip
@@ -601,16 +601,16 @@ ACCELERATORS = [
 def test_agq_and_pseudo_marginal_imh_run_on_accelerator(device):
     """AGQ is deterministic, so it must match the CPU value on the model device (float32);
     the pseudo-marginal IMH must run there end to end."""
-    problem = [t.float() for t in _slopeProblem(1)]
-    want = logMarginalLikelihoodAGQ(*problem, 1, n_nodes=5)
-    got = logMarginalLikelihoodAGQ(*[t.to(device) for t in problem], 1, n_nodes=5)
+    problem = [t.float() for t in _slope_problem(1)]
+    want = log_marginal_likelihood_agq(*problem, 1, n_nodes=5)
+    got = log_marginal_likelihood_agq(*[t.to(device) for t in problem], 1, n_nodes=5)
     assert torch.allclose(got.cpu(), want, atol=1e-4)
 
     data = {
         k: (v.float() if v.is_floating_point() else v).to(device)
-        for k, v in _tinyBernoulli().items()
+        for k, v in _tiny_bernoulli().items()
     }
-    proposal = _gaussianProposal(400, data['X'].shape[1], 0.6, 1.2, 1.5)
+    proposal = _gaussian_proposal(400, data['X'].shape[1], 0.6, 1.2, 1.5)
     for block in proposal.data.values():
         for key in block:
             block[key] = block[key].float()
@@ -632,21 +632,21 @@ def test_agq_and_pseudo_marginal_imh_run_on_accelerator(device):
 def test_exact_target_for_glmms_is_the_pseudo_marginal():
     """Without a mode, the IMH and the IS weights target the exact GLMM posterior through
     unbiased IS² estimates with IS2_N_INNER draws per group."""
-    data = _tinyBernoulli()
+    data = _tiny_bernoulli()
     m = data['X'].shape[1]
     outs = []
     for kwargs in ({}, {'mode': 'laplace', 'n_inner': IS2_N_INNER}):
         torch.manual_seed(3)
         sampler = MetropolisSampler(data, n_steps=100, likelihood_family=1, **kwargs)
-        outs.append(sampler(_gaussianProposal(4 * 100, m, 0.6, 1.2, 1.5))[0])
+        outs.append(sampler(_gaussian_proposal(4 * 100, m, 0.6, 1.2, 1.5))[0])
     assert torch.equal(outs[0].samples_g, outs[1].samples_g)
     assert torch.equal(outs[0].rfx, outs[1].rfx)
     outs = []
     for sampler in (
-        exactImportanceSampler(data, 1, pareto=True),
+        exact_importance_sampler(data, 1, pareto=True),
         LaplaceImportanceSampler(data, likelihood_family=1, n_inner=IS2_N_INNER, pareto=True),
     ):
         torch.manual_seed(3)
-        outs.append(sampler(_gaussianProposal(400, m, 0.6, 1.2, 1.5)))
+        outs.append(sampler(_gaussian_proposal(400, m, 0.6, 1.2, 1.5)))
     assert torch.equal(outs[0].is_results['weights'], outs[1].is_results['weights'])
     assert torch.equal(outs[0].rfx, outs[1].rfx)

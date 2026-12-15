@@ -11,27 +11,27 @@ from metabeta.analytical.constants import (
     _POISSON_ETA_CLIP_MAX,
     _POISSON_PSI_EIG_CAP,
 )
-from metabeta.analytical.glmm.irls import _poissonMeanDerivative
+from metabeta.analytical.glmm.irls import _poisson_mean_derivative
 from metabeta.analytical.linalg import (
-    _adaptiveRidge,
-    _adaptiveRidgeBm,
-    _clipRowGradNorm_,
-    _keepRows,
-    _psdClampEigenvalues,
-    _safeSolve,
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _clip_row_grad_norm_,
+    _keep_rows,
+    _psd_clamp_eigenvalues,
+    _safe_solve,
 )
-from metabeta.utils.families import logProbFfx, logProbSigma
+from metabeta.utils.families import log_prob_ffx, log_prob_sigma
 
 __all__ = [
-    'popPoissonRefinementOptions',
-    'refinePoissonLaplaceEb',
-    'refinePoissonLaplacePirlsDiag',
-    'refinePoissonLaplacePirlsSigmaAverage',
-    'refinePoissonLaplacePirlsSigmaGrid',
-    'refinePoissonMarginalMeanBeta',
-    'refinePoissonPath',
-    'refinePoissonVariationalGaussian',
-    'refinePoissonVariationalGaussianSigmaAverage',
+    'pop_poisson_refinement_options',
+    'refine_poisson_laplace_eb',
+    'refine_poisson_laplace_pirls_diag',
+    'refine_poisson_laplace_pirls_sigma_average',
+    'refine_poisson_laplace_pirls_sigma_grid',
+    'refine_poisson_marginal_mean_beta',
+    'refine_poisson_path',
+    'refine_poisson_variational_gaussian',
+    'refine_poisson_variational_gaussian_sigma_average',
 ]
 
 _POISSON_LAPLACE_EB_DEFAULTS = {
@@ -47,7 +47,7 @@ _POISSON_LAPLACE_EB_DEFAULTS = {
 }
 
 
-def _poissonLaplaceEbMode(value: bool | str) -> str:
+def _poisson_laplace_eb_mode(value: bool | str) -> str:
     if isinstance(value, bool):
         return 'all' if value else 'off'
     if isinstance(value, str):
@@ -61,7 +61,7 @@ def _poissonLaplaceEbMode(value: bool | str) -> str:
     raise ValueError("poisson_laplace_eb must be bool, 'poisson_eb', 'calibrated', or 'off'")
 
 
-def _poissonRefinementKwarg(
+def _poisson_refinement_kwarg(
     kwargs: dict,
     key: str,
     default,
@@ -70,7 +70,7 @@ def _poissonRefinementKwarg(
     return kwargs.pop(key, preset.get(key, default))
 
 
-def _activeMask(
+def _active_mask(
     mask: torch.Tensor | None,
     size: int,
     B: int,
@@ -81,11 +81,11 @@ def _activeMask(
     return torch.ones(B, size, device=device, dtype=torch.bool)
 
 
-def popPoissonRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
+def pop_poisson_refinement_options(kwargs: dict, likelihood_family: int) -> dict:
     """Pop Poisson refinement options from ``kwargs`` for the public GLMM dispatcher."""
     poisson_laplace_eb_default = 'poisson_eb' if likelihood_family == 2 else False
     poisson_laplace_eb = kwargs.pop('poisson_laplace_eb', poisson_laplace_eb_default)
-    poisson_laplace_eb_mode = _poissonLaplaceEbMode(poisson_laplace_eb)
+    poisson_laplace_eb_mode = _poisson_laplace_eb_mode(poisson_laplace_eb)
     poisson_laplace_eb_preset = (
         _POISSON_LAPLACE_EB_DEFAULTS if poisson_laplace_eb_mode == 'cal' else {}
     )
@@ -101,30 +101,30 @@ def popPoissonRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
     return {
         'poisson_laplace_eb_mode': poisson_laplace_eb_mode,
         'poisson_laplace_eb_diagnostics': kwargs.pop('poisson_laplace_eb_diagnostics', False),
-        'poisson_laplace_eb_steps': _poissonRefinementKwarg(
+        'poisson_laplace_eb_steps': _poisson_refinement_kwarg(
             kwargs, 'poisson_laplace_eb_steps', 12, poisson_laplace_eb_preset
         ),
         'poisson_laplace_eb_fast_steps': kwargs.pop('poisson_laplace_eb_fast_steps', None),
         'poisson_laplace_eb_fast_max_d': kwargs.pop('poisson_laplace_eb_fast_max_d', None),
-        'poisson_laplace_eb_inner': _poissonRefinementKwarg(
+        'poisson_laplace_eb_inner': _poisson_refinement_kwarg(
             kwargs, 'poisson_laplace_eb_inner', 4, poisson_laplace_eb_preset
         ),
-        'poisson_laplace_eb_final': _poissonRefinementKwarg(
+        'poisson_laplace_eb_final': _poisson_refinement_kwarg(
             kwargs, 'poisson_laplace_eb_final', 6, poisson_laplace_eb_preset
         ),
-        'poisson_laplace_eb_lr': _poissonRefinementKwarg(
+        'poisson_laplace_eb_lr': _poisson_refinement_kwarg(
             kwargs, 'poisson_laplace_eb_lr', 0.03, poisson_laplace_eb_preset
         ),
-        'poisson_laplace_eb_blup_fallback_beta_jump': _poissonRefinementKwarg(
+        'poisson_laplace_eb_blup_fallback_beta_jump': _poisson_refinement_kwarg(
             kwargs,
             'poisson_laplace_eb_blup_fallback_beta_jump',
             None,
             poisson_laplace_eb_preset,
         ),
-        'poisson_laplace_eb_sigma_prior_cap': _poissonRefinementKwarg(
+        'poisson_laplace_eb_sigma_prior_cap': _poisson_refinement_kwarg(
             kwargs, 'poisson_laplace_eb_sigma_prior_cap', None, poisson_laplace_eb_preset
         ),
-        'poisson_laplace_eb_sigma_prior_cap_min_d': _poissonRefinementKwarg(
+        'poisson_laplace_eb_sigma_prior_cap_min_d': _poisson_refinement_kwarg(
             kwargs,
             'poisson_laplace_eb_sigma_prior_cap_min_d',
             None,
@@ -268,7 +268,7 @@ def popPoissonRefinementOptions(kwargs: dict, likelihood_family: int) -> dict:
     }
 
 
-def _poissonLaplaceModeDiag(
+def _poisson_laplace_mode_diag(
     beta: torch.Tensor,
     log_sigma_rfx: torch.Tensor,
     Xm: torch.Tensor,
@@ -283,7 +283,7 @@ def _poissonLaplaceModeDiag(
     """Approximate b_g MAP modes and Hessians for diagonal-Ψ Poisson GLMMs."""
     B, m, _, q = Zm.shape
     device, dtype = Zm.device, Zm.dtype
-    active_q = _activeMask(mask_q, q, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     active = mask_m.bool()
     Z_eff = Zm * active_q[:, None, None, :].to(dtype)
     prec = torch.where(active_q, torch.exp(-2.0 * log_sigma_rfx).clamp(max=1e8), 1.0)
@@ -293,20 +293,20 @@ def _poissonLaplaceModeDiag(
     blups = Zm.new_zeros(B, m, q)
     for _ in range(n_inner):
         eta = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Z_eff, blups)
-        mu, deriv = _poissonMeanDerivative(eta)
+        mu, deriv = _poisson_mean_derivative(eta)
         score_g = torch.einsum('bmnq,bmn->bmq', Z_eff, (ym - mu) * deriv * mask_n)
         score_g = score_g - prec[:, None, :] * blups
         w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
         ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w, Z_eff)
         H = ZWZ + torch.diag_embed(prec)[:, None]
         H_safe = torch.where(active[:, :, None, None], H, eye_q_bm)
-        delta = _safeSolve(H_safe + _adaptiveRidgeBm(H_safe), score_g)
+        delta = _safe_solve(H_safe + _adaptive_ridge_bm(H_safe), score_g)
         blups = (blups + damping * delta) * mask_m[:, :, None] * active_q[:, None, :].to(dtype)
         blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
         blups = blups.clamp(-_POISSON_BLUP_CLAMP, _POISSON_BLUP_CLAMP)
 
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Z_eff, blups)
-    mu, deriv = _poissonMeanDerivative(eta)
+    mu, deriv = _poisson_mean_derivative(eta)
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
     ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w, Z_eff)
     H = ZWZ + torch.diag_embed(prec)[:, None]
@@ -314,7 +314,7 @@ def _poissonLaplaceModeDiag(
     return blups, H, active_q
 
 
-def _poissonLaplaceEbTargetDiag(
+def _poisson_laplace_eb_target_diag(
     beta: torch.Tensor,
     log_sigma_rfx: torch.Tensor,
     blups: torch.Tensor,
@@ -364,7 +364,7 @@ def _poissonLaplaceEbTargetDiag(
             mask_d_lp = torch.ones(B, 1, d, device=beta.device, dtype=dtype)
         else:
             mask_d_lp = mask_d[:, :d].to(device=beta.device, dtype=dtype).unsqueeze(1)
-        target = target + logProbFfx(
+        target = target + log_prob_ffx(
             beta.unsqueeze(1),
             nu_ffx[:, :d].unsqueeze(1),
             tau_ffx[:, :d].clamp(min=1e-8).unsqueeze(1),
@@ -373,7 +373,7 @@ def _poissonLaplaceEbTargetDiag(
         ).squeeze(1)
 
     if tau_rfx is not None and family_sigma_rfx is not None:
-        target = target + logProbSigma(
+        target = target + log_prob_sigma(
             sigma.unsqueeze(1),
             tau_rfx[:, :q].clamp(min=1e-8).unsqueeze(1),
             family_sigma_rfx,
@@ -385,7 +385,7 @@ def _poissonLaplaceEbTargetDiag(
     return target
 
 
-def _poissonBetaPriorPrecision(
+def _poisson_beta_prior_precision(
     beta: torch.Tensor,
     active_d: torch.Tensor,
     nu_ffx: torch.Tensor | None,
@@ -415,7 +415,7 @@ def _poissonBetaPriorPrecision(
     return torch.where(is_student, student_prec, normal_prec), nu
 
 
-def _poissonJointPirlsStepDiag(
+def _poisson_joint_pirls_step_diag(
     beta: torch.Tensor,
     blups: torch.Tensor,
     sigma: torch.Tensor,
@@ -443,11 +443,11 @@ def _poissonJointPirlsStepDiag(
     prec_q = torch.where(active_q, 1.0 / sigma.clamp(min=1e-4).square(), torch.ones_like(sigma))
 
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Z_eff, blups)
-    mu, deriv = _poissonMeanDerivative(eta)
+    mu, deriv = _poisson_mean_derivative(eta)
     resid_eff = (ym - mu) * deriv * mask_n
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
 
-    prior_prec, prior_center = _poissonBetaPriorPrecision(
+    prior_prec, prior_center = _poisson_beta_prior_precision(
         beta, active_d, nu_ffx, tau_ffx, family_ffx
     )
     inactive_d_prec = (~active_d).to(dtype)
@@ -465,21 +465,21 @@ def _poissonJointPirlsStepDiag(
     A = A + torch.diag_embed(prec_q + inactive_q_prec)[:, None]
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, m, q, q)
     A = torch.where(active_m[:, :, None, None], A, eye_q)
-    A_safe = A + _adaptiveRidgeBm(A)
+    A_safe = A + _adaptive_ridge_bm(A)
 
     Bmat = torch.einsum('bmnd,bmn,bmnq->bmdq', Xm, w, Z_eff)
-    Ainv_score_u = _safeSolve(A_safe, score_u)
-    Ainv_BT = _safeSolve(A_safe, Bmat.transpose(-1, -2))
+    Ainv_score_u = _safe_solve(A_safe, score_u)
+    Ainv_BT = _safe_solve(A_safe, Bmat.transpose(-1, -2))
 
     schur = Hbb - torch.einsum('bmdq,bmqr->bdr', Bmat, Ainv_BT)
     rhs_b = score_b - torch.einsum('bmdq,bmq->bd', Bmat, Ainv_score_u)
     rhs_b = rhs_b * active_d.to(dtype)
-    delta_beta = _safeSolve(schur + _adaptiveRidge(schur), rhs_b)
+    delta_beta = _safe_solve(schur + _adaptive_ridge(schur), rhs_b)
     delta_beta = delta_beta.clamp(-float(max_beta_step), float(max_beta_step))
     delta_beta = delta_beta * active_d.to(dtype)
 
     Bt_delta = torch.einsum('bmqd,bd->bmq', Bmat.transpose(-1, -2), delta_beta)
-    delta_u = Ainv_score_u - _safeSolve(A_safe, Bt_delta)
+    delta_u = Ainv_score_u - _safe_solve(A_safe, Bt_delta)
     delta_u = delta_u.clamp(-float(max_blup_step), float(max_blup_step))
     delta_u = delta_u * active_m[:, :, None] * active_q_f[:, None, :]
 
@@ -494,7 +494,7 @@ def _poissonJointPirlsStepDiag(
     return beta_new, blups_new, A
 
 
-def _poissonJointHessianDiag(
+def _poisson_joint_hessian_diag(
     beta: torch.Tensor,
     blups: torch.Tensor,
     sigma: torch.Tensor,
@@ -514,7 +514,7 @@ def _poissonJointHessianDiag(
     prec_q = torch.where(active_q, 1.0 / sigma.clamp(min=1e-4).square(), torch.ones_like(sigma))
 
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Z_eff, blups)
-    mu, deriv = _poissonMeanDerivative(eta)
+    mu, deriv = _poisson_mean_derivative(eta)
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
     A = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w, Z_eff)
     A = A + torch.diag_embed(prec_q + inactive_q_prec)[:, None]
@@ -522,7 +522,7 @@ def _poissonJointHessianDiag(
     return torch.where(active_m[:, :, None, None], A, eye_q)
 
 
-def _poissonVariationalOffset(
+def _poisson_variational_offset(
     V_g: torch.Tensor,
     Zm: torch.Tensor,
     active_q: torch.Tensor,
@@ -531,10 +531,10 @@ def _poissonVariationalOffset(
     """Return 0.5 * diag(Z V_g Z') for q(u_g)=N(m_g,V_g)."""
     active_q_f = active_q.to(Zm.dtype)
     Z_eff = Zm * active_q_f[:, None, None, :]
-    return _poissonVariationalOffsetFromZeff(V_g, Z_eff, max_offset)
+    return _poisson_variational_offset_from_zeff(V_g, Z_eff, max_offset)
 
 
-def _poissonVariationalOffsetFromZeff(
+def _poisson_variational_offset_from_zeff(
     V_g: torch.Tensor,
     Z_eff: torch.Tensor,
     max_offset: float | None = None,
@@ -546,7 +546,7 @@ def _poissonVariationalOffsetFromZeff(
     return offset
 
 
-def _poissonVariationalHessianDiag(
+def _poisson_variational_hessian_diag(
     beta: torch.Tensor,
     means: torch.Tensor,
     V_g: torch.Tensor,
@@ -569,8 +569,8 @@ def _poissonVariationalHessianDiag(
 
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta)
     eta = eta + torch.einsum('bmnq,bmq->bmn', Z_eff, means)
-    eta = eta + _poissonVariationalOffsetFromZeff(V_g, Z_eff, offset_clip)
-    mu, deriv = _poissonMeanDerivative(eta)
+    eta = eta + _poisson_variational_offset_from_zeff(V_g, Z_eff, offset_clip)
+    mu, deriv = _poisson_mean_derivative(eta)
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
     A = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w, Z_eff)
     A = A + torch.diag_embed(prec_q + inactive_q_prec)[:, None]
@@ -578,7 +578,7 @@ def _poissonVariationalHessianDiag(
     return torch.where(active_m[:, :, None, None], A, eye_q)
 
 
-def _poissonVariationalCovarianceDiag(
+def _poisson_variational_covariance_diag(
     beta: torch.Tensor,
     means: torch.Tensor,
     V_g: torch.Tensor,
@@ -594,17 +594,17 @@ def _poissonVariationalCovarianceDiag(
     B, m, _, q = Zm.shape
     device, dtype = Zm.device, Zm.dtype
     active_q_f = active_q.to(dtype)
-    A = _poissonVariationalHessianDiag(
+    A = _poisson_variational_hessian_diag(
         beta, means, V_g, sigma, Zm, Xm, mask_n, mask_m, active_q, offset_clip
     )
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, m, q, q)
-    V_new = _safeSolve(A + _adaptiveRidgeBm(A), eye_q)
+    V_new = _safe_solve(A + _adaptive_ridge_bm(A), eye_q)
     V_new = V_new * mask_m[:, :, None, None]
     V_new = V_new * active_q_f[:, None, :, None] * active_q_f[:, None, None, :]
     return A, V_new
 
 
-def _poissonVariationalSigmaMomentDiag(
+def _poisson_variational_sigma_moment_diag(
     means: torch.Tensor,
     V_g: torch.Tensor,
     sigma: torch.Tensor,
@@ -631,7 +631,7 @@ def _poissonVariationalSigmaMomentDiag(
     return torch.where(active_q, sigma_new, sigma)
 
 
-def _rowRmsMasked(delta: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+def _row_rms_masked(delta: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Return per-row RMS under a broadcast-compatible mask."""
     mask_f = mask.to(delta.dtype)
     while mask_f.ndim < delta.ndim:
@@ -643,11 +643,11 @@ def _rowRmsMasked(delta: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return (numer / denom).clamp(min=0.0).sqrt()
 
 
-def _isUnitScaleVector(scale_vector: tuple[float, ...]) -> bool:
+def _is_unit_scale_vector(scale_vector: tuple[float, ...]) -> bool:
     return all(abs(float(scale) - 1.0) < 1e-7 for scale in scale_vector)
 
 
-def _poissonVariationalStepDiag(
+def _poisson_variational_step_diag(
     beta: torch.Tensor,
     means: torch.Tensor,
     V_g: torch.Tensor,
@@ -678,12 +678,12 @@ def _poissonVariationalStepDiag(
 
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta)
     eta = eta + torch.einsum('bmnq,bmq->bmn', Z_eff, means)
-    eta = eta + _poissonVariationalOffsetFromZeff(V_g, Z_eff, offset_clip)
-    mu, deriv = _poissonMeanDerivative(eta)
+    eta = eta + _poisson_variational_offset_from_zeff(V_g, Z_eff, offset_clip)
+    mu, deriv = _poisson_mean_derivative(eta)
     resid_eff = (ym - mu) * deriv * mask_n
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
 
-    prior_prec, prior_center = _poissonBetaPriorPrecision(
+    prior_prec, prior_center = _poisson_beta_prior_precision(
         beta, active_d, nu_ffx, tau_ffx, family_ffx
     )
     inactive_d_prec = (~active_d).to(dtype)
@@ -701,21 +701,21 @@ def _poissonVariationalStepDiag(
     A = A + torch.diag_embed(prec_q + inactive_q_prec)[:, None]
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, m, q, q)
     A = torch.where(active_m[:, :, None, None], A, eye_q)
-    A_safe = A + _adaptiveRidgeBm(A)
+    A_safe = A + _adaptive_ridge_bm(A)
 
     Bmat = torch.einsum('bmnd,bmn,bmnq->bmdq', Xm, w, Z_eff)
-    Ainv_score_u = _safeSolve(A_safe, score_u)
-    Ainv_BT = _safeSolve(A_safe, Bmat.transpose(-1, -2))
+    Ainv_score_u = _safe_solve(A_safe, score_u)
+    Ainv_BT = _safe_solve(A_safe, Bmat.transpose(-1, -2))
 
     schur = Hbb - torch.einsum('bmdq,bmqr->bdr', Bmat, Ainv_BT)
     rhs_b = score_b - torch.einsum('bmdq,bmq->bd', Bmat, Ainv_score_u)
     rhs_b = rhs_b * active_d.to(dtype)
-    delta_beta = _safeSolve(schur + _adaptiveRidge(schur), rhs_b)
+    delta_beta = _safe_solve(schur + _adaptive_ridge(schur), rhs_b)
     delta_beta = delta_beta.clamp(-float(max_beta_step), float(max_beta_step))
     delta_beta = delta_beta * active_d.to(dtype)
 
     Bt_delta = torch.einsum('bmqd,bd->bmq', Bmat.transpose(-1, -2), delta_beta)
-    delta_u = Ainv_score_u - _safeSolve(A_safe, Bt_delta)
+    delta_u = Ainv_score_u - _safe_solve(A_safe, Bt_delta)
     delta_u = delta_u.clamp(-float(max_blup_step), float(max_blup_step))
     delta_u = delta_u * active_m[:, :, None] * active_q_f[:, None, :]
 
@@ -730,7 +730,7 @@ def _poissonVariationalStepDiag(
     return beta_new, means_new, A
 
 
-def _poissonVariationalStepAndCovDiag(
+def _poisson_variational_step_and_cov_diag(
     beta: torch.Tensor,
     means: torch.Tensor,
     V_g: torch.Tensor,
@@ -752,7 +752,7 @@ def _poissonVariationalStepAndCovDiag(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """One Newton step for β/means then covariance refresh at the new state.
 
-    Fuses _poissonVariationalStepDiag + _poissonVariationalCovarianceDiag so that
+    Fuses _poisson_variational_step_diag + _poisson_variational_covariance_diag so that
     Z_eff, the variational offset, and the precision diagonal are computed once and
     shared across both sub-computations.  V_g is unchanged; the returned A_new and
     V_new are evaluated at (beta_new, means_new) with the same V_g and sigma.
@@ -766,15 +766,15 @@ def _poissonVariationalStepAndCovDiag(
     prec_q = torch.where(active_q, 1.0 / sigma.clamp(min=1e-4).square(), torch.ones_like(sigma))
 
     # Offset is constant for this step (V_g unchanged) - compute once for both eta_old and eta_new.
-    offset = _poissonVariationalOffsetFromZeff(V_g, Z_eff, offset_clip)
+    offset = _poisson_variational_offset_from_zeff(V_g, Z_eff, offset_clip)
     eta = torch.einsum('bmnd,bd->bmn', Xm, beta)
     eta = eta + torch.einsum('bmnq,bmq->bmn', Z_eff, means)
     eta = eta + offset
-    mu, deriv = _poissonMeanDerivative(eta)
+    mu, deriv = _poisson_mean_derivative(eta)
     resid_eff = (ym - mu) * deriv * mask_n
     w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
 
-    prior_prec, prior_center = _poissonBetaPriorPrecision(
+    prior_prec, prior_center = _poisson_beta_prior_precision(
         beta, active_d, nu_ffx, tau_ffx, family_ffx
     )
     inactive_d_prec = (~active_d).to(dtype)
@@ -793,21 +793,21 @@ def _poissonVariationalStepAndCovDiag(
     A = A + torch.diag_embed(prec_total)[:, None]
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, m, q, q)
     A = torch.where(active_m[:, :, None, None], A, eye_q)
-    A_safe = A + _adaptiveRidgeBm(A)
+    A_safe = A + _adaptive_ridge_bm(A)
 
     Bmat = torch.einsum('bmnd,bmn,bmnq->bmdq', Xm, w, Z_eff)
-    Ainv_score_u = _safeSolve(A_safe, score_u)
-    Ainv_BT = _safeSolve(A_safe, Bmat.transpose(-1, -2))
+    Ainv_score_u = _safe_solve(A_safe, score_u)
+    Ainv_BT = _safe_solve(A_safe, Bmat.transpose(-1, -2))
 
     schur = Hbb - torch.einsum('bmdq,bmqr->bdr', Bmat, Ainv_BT)
     rhs_b = score_b - torch.einsum('bmdq,bmq->bd', Bmat, Ainv_score_u)
     rhs_b = rhs_b * active_d.to(dtype)
-    delta_beta = _safeSolve(schur + _adaptiveRidge(schur), rhs_b)
+    delta_beta = _safe_solve(schur + _adaptive_ridge(schur), rhs_b)
     delta_beta = delta_beta.clamp(-float(max_beta_step), float(max_beta_step))
     delta_beta = delta_beta * active_d.to(dtype)
 
     Bt_delta = torch.einsum('bmqd,bd->bmq', Bmat.transpose(-1, -2), delta_beta)
-    delta_u = Ainv_score_u - _safeSolve(A_safe, Bt_delta)
+    delta_u = Ainv_score_u - _safe_solve(A_safe, Bt_delta)
     delta_u = delta_u.clamp(-float(max_blup_step), float(max_blup_step))
     delta_u = delta_u * active_m[:, :, None] * active_q_f[:, None, :]
 
@@ -824,20 +824,20 @@ def _poissonVariationalStepAndCovDiag(
     eta_new = torch.einsum('bmnd,bd->bmn', Xm, beta_new)
     eta_new = eta_new + torch.einsum('bmnq,bmq->bmn', Z_eff, means_new)
     eta_new = eta_new + offset
-    mu_new, deriv_new = _poissonMeanDerivative(eta_new)
+    mu_new, deriv_new = _poisson_mean_derivative(eta_new)
     w_new = (mu_new * deriv_new.square()).clamp(min=1e-8) * mask_n
     A_new = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w_new, Z_eff)
     A_new = A_new + torch.diag_embed(prec_total)[:, None]
     A_new = torch.where(active_m[:, :, None, None], A_new, eye_q)
-    A_new_safe = A_new + _adaptiveRidgeBm(A_new)
-    V_new = _safeSolve(A_new_safe, eye_q)
+    A_new_safe = A_new + _adaptive_ridge_bm(A_new)
+    V_new = _safe_solve(A_new_safe, eye_q)
     V_new = V_new * mask_m[:, :, None, None]
     V_new = V_new * active_q_f[:, None, :, None] * active_q_f[:, None, None, :]
 
     return beta_new, means_new, A_new, V_new
 
 
-def _poissonVariationalTargetDiag(
+def _poisson_variational_target_diag(
     beta: torch.Tensor,
     means: torch.Tensor,
     V_g: torch.Tensor,
@@ -868,7 +868,7 @@ def _poissonVariationalTargetDiag(
 
     eta_linear = torch.einsum('bmnd,bd->bmn', Xm, beta)
     eta_linear = eta_linear + torch.einsum('bmnq,bmq->bmn', Z_eff, means)
-    eta_mean = eta_linear + _poissonVariationalOffsetFromZeff(V_g, Z_eff, offset_clip)
+    eta_mean = eta_linear + _poisson_variational_offset_from_zeff(V_g, Z_eff, offset_clip)
     eta_mean_eff = eta_mean.clamp(max=_POISSON_ETA_CLIP_MAX)
     ll = ym * eta_linear.clamp(min=-30.0, max=_POISSON_ETA_CLIP_MAX) - torch.exp(eta_mean_eff)
     target = (ll * mask_n).sum(dim=(1, 2))
@@ -897,7 +897,7 @@ def _poissonVariationalTargetDiag(
             mask_d_lp = torch.ones(B, 1, d, device=beta.device, dtype=dtype)
         else:
             mask_d_lp = mask_d[:, :d].to(device=beta.device, dtype=dtype).unsqueeze(1)
-        target = target + logProbFfx(
+        target = target + log_prob_ffx(
             beta.unsqueeze(1),
             nu_ffx[:, :d].unsqueeze(1),
             tau_ffx[:, :d].clamp(min=1e-8).unsqueeze(1),
@@ -906,7 +906,7 @@ def _poissonVariationalTargetDiag(
         ).squeeze(1)
 
     if tau_rfx is not None and family_sigma_rfx is not None:
-        target = target + logProbSigma(
+        target = target + log_prob_sigma(
             sigma.unsqueeze(1),
             tau_rfx[:, :q].clamp(min=1e-8).unsqueeze(1),
             family_sigma_rfx,
@@ -918,7 +918,7 @@ def _poissonVariationalTargetDiag(
     return target
 
 
-def refinePoissonLaplacePirlsDiag(
+def refine_poisson_laplace_pirls_diag(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -957,8 +957,8 @@ def refinePoissonLaplacePirlsDiag(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     active_q_f = active_q.to(dtype)
     active_m = mask_m.bool()
     m_active = mask_m.to(dtype).sum(dim=1, keepdim=True).clamp(min=1.0)
@@ -986,7 +986,7 @@ def refinePoissonLaplacePirlsDiag(
     A = None
     for _ in range(n_outer):
         for _ in range(max(int(n_pirls), 1)):
-            beta, blups, A = _poissonJointPirlsStepDiag(
+            beta, blups, A = _poisson_joint_pirls_step_diag(
                 beta,
                 blups,
                 sigma,
@@ -1005,7 +1005,7 @@ def refinePoissonLaplacePirlsDiag(
                 max_blup_step=max_blup_step,
             )
         eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-        A_inv = _safeSolve(A + _adaptiveRidgeBm(A), eye_q) * mask_m[:, :, None, None]
+        A_inv = _safe_solve(A + _adaptive_ridge_bm(A), eye_q) * mask_m[:, :, None, None]
         second_moment = blups.square() + A_inv.diagonal(dim1=-2, dim2=-1).clamp(min=0.0)
         second_moment = second_moment * mask_m[:, :, None] * active_q_f[:, None, :]
         sigma2_moment = (second_moment.sum(dim=1) + float(sigma_prior_weight) * sigma0.square()) / (
@@ -1018,7 +1018,7 @@ def refinePoissonLaplacePirlsDiag(
         sigma = torch.where(active_q, sigma, sigma_base)
 
     for _ in range(max(int(n_final), 0)):
-        beta, blups, A = _poissonJointPirlsStepDiag(
+        beta, blups, A = _poisson_joint_pirls_step_diag(
             beta,
             blups,
             sigma,
@@ -1038,7 +1038,7 @@ def refinePoissonLaplacePirlsDiag(
         )
 
     if A is None:
-        _, A, _ = _poissonLaplaceModeDiag(
+        _, A, _ = _poisson_laplace_mode_diag(
             beta,
             sigma.clamp(min=1e-4, max=sigma_max).log(),
             Xm,
@@ -1052,12 +1052,12 @@ def refinePoissonLaplacePirlsDiag(
         )
 
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-    H_inv = _safeSolve(A + _adaptiveRidgeBm(A), eye_q) * mask_m[:, :, None, None]
+    H_inv = _safe_solve(A + _adaptive_ridge_bm(A), eye_q) * mask_m[:, :, None, None]
     blup_var = H_inv.diagonal(dim1=-2, dim2=-1).clamp(min=0.0, max=25.0)
     blup_var = blup_var * mask_m[:, :, None] * active_q_f[:, None, :]
     Psi_lap = torch.diag_embed(sigma.square())
 
-    final_target = _poissonLaplaceEbTargetDiag(
+    final_target = _poisson_laplace_eb_target_diag(
         beta,
         sigma.clamp(min=1e-4, max=sigma_max).log(),
         blups,
@@ -1080,7 +1080,7 @@ def refinePoissonLaplacePirlsDiag(
     accept = torch.ones(B, device=device, dtype=torch.bool)
     if accept_only_improved and 'sigma_rfx_est' in stats:
         base_log_sigma = sigma_base.clamp(min=1e-4, max=sigma_max).log()
-        base_blups, base_H, base_active_q = _poissonLaplaceModeDiag(
+        base_blups, base_H, base_active_q = _poisson_laplace_mode_diag(
             beta_base,
             base_log_sigma,
             Xm,
@@ -1092,7 +1092,7 @@ def refinePoissonLaplacePirlsDiag(
             n_inner=max(int(n_final), 1),
             damping=damping,
         )
-        base_target = _poissonLaplaceEbTargetDiag(
+        base_target = _poisson_laplace_eb_target_diag(
             beta_base,
             base_log_sigma,
             base_blups,
@@ -1122,7 +1122,7 @@ def refinePoissonLaplacePirlsDiag(
     else:
         out['blup_var'] = blup_var
     out['Psi_lap'] = torch.where(accept[:, None, None], Psi_lap, stats['Psi_lap'][:, :q, :q])
-    out['Psi_lap'] = _psdClampEigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
+    out['Psi_lap'] = _psd_clamp_eigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['poisson_laplace_pirls_accept'] = accept.to(dtype)
         out['poisson_laplace_pirls_target'] = final_target
@@ -1130,7 +1130,7 @@ def refinePoissonLaplacePirlsDiag(
     return out
 
 
-def refinePoissonLaplacePirlsSigmaGrid(
+def refine_poisson_laplace_pirls_sigma_grid(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -1170,8 +1170,8 @@ def refinePoissonLaplacePirlsSigmaGrid(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     d_count = active_d.long().sum(dim=1)
     q_count = active_q.long().sum(dim=1)
     gate = (d_count >= int(min_d)) & (q_count >= 1)
@@ -1192,10 +1192,10 @@ def refinePoissonLaplacePirlsSigmaGrid(
     blups_base = blups_base.clamp(-_POISSON_BLUP_CLAMP, _POISSON_BLUP_CLAMP)
     blups_base = blups_base * mask_m[:, :, None] * active_q.to(dtype)[:, None, :]
 
-    base_A = _poissonJointHessianDiag(
+    base_A = _poisson_joint_hessian_diag(
         beta_base, blups_base, sigma_base, Zm, Xm, mask_n, mask_m, active_q
     )
-    base_target = _poissonLaplaceEbTargetDiag(
+    base_target = _poisson_laplace_eb_target_diag(
         beta_base,
         sigma_base.log(),
         blups_base,
@@ -1233,7 +1233,7 @@ def refinePoissonLaplacePirlsSigmaGrid(
         blups_try = blups_base.clone()
         A_try = base_A
         for _ in range(max(int(n_steps), 1)):
-            beta_try, blups_try, A_try = _poissonJointPirlsStepDiag(
+            beta_try, blups_try, A_try = _poisson_joint_pirls_step_diag(
                 beta_try,
                 blups_try,
                 sigma_try,
@@ -1251,7 +1251,7 @@ def refinePoissonLaplacePirlsSigmaGrid(
                 max_beta_step=max_beta_step,
                 max_blup_step=max_blup_step,
             )
-        target_try = _poissonLaplaceEbTargetDiag(
+        target_try = _poisson_laplace_eb_target_diag(
             beta_try,
             sigma_try.log(),
             blups_try,
@@ -1283,7 +1283,7 @@ def refinePoissonLaplacePirlsSigmaGrid(
         accept = gate & (best_target > base_target + 1e-5)
 
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-    H_inv = _safeSolve(best_A + _adaptiveRidgeBm(best_A), eye_q) * mask_m[:, :, None, None]
+    H_inv = _safe_solve(best_A + _adaptive_ridge_bm(best_A), eye_q) * mask_m[:, :, None, None]
     blup_var = H_inv.diagonal(dim1=-2, dim2=-1).clamp(min=0.0, max=25.0)
     blup_var = blup_var * mask_m[:, :, None] * active_q.to(dtype)[:, None, :]
     Psi_lap = torch.diag_embed(best_sigma.square())
@@ -1297,7 +1297,7 @@ def refinePoissonLaplacePirlsSigmaGrid(
     else:
         out['blup_var'] = blup_var
     out['Psi_lap'] = torch.where(accept[:, None, None], Psi_lap, stats['Psi_lap'][:, :q, :q])
-    out['Psi_lap'] = _psdClampEigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
+    out['Psi_lap'] = _psd_clamp_eigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['poisson_pirls_sigma_grid_gate'] = gate.to(dtype)
         out['poisson_pirls_sigma_grid_accept'] = accept.to(dtype)
@@ -1307,7 +1307,7 @@ def refinePoissonLaplacePirlsSigmaGrid(
     return out
 
 
-def refinePoissonLaplacePirlsSigmaAverage(
+def refine_poisson_laplace_pirls_sigma_average(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -1353,8 +1353,8 @@ def refinePoissonLaplacePirlsSigmaAverage(
         raise ValueError("output_mode must be 'beta', 'beta_best', or 'beta_sigma'")
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     d_count = active_d.long().sum(dim=1)
     q_count = active_q.long().sum(dim=1)
     gate = (d_count >= int(min_d)) & (q_count >= 1)
@@ -1375,10 +1375,10 @@ def refinePoissonLaplacePirlsSigmaAverage(
     blups_base = blups_base.clamp(-_POISSON_BLUP_CLAMP, _POISSON_BLUP_CLAMP)
     blups_base = blups_base * mask_m[:, :, None] * active_q.to(dtype)[:, None, :]
 
-    base_A = _poissonJointHessianDiag(
+    base_A = _poisson_joint_hessian_diag(
         beta_base, blups_base, sigma_base, Zm, Xm, mask_n, mask_m, active_q
     )
-    base_target = _poissonLaplaceEbTargetDiag(
+    base_target = _poisson_laplace_eb_target_diag(
         beta_base,
         sigma_base.log(),
         blups_base,
@@ -1409,7 +1409,7 @@ def refinePoissonLaplacePirlsSigmaAverage(
     scale_vectors = [
         scale_vector
         for scale_vector in dict.fromkeys(scale_vectors)
-        if not _isUnitScaleVector(scale_vector)
+        if not _is_unit_scale_vector(scale_vector)
     ]
 
     for scale_vector in scale_vectors:
@@ -1423,7 +1423,7 @@ def refinePoissonLaplacePirlsSigmaAverage(
         blups_try = blups_base.clone()
         A_try = base_A
         for _ in range(max(int(n_steps), 1)):
-            beta_try, blups_try, A_try = _poissonJointPirlsStepDiag(
+            beta_try, blups_try, A_try = _poisson_joint_pirls_step_diag(
                 beta_try,
                 blups_try,
                 sigma_try,
@@ -1441,7 +1441,7 @@ def refinePoissonLaplacePirlsSigmaAverage(
                 max_beta_step=max_beta_step,
                 max_blup_step=max_blup_step,
             )
-        target_try = _poissonLaplaceEbTargetDiag(
+        target_try = _poisson_laplace_eb_target_diag(
             beta_try,
             sigma_try.log(),
             blups_try,
@@ -1503,12 +1503,12 @@ def refinePoissonLaplacePirlsSigmaAverage(
     elif output_mode == 'beta_sigma':
         sigma_out = torch.where(active_q, sigma_avg, sigma_base)
         blups_out = best_blups
-        A_out = _poissonJointHessianDiag(
+        A_out = _poisson_joint_hessian_diag(
             beta_avg, blups_out, sigma_out, Zm, Xm, mask_n, mask_m, active_q
         )
 
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-    H_inv = _safeSolve(A_out + _adaptiveRidgeBm(A_out), eye_q) * mask_m[:, :, None, None]
+    H_inv = _safe_solve(A_out + _adaptive_ridge_bm(A_out), eye_q) * mask_m[:, :, None, None]
     blup_var = H_inv.diagonal(dim1=-2, dim2=-1).clamp(min=0.0, max=25.0)
     blup_var = blup_var * mask_m[:, :, None] * active_q.to(dtype)[:, None, :]
     Psi_lap = torch.diag_embed(sigma_out.square())
@@ -1525,7 +1525,7 @@ def refinePoissonLaplacePirlsSigmaAverage(
         else:
             out['blup_var'] = blup_var
         out['Psi_lap'] = torch.where(gate[:, None, None], Psi_lap, stats['Psi_lap'][:, :q, :q])
-        out['Psi_lap'] = _psdClampEigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
+        out['Psi_lap'] = _psd_clamp_eigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['poisson_sigma_average_gate'] = gate.to(dtype)
         out['poisson_sigma_average_neff'] = neff
@@ -1535,7 +1535,7 @@ def refinePoissonLaplacePirlsSigmaAverage(
     return out
 
 
-def refinePoissonVariationalGaussian(
+def refine_poisson_variational_gaussian(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -1582,8 +1582,8 @@ def refinePoissonVariationalGaussian(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     active_q_f = active_q.to(dtype)
 
     beta_base = stats['beta_est'][:, :d].detach().clamp(-_POISSON_BETA_CLAMP, _POISSON_BETA_CLAMP)
@@ -1593,11 +1593,11 @@ def refinePoissonVariationalGaussian(
     means_base = means_base * mask_m[:, :, None] * active_q_f[:, None, :]
     sigma_base = stats['sigma_rfx_est'][:, :q].detach().clamp(min=1e-4, max=sigma_max)
 
-    base_A = _poissonJointHessianDiag(
+    base_A = _poisson_joint_hessian_diag(
         beta_base, means_base, sigma_base, Zm, Xm, mask_n, mask_m, active_q
     )
     eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-    V_base = _safeSolve(base_A + _adaptiveRidgeBm(base_A), eye_q)
+    V_base = _safe_solve(base_A + _adaptive_ridge_bm(base_A), eye_q)
     V_base = V_base * mask_m[:, :, None, None]
     V_base = V_base * active_q_f[:, None, :, None] * active_q_f[:, None, None, :]
 
@@ -1612,7 +1612,7 @@ def refinePoissonVariationalGaussian(
     A = base_A
     for _ in range(max(int(n_outer), 1)):
         for _ in range(max(int(n_inner), 1)):
-            beta, means, A, V_g = _poissonVariationalStepAndCovDiag(
+            beta, means, A, V_g = _poisson_variational_step_and_cov_diag(
                 beta,
                 means,
                 V_g,
@@ -1633,7 +1633,7 @@ def refinePoissonVariationalGaussian(
                 offset_clip=offset_clip,
             )
 
-        sigma = _poissonVariationalSigmaMomentDiag(
+        sigma = _poisson_variational_sigma_moment_diag(
             means,
             V_g,
             sigma,
@@ -1644,12 +1644,12 @@ def refinePoissonVariationalGaussian(
             sigma_prior_weight,
             sigma_max,
         )
-        A, V_g = _poissonVariationalCovarianceDiag(
+        A, V_g = _poisson_variational_covariance_diag(
             beta, means, V_g, sigma, Zm, Xm, mask_n, mask_m, active_q, offset_clip
         )
 
     for _ in range(max(int(n_final), 0)):
-        beta, means, A, V_g = _poissonVariationalStepAndCovDiag(
+        beta, means, A, V_g = _poisson_variational_step_and_cov_diag(
             beta,
             means,
             V_g,
@@ -1671,7 +1671,7 @@ def refinePoissonVariationalGaussian(
         )
 
     if n_final > 0:
-        sigma = _poissonVariationalSigmaMomentDiag(
+        sigma = _poisson_variational_sigma_moment_diag(
             means,
             V_g,
             sigma,
@@ -1682,7 +1682,7 @@ def refinePoissonVariationalGaussian(
             sigma_prior_weight,
             sigma_max,
         )
-        A, V_g = _poissonVariationalCovarianceDiag(
+        A, V_g = _poisson_variational_covariance_diag(
             beta, means, V_g, sigma, Zm, Xm, mask_n, mask_m, active_q, offset_clip
         )
 
@@ -1692,7 +1692,7 @@ def refinePoissonVariationalGaussian(
     adaptive_offset_step = torch.zeros(B, device=device, dtype=dtype)
     adaptive_sigma_step = torch.zeros(B, device=device, dtype=dtype)
     if adaptive_steps > 0:
-        current_target = _poissonVariationalTargetDiag(
+        current_target = _poisson_variational_target_diag(
             beta,
             means,
             V_g,
@@ -1713,7 +1713,7 @@ def refinePoissonVariationalGaussian(
             offset_clip=offset_clip,
         )
         for _ in range(max(int(adaptive_steps), 0)):
-            beta_try, means_try, A_try, V_try = _poissonVariationalStepAndCovDiag(
+            beta_try, means_try, A_try, V_try = _poisson_variational_step_and_cov_diag(
                 beta,
                 means,
                 V_g,
@@ -1733,7 +1733,7 @@ def refinePoissonVariationalGaussian(
                 max_blup_step=max_blup_step,
                 offset_clip=offset_clip,
             )
-            sigma_try = _poissonVariationalSigmaMomentDiag(
+            sigma_try = _poisson_variational_sigma_moment_diag(
                 means_try,
                 V_try,
                 sigma,
@@ -1744,10 +1744,10 @@ def refinePoissonVariationalGaussian(
                 sigma_prior_weight,
                 sigma_max,
             )
-            A_try, V_try = _poissonVariationalCovarianceDiag(
+            A_try, V_try = _poisson_variational_covariance_diag(
                 beta_try, means_try, V_try, sigma_try, Zm, Xm, mask_n, mask_m, active_q, offset_clip
             )
-            target_try = _poissonVariationalTargetDiag(
+            target_try = _poisson_variational_target_diag(
                 beta_try,
                 means_try,
                 V_try,
@@ -1768,17 +1768,17 @@ def refinePoissonVariationalGaussian(
                 offset_clip=offset_clip,
             )
 
-            beta_step = _rowRmsMasked(beta_try - beta, active_d)
-            mean_step = _rowRmsMasked(
+            beta_step = _row_rms_masked(beta_try - beta, active_d)
+            mean_step = _row_rms_masked(
                 means_try - means,
                 mask_m[:, :, None].bool() & active_q[:, None, :],
             )
-            offset_step = _rowRmsMasked(
-                _poissonVariationalOffset(V_try, Zm, active_q, offset_clip)
-                - _poissonVariationalOffset(V_g, Zm, active_q, offset_clip),
+            offset_step = _row_rms_masked(
+                _poisson_variational_offset(V_try, Zm, active_q, offset_clip)
+                - _poisson_variational_offset(V_g, Zm, active_q, offset_clip),
                 mask_n.bool(),
             )
-            sigma_step = _rowRmsMasked(
+            sigma_step = _row_rms_masked(
                 sigma_try.clamp(min=1e-4).log() - sigma.clamp(min=1e-4).log(),
                 active_q,
             )
@@ -1805,7 +1805,7 @@ def refinePoissonVariationalGaussian(
             adaptive_offset_step = torch.where(accept_adaptive, offset_step, adaptive_offset_step)
             adaptive_sigma_step = torch.where(accept_adaptive, sigma_step, adaptive_sigma_step)
 
-    final_target = _poissonVariationalTargetDiag(
+    final_target = _poisson_variational_target_diag(
         beta,
         means,
         V_g,
@@ -1825,7 +1825,7 @@ def refinePoissonVariationalGaussian(
         sigma_log_jacobian=True,
         offset_clip=offset_clip,
     )
-    base_target = _poissonVariationalTargetDiag(
+    base_target = _poisson_variational_target_diag(
         beta_base,
         means_base,
         V_base,
@@ -1862,7 +1862,7 @@ def refinePoissonVariationalGaussian(
     else:
         out['blup_var'] = blup_var
     out['Psi_lap'] = torch.where(accept[:, None, None], Psi_lap, stats['Psi_lap'][:, :q, :q])
-    out['Psi_lap'] = _psdClampEigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
+    out['Psi_lap'] = _psd_clamp_eigenvalues(out['Psi_lap'], _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['poisson_variational_gaussian_accept'] = accept.to(dtype)
         out['poisson_variational_gaussian_target'] = final_target
@@ -1875,7 +1875,7 @@ def refinePoissonVariationalGaussian(
     return out
 
 
-def refinePoissonVariationalGaussianSigmaAverage(
+def refine_poisson_variational_gaussian_sigma_average(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -1916,8 +1916,8 @@ def refinePoissonVariationalGaussianSigmaAverage(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     active_q_f = active_q.to(dtype)
 
     beta_base = stats['beta_est'][:, :d].detach().clamp(-_POISSON_BETA_CLAMP, _POISSON_BETA_CLAMP)
@@ -1931,19 +1931,19 @@ def refinePoissonVariationalGaussianSigmaAverage(
         V_base = torch.diag_embed(stats['blup_var'][:, :, :q].detach().clamp(min=0.0, max=25.0))
         V_base = V_base * mask_m[:, :, None, None]
         V_base = V_base * active_q_f[:, None, :, None] * active_q_f[:, None, None, :]
-        base_A, V_base = _poissonVariationalCovarianceDiag(
+        base_A, V_base = _poisson_variational_covariance_diag(
             beta_base, means_base, V_base, sigma_base, Zm, Xm, mask_n, mask_m, active_q, offset_clip
         )
     else:
-        base_A = _poissonJointHessianDiag(
+        base_A = _poisson_joint_hessian_diag(
             beta_base, means_base, sigma_base, Zm, Xm, mask_n, mask_m, active_q
         )
         eye_q = torch.eye(q, device=device, dtype=dtype).expand(B, Zm.shape[1], q, q)
-        V_base = _safeSolve(base_A + _adaptiveRidgeBm(base_A), eye_q)
+        V_base = _safe_solve(base_A + _adaptive_ridge_bm(base_A), eye_q)
         V_base = V_base * mask_m[:, :, None, None]
         V_base = V_base * active_q_f[:, None, :, None] * active_q_f[:, None, None, :]
 
-    base_target = _poissonVariationalTargetDiag(
+    base_target = _poisson_variational_target_diag(
         beta_base,
         means_base,
         V_base,
@@ -1976,7 +1976,7 @@ def refinePoissonVariationalGaussianSigmaAverage(
     scale_vectors = [
         scale_vector
         for scale_vector in dict.fromkeys(scale_vectors)
-        if not _isUnitScaleVector(scale_vector)
+        if not _is_unit_scale_vector(scale_vector)
     ]
 
     for scale_vector in scale_vectors:
@@ -1991,7 +1991,7 @@ def refinePoissonVariationalGaussianSigmaAverage(
         V_try = V_base.clone()
         A_try = base_A
         for _ in range(max(int(n_steps), 1)):
-            beta_try, means_try, _ = _poissonVariationalStepDiag(
+            beta_try, means_try, _ = _poisson_variational_step_diag(
                 beta_try,
                 means_try,
                 V_try,
@@ -2011,11 +2011,11 @@ def refinePoissonVariationalGaussianSigmaAverage(
                 max_blup_step=max_blup_step,
                 offset_clip=offset_clip,
             )
-            A_try, V_try = _poissonVariationalCovarianceDiag(
+            A_try, V_try = _poisson_variational_covariance_diag(
                 beta_try, means_try, V_try, sigma_try, Zm, Xm, mask_n, mask_m, active_q, offset_clip
             )
 
-        target_try = _poissonVariationalTargetDiag(
+        target_try = _poisson_variational_target_diag(
             beta_try,
             means_try,
             V_try,
@@ -2080,10 +2080,10 @@ def refinePoissonVariationalGaussianSigmaAverage(
     elif output_mode == 'beta_sigma':
         sigma_out = torch.where(active_q, sigma_avg, sigma_base)
         means_out = best_means
-        _, V_out = _poissonVariationalCovarianceDiag(
+        _, V_out = _poisson_variational_covariance_diag(
             beta_avg, means_out, best_V, sigma_out, Zm, Xm, mask_n, mask_m, active_q, offset_clip
         )
-        A_out, V_out = _poissonVariationalCovarianceDiag(
+        A_out, V_out = _poisson_variational_covariance_diag(
             beta_avg, means_out, V_out, sigma_out, Zm, Xm, mask_n, mask_m, active_q, offset_clip
         )
 
@@ -2097,7 +2097,7 @@ def refinePoissonVariationalGaussianSigmaAverage(
         out['sigma_rfx_est'] = sigma_out
         out['blup_est'] = means_out
         out['blup_var'] = blup_var
-        out['Psi_lap'] = _psdClampEigenvalues(Psi_lap, _POISSON_PSI_EIG_CAP)
+        out['Psi_lap'] = _psd_clamp_eigenvalues(Psi_lap, _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['poisson_vg_sigma_average_neff'] = neff
         out['poisson_vg_sigma_average_best_scale'] = best_scale
@@ -2106,7 +2106,7 @@ def refinePoissonVariationalGaussianSigmaAverage(
     return out
 
 
-def _addPoissonLaplaceEbSkippedDiagnostics(
+def _add_poisson_laplace_eb_skipped_diagnostics(
     stats: dict[str, torch.Tensor],
     gate: torch.Tensor,
     dtype: torch.dtype,
@@ -2128,7 +2128,7 @@ def _addPoissonLaplaceEbSkippedDiagnostics(
     stats['laplace_eb_gate'] = gate.to(dtype=dtype)
 
 
-def refinePoissonPath(
+def refine_poisson_path(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -2189,7 +2189,7 @@ def refinePoissonPath(
     if options.get('poisson_laplace_eb_mode', 'off') != 'off':
         gate = torch.ones(Xm.shape[0], device=Xm.device, dtype=torch.bool)
         stats = _run(
-            refinePoissonLaplaceEb,
+            refine_poisson_laplace_eb,
             stage_name='eb',
             n_steps=options['poisson_laplace_eb_steps'],
             n_steps_fast=options['poisson_laplace_eb_fast_steps'],
@@ -2202,11 +2202,11 @@ def refinePoissonPath(
             sigma_prior_cap_min_d=options['poisson_laplace_eb_sigma_prior_cap_min_d'],
         )
         if diagnostics:
-            _addPoissonLaplaceEbSkippedDiagnostics(stats, gate, Xm.dtype)
+            _add_poisson_laplace_eb_skipped_diagnostics(stats, gate, Xm.dtype)
 
     if options.get('poisson_laplace_pirls_diag', False):
         stats = _run(
-            refinePoissonLaplacePirlsDiag,
+            refine_poisson_laplace_pirls_diag,
             stage_name='pirls',
             n_outer=options['poisson_laplace_pirls_diag_outer'],
             n_pirls=options['poisson_laplace_pirls_diag_inner'],
@@ -2218,7 +2218,7 @@ def refinePoissonPath(
 
     if options.get('poisson_marginal_beta', False):
         stats = _run(
-            refinePoissonMarginalMeanBeta,
+            refine_poisson_marginal_mean_beta,
             include_sigma_prior=False,
             stage_name='marginal_beta',
             n_steps=options['poisson_marginal_beta_steps'],
@@ -2230,7 +2230,7 @@ def refinePoissonPath(
 
     if options.get('poisson_laplace_pirls_sigma_grid', False):
         stats = _run(
-            refinePoissonLaplacePirlsSigmaGrid,
+            refine_poisson_laplace_pirls_sigma_grid,
             stage_name='sigma_grid',
             scales=tuple(float(x) for x in options['poisson_laplace_pirls_sigma_grid_scales']),
             n_steps=options['poisson_laplace_pirls_sigma_grid_steps'],
@@ -2241,7 +2241,7 @@ def refinePoissonPath(
 
     if options.get('poisson_laplace_pirls_sigma_average', False):
         stats = _run(
-            refinePoissonLaplacePirlsSigmaAverage,
+            refine_poisson_laplace_pirls_sigma_average,
             stage_name='sigma_average',
             scales=tuple(float(x) for x in options['poisson_laplace_pirls_sigma_average_scales']),
             n_steps=options['poisson_laplace_pirls_sigma_average_steps'],
@@ -2254,7 +2254,7 @@ def refinePoissonPath(
 
     if options.get('poisson_variational_gaussian', False):
         stats = _run(
-            refinePoissonVariationalGaussian,
+            refine_poisson_variational_gaussian,
             stage_name='vg',
             n_outer=options['poisson_variational_gaussian_outer'],
             n_inner=options['poisson_variational_gaussian_inner'],
@@ -2275,7 +2275,7 @@ def refinePoissonPath(
 
     if options.get('poisson_variational_gaussian_sigma_average', False):
         stats = _run(
-            refinePoissonVariationalGaussianSigmaAverage,
+            refine_poisson_variational_gaussian_sigma_average,
             stage_name='vg_sigma_average',
             scales=tuple(
                 float(x) for x in options['poisson_variational_gaussian_sigma_average_scales']
@@ -2290,20 +2290,20 @@ def refinePoissonPath(
     return stats
 
 
-def _poissonMarginalMeanOffset(
+def _poisson_marginal_mean_offset(
     sigma_rfx: torch.Tensor,
     Zm: torch.Tensor,
     mask_q: torch.Tensor | None,
 ) -> torch.Tensor:
     """Approximate log-link marginalization offset 0.5 * diag(Z Ψ Z')."""
     B, _, _, q = Zm.shape
-    active_q = _activeMask(mask_q, q, B, Zm.device)
+    active_q = _active_mask(mask_q, q, B, Zm.device)
     sigma2 = sigma_rfx[:, :q].to(device=Zm.device, dtype=Zm.dtype).square()
     sigma2 = sigma2 * active_q.to(Zm.dtype)
     return 0.5 * torch.einsum('bmnq,bq->bmn', Zm.square(), sigma2)
 
 
-def _poissonMarginalMeanBetaTarget(
+def _poisson_marginal_mean_beta_target(
     beta: torch.Tensor,
     offset: torch.Tensor,
     Xm: torch.Tensor,
@@ -2326,7 +2326,7 @@ def _poissonMarginalMeanBetaTarget(
             mask_d_lp = torch.ones(B, 1, d, device=beta.device, dtype=dtype)
         else:
             mask_d_lp = mask_d[:, :d].to(device=beta.device, dtype=dtype).unsqueeze(1)
-        target = target + logProbFfx(
+        target = target + log_prob_ffx(
             beta.unsqueeze(1),
             nu_ffx[:, :d].unsqueeze(1),
             tau_ffx[:, :d].clamp(min=1e-8).unsqueeze(1),
@@ -2336,7 +2336,7 @@ def _poissonMarginalMeanBetaTarget(
     return target
 
 
-def refinePoissonMarginalMeanBeta(
+def refine_poisson_marginal_mean_beta(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -2369,8 +2369,8 @@ def refinePoissonMarginalMeanBeta(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_d = _activeMask(mask_d, d, B, device)
-    active_q = _activeMask(mask_q, q, B, device)
+    active_d = _active_mask(mask_d, d, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
     d_count = active_d.to(dtype).sum(dim=1)
     q_count = active_q.long().sum(dim=1)
     gate = (d_count >= float(min_d)) & (q_count >= 1)
@@ -2389,7 +2389,7 @@ def refinePoissonMarginalMeanBeta(
     base_beta = stats['beta_est'][:, :d].detach()
     beta = base_beta.clone().nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
     beta = beta.clamp(-_POISSON_BETA_CLAMP, _POISSON_BETA_CLAMP)
-    offset = _poissonMarginalMeanOffset(
+    offset = _poisson_marginal_mean_offset(
         stats['sigma_rfx_est'][:, :q].detach(),
         Zm,
         mask_q,
@@ -2406,7 +2406,7 @@ def refinePoissonMarginalMeanBeta(
     inactive_prec = (~active_d).to(dtype)
     for _ in range(n_steps):
         eta = torch.einsum('bmnd,bd->bmn', Xm, beta) + offset
-        mu, deriv = _poissonMeanDerivative(eta)
+        mu, deriv = _poisson_mean_derivative(eta)
         score = torch.einsum('bmnd,bmn->bd', Xm, (ym - mu) * deriv * mask_n)
         w = (mu * deriv.square()).clamp(min=1e-8) * mask_n
         XtWX = torch.einsum('bmnd,bmn,bmnk->bdk', Xm, w, Xm)
@@ -2431,17 +2431,17 @@ def refinePoissonMarginalMeanBeta(
 
         XtWX = XtWX + torch.diag_embed(inactive_prec)
         score = score * active_d.to(dtype) * gate[:, None].to(dtype)
-        delta = _safeSolve(XtWX + _adaptiveRidge(XtWX), score)
+        delta = _safe_solve(XtWX + _adaptive_ridge(XtWX), score)
         delta = delta.clamp(-float(max_step), float(max_step))
         beta = beta + float(damping) * delta
         beta = beta.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
         beta = beta.clamp(-_POISSON_BETA_CLAMP, _POISSON_BETA_CLAMP)
         beta = torch.where(active_d & gate[:, None], beta, base_beta)
 
-    final_target = _poissonMarginalMeanBetaTarget(
+    final_target = _poisson_marginal_mean_beta_target(
         beta, offset, Xm, ym, mask_n, nu_ffx, tau_ffx, family_ffx, mask_d
     )
-    base_target = _poissonMarginalMeanBetaTarget(
+    base_target = _poisson_marginal_mean_beta_target(
         base_beta, offset, Xm, ym, mask_n, nu_ffx, tau_ffx, family_ffx, mask_d
     )
     accept = gate
@@ -2462,7 +2462,7 @@ def refinePoissonMarginalMeanBeta(
     return out
 
 
-def refinePoissonLaplaceEb(
+def refine_poisson_laplace_eb(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -2501,7 +2501,7 @@ def refinePoissonLaplaceEb(
 
     B = Xm.shape[0]
     device, dtype = Xm.device, Xm.dtype
-    active_q = _activeMask(mask_q, q, B, device)
+    active_q = _active_mask(mask_q, q, B, device)
 
     beta = stats['beta_est'][:, :d].detach().clone()
     beta = beta.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
@@ -2541,7 +2541,7 @@ def refinePoissonLaplaceEb(
         for step in range(n_steps):
             optimizer.zero_grad(set_to_none=True)
             log_sigma_step = log_sigma.clamp(min=min_log_sigma, max=final_log_cap)
-            blups, H, active_q_step = _poissonLaplaceModeDiag(
+            blups, H, active_q_step = _poisson_laplace_mode_diag(
                 beta,
                 log_sigma_step,
                 Xm,
@@ -2553,7 +2553,7 @@ def refinePoissonLaplaceEb(
                 n_inner=n_inner,
                 damping=damping,
             )
-            target = _poissonLaplaceEbTargetDiag(
+            target = _poisson_laplace_eb_target_diag(
                 beta,
                 log_sigma_step,
                 blups,
@@ -2580,7 +2580,7 @@ def refinePoissonLaplaceEb(
                 beta_prev, log_sigma_prev = beta.detach().clone(), log_sigma.detach().clone()
             loss = -torch.where(active, target, 0.0).sum()
             loss.backward()
-            _clipRowGradNorm_([beta, log_sigma], max_norm=10.0)
+            _clip_row_grad_norm_([beta, log_sigma], max_norm=10.0)
             optimizer.step()
             steps_run = steps_run + active.to(dtype)
             row_loss = -target.detach().double()  # float64, as the .item() it replaces
@@ -2592,8 +2592,8 @@ def refinePoissonLaplaceEb(
                 log_sigma.clamp_(min_log_sigma, final_log_cap)
                 log_sigma.masked_fill_(~active_q, min_log_sigma)
                 if n_active < B:
-                    beta.copy_(_keepRows(~active, beta_prev, beta))
-                    log_sigma.copy_(_keepRows(~active, log_sigma_prev, log_sigma))
+                    beta.copy_(_keep_rows(~active, beta_prev, beta))
+                    log_sigma.copy_(_keep_rows(~active, log_sigma_prev, log_sigma))
             if step >= max(n_steps // 2, 1):
                 active = active & (stale_steps < 3)
             if step_budget is not None:
@@ -2604,7 +2604,7 @@ def refinePoissonLaplaceEb(
     with torch.no_grad():
         beta_final = beta.detach()
         log_sigma_final = log_sigma.detach().clamp(min=min_log_sigma, max=final_log_cap)
-        blups, H, _ = _poissonLaplaceModeDiag(
+        blups, H, _ = _poisson_laplace_mode_diag(
             beta_final,
             log_sigma_final,
             Xm,
@@ -2617,7 +2617,7 @@ def refinePoissonLaplaceEb(
             damping=damping,
         )
         eye_q = torch.eye(q, device=device, dtype=dtype).expand(H.shape[0], H.shape[1], q, q)
-        H_inv = _safeSolve(H + _adaptiveRidgeBm(H), eye_q) * mask_m[:, :, None, None]
+        H_inv = _safe_solve(H + _adaptive_ridge_bm(H), eye_q) * mask_m[:, :, None, None]
         sigma = log_sigma_final.exp()
         if 'sigma_rfx_est' in stats:
             sigma = torch.where(active_q, sigma, stats['sigma_rfx_est'][:, :q])
@@ -2636,7 +2636,7 @@ def refinePoissonLaplaceEb(
             base_log_sigma = (
                 stats['sigma_rfx_est'][:, :q].detach().clamp(min=1e-4, max=sigma_max).log()
             )
-            base_blups, base_H, base_active_q = _poissonLaplaceModeDiag(
+            base_blups, base_H, base_active_q = _poisson_laplace_mode_diag(
                 base_beta,
                 base_log_sigma,
                 Xm,
@@ -2648,7 +2648,7 @@ def refinePoissonLaplaceEb(
                 n_inner=n_final,
                 damping=damping,
             )
-            final_target = _poissonLaplaceEbTargetDiag(
+            final_target = _poisson_laplace_eb_target_diag(
                 beta_final,
                 log_sigma_final,
                 blups,
@@ -2667,7 +2667,7 @@ def refinePoissonLaplaceEb(
                 mask_d,
                 sigma_log_jacobian,
             )
-            base_target = _poissonLaplaceEbTargetDiag(
+            base_target = _poisson_laplace_eb_target_diag(
                 base_beta,
                 base_log_sigma,
                 base_blups,
@@ -2725,7 +2725,7 @@ def refinePoissonLaplaceEb(
             sigma = torch.where(cap_active, sigma_capped, sigma)
             Psi_lap = torch.diag_embed(sigma.square())
             if recompute_blup_after_calibration and sigma_prior_capped.any():
-                blups_new, H_new, _ = _poissonLaplaceModeDiag(
+                blups_new, H_new, _ = _poisson_laplace_mode_diag(
                     beta_final,
                     sigma.clamp(min=1e-4, max=sigma_max).log(),
                     Xm,
@@ -2738,7 +2738,7 @@ def refinePoissonLaplaceEb(
                     damping=damping,
                 )
                 H_inv_new = (
-                    _safeSolve(H_new + _adaptiveRidgeBm(H_new), eye_q) * mask_m[:, :, None, None]
+                    _safe_solve(H_new + _adaptive_ridge_bm(H_new), eye_q) * mask_m[:, :, None, None]
                 )
                 blup_var_new = H_inv_new.diagonal(dim1=-2, dim2=-1).clamp(min=0.0, max=25.0)
                 blup_var_new = blup_var_new * mask_m[:, :, None] * active_q[:, None, :].to(dtype)
@@ -2757,7 +2757,7 @@ def refinePoissonLaplaceEb(
     out['sigma_rfx_est'] = sigma
     out['blup_est'] = blups.detach()
     out['blup_var'] = blup_var.detach()
-    out['Psi_lap'] = _psdClampEigenvalues(Psi_lap, _POISSON_PSI_EIG_CAP)
+    out['Psi_lap'] = _psd_clamp_eigenvalues(Psi_lap, _POISSON_PSI_EIG_CAP)
     if return_diagnostics:
         out['laplace_eb_accept'] = accept.to(dtype)
         out['laplace_eb_steps'] = steps_run

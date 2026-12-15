@@ -6,10 +6,10 @@ from metabeta.analytical.constants import (
     _POISSON_ETA_CLIP_MAX,
     _POISSON_ETA_TAPER_WIDTH,
 )
-from metabeta.analytical.linalg import _adaptiveRidge, _safeSolve
+from metabeta.analytical.linalg import _adaptive_ridge, _safe_solve
 
 
-def _poissonMeanDerivative(eta: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _poisson_mean_derivative(eta: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Poisson mean and d min(eta, cap) / d eta with a short taper near the cap."""
     eta_eff = eta.clamp(max=_POISSON_ETA_CLIP_MAX)
     mu = torch.exp(eta_eff)
@@ -19,7 +19,7 @@ def _poissonMeanDerivative(eta: torch.Tensor) -> tuple[torch.Tensor, torch.Tenso
     return mu, deriv
 
 
-def irlsBernoulli(
+def irls_bernoulli(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     mask: torch.Tensor,
@@ -73,7 +73,7 @@ def irlsBernoulli(
                 prior_prec = normal_prec
             XwX = XwX + torch.diag_embed(prior_prec)
             Xwz = Xwz + prior_prec * nu_ffx
-        beta_new = _safeSolve(XwX + _adaptiveRidge(XwX), Xwz)
+        beta_new = _safe_solve(XwX + _adaptive_ridge(XwX), Xwz)
         beta = (damping * beta_new + (1.0 - damping) * beta).nan_to_num(
             nan=0.0, posinf=0.0, neginf=0.0
         )
@@ -81,7 +81,7 @@ def irlsBernoulli(
     return beta
 
 
-def irlsPoisson(
+def irls_poisson(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     mask: torch.Tensor,
@@ -96,12 +96,12 @@ def irlsPoisson(
     beta[:, 0] = torch.log(y_mean)
     for _ in range(n_iter):
         eta = torch.einsum('bmnd,bd->bmn', Xm, beta)
-        mu, deriv = _poissonMeanDerivative(eta)
+        mu, deriv = _poisson_mean_derivative(eta)
         grad_mu = (mu * deriv.clamp(min=1e-6)).clamp(min=1e-12)
         w = mu * deriv.square() * mask
         z = (eta + (ym - mu * mask) / grad_mu) * mask
         XwX = torch.einsum('bmnd,bmn,bmnk->bdk', Xm, w, Xm)
         Xwz = torch.einsum('bmnd,bmn->bd', Xm, w * z)
-        beta_new = _safeSolve(XwX + _adaptiveRidge(XwX), Xwz)
+        beta_new = _safe_solve(XwX + _adaptive_ridge(XwX), Xwz)
         beta = damping * beta_new + (1 - damping) * beta
     return beta.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)

@@ -2,7 +2,7 @@ import logging
 import sys
 
 
-def setupLogging(verbosity: int) -> None:
+def setup_logging(verbosity: int) -> None:
     level_map = {
         0: logging.WARNING,
         1: logging.INFO,

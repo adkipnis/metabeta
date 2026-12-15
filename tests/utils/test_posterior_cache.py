@@ -1,15 +1,15 @@
 import torch
 
 from metabeta.utils.posterior_cache import (
-    loadProposalCache,
-    posteriorSampleCacheName,
-    saveProposalCache,
+    load_proposal_cache,
+    posterior_sample_cache_name,
+    save_proposal_cache,
 )
 from metabeta.utils.results import Proposal
 
 
 def test_posterior_sample_cache_name_includes_checkpoint_and_seed():
-    name = posteriorSampleCacheName(
+    name = posterior_sample_cache_name(
         partition='test',
         method='mb',
         checkpoint_name='data=toy_model=tiny_seed=13',
@@ -43,8 +43,8 @@ def test_proposal_cache_round_trips_posterior_samples(tmp_path):
     proposal.is_results['weights'] = torch.full((2, 3), 1 / 3)
 
     path = tmp_path / 'test.mb.run_best_s3_seed0_k0.npz'
-    saveProposalCache(path, proposal, metadata={'seed': 7, 'checkpoint_prefix': 'best'})
-    loaded, metadata = loadProposalCache(path)
+    save_proposal_cache(path, proposal, metadata={'seed': 7, 'checkpoint_prefix': 'best'})
+    loaded, metadata = load_proposal_cache(path)
 
     torch.testing.assert_close(loaded.samples_g, proposal.samples_g)
     torch.testing.assert_close(loaded.samples_l, proposal.samples_l)

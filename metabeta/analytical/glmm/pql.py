@@ -6,9 +6,9 @@ import torch
 import torch.nn.functional as F
 
 from metabeta.analytical.glmm.irls import (
-    _poissonMeanDerivative,
-    irlsBernoulli,
-    irlsPoisson,
+    _poisson_mean_derivative,
+    irls_bernoulli,
+    irls_poisson,
 )
 from metabeta.analytical.constants import (
     _BERNOULLI_BLUP_KH_VAR_CAP,
@@ -27,16 +27,16 @@ from metabeta.analytical.constants import (
     _POISSON_PSI_EIG_CAP,
 )
 from metabeta.analytical.linalg import (
-    _adaptiveRidge,
-    _adaptiveRidgeBm,
-    _eighWithJitter,
-    _keepRows,
-    _psdClampEigenvalues,
-    _psdProject,
-    _pseudoInverse,
-    _ridgeInv,
-    _safeSolve,
-    _shrinkOffDiagonal,
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _eigh_with_jitter,
+    _keep_rows,
+    _psd_clamp_eigenvalues,
+    _psd_project,
+    _pseudo_inverse,
+    _ridge_inv,
+    _safe_solve,
+    _shrink_off_diagonal,
 )
 
 
@@ -94,7 +94,7 @@ class _InitialPqlState:
     psi_0_floor: torch.Tensor
 
 
-def _pqlWorking(
+def _pql_working(
     eta: torch.Tensor,
     y: torch.Tensor,
     mask_n: torch.Tensor,
@@ -111,7 +111,7 @@ def _pqlWorking(
         w = (mu * (1.0 - mu)).clamp(min=1e-6) * mask_n
         ytilde = (eta + (y - mu) / w.clamp(min=1e-30)) * mask_n
     elif likelihood_family == 2:
-        mu, deriv = _poissonMeanDerivative(eta)
+        mu, deriv = _poisson_mean_derivative(eta)
         grad_mu = (mu * deriv.clamp(min=1e-6)).clamp(min=1e-12)
         w = mu * deriv.square() * mask_n
         ytilde = (eta + (y - mu) / grad_mu) * mask_n
@@ -120,7 +120,7 @@ def _pqlWorking(
     return w, ytilde
 
 
-def _groupNll(
+def _group_nll(
     bg: torch.Tensor,
     beta_0: torch.Tensor,
     Xm: torch.Tensor,
@@ -144,7 +144,7 @@ def _groupNll(
     return nll_obs.sum(dim=-1) + 0.5 * torch.einsum('bmq,bqr,bmr->bm', bg, Psi_inv, bg)
 
 
-def _pqlFamilyConfig(likelihood_family: int) -> _PqlFamilyConfig:
+def _pql_family_config(likelihood_family: int) -> _PqlFamilyConfig:
     if likelihood_family == 1:
         return _PqlFamilyConfig(
             likelihood_family=1,
@@ -171,13 +171,13 @@ def _pqlFamilyConfig(likelihood_family: int) -> _PqlFamilyConfig:
     raise ValueError(f'unsupported likelihood_family={likelihood_family}')
 
 
-def _forceDiagonalPsi(Psi: torch.Tensor, uncorr: torch.Tensor | None) -> torch.Tensor:
+def _force_diagonal_psi(Psi: torch.Tensor, uncorr: torch.Tensor | None) -> torch.Tensor:
     if uncorr is None:
         return Psi
     return torch.where(uncorr[:, None, None], torch.diag_embed(Psi.diagonal(dim1=-2, dim2=-1)), Psi)
 
 
-def _initialFixedEffects(
+def _initial_fixed_effects(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     mask_n: torch.Tensor,
@@ -187,11 +187,11 @@ def _initialFixedEffects(
     family_ffx: torch.Tensor | None = None,
 ) -> torch.Tensor:
     if family.likelihood_family == 1:
-        return irlsBernoulli(Xm, ym, mask_n, nu_ffx=nu_ffx, tau_ffx=tau_ffx, family_ffx=family_ffx)
-    return irlsPoisson(Xm, ym, mask_n)
+        return irls_bernoulli(Xm, ym, mask_n, nu_ffx=nu_ffx, tau_ffx=tau_ffx, family_ffx=family_ffx)
+    return irls_poisson(Xm, ym, mask_n)
 
 
-def _scoreAndWeight(
+def _score_and_weight(
     eta: torch.Tensor,
     ym: torch.Tensor,
     mask_n: torch.Tensor,
@@ -202,13 +202,13 @@ def _scoreAndWeight(
         score = ym - mu
         weight = (mu * (1.0 - mu)).clamp(min=1e-6) * mask_n
     else:
-        mu, deriv = _poissonMeanDerivative(eta)
+        mu, deriv = _poisson_mean_derivative(eta)
         score = (ym - mu) * deriv
         weight = mu * deriv.square() * mask_n
     return score, weight
 
 
-def _initialScorePearsonPsi(
+def _initial_score_pearson_psi(
     eta_0: torch.Tensor,
     ym: torch.Tensor,
     mask_n: torch.Tensor,
@@ -222,7 +222,7 @@ def _initialScorePearsonPsi(
         pearson = (ym - mu_0).square() / (mu_0 * (1.0 - mu_0)).clamp(min=1e-6)
         score_0 = ym - mu_0
     else:
-        mu_0, deriv_0 = _poissonMeanDerivative(eta_0)
+        mu_0, deriv_0 = _poisson_mean_derivative(eta_0)
         pearson = (ym - mu_0).square() / mu_0.clamp(min=1e-6)
         score_0 = (ym - mu_0) * deriv_0
 
@@ -239,7 +239,7 @@ def _initialScorePearsonPsi(
     return score_0, phi_pearson, psi_0
 
 
-def _regularizeLaplaceCovariance(
+def _regularize_laplace_covariance(
     Hg_inv: torch.Tensor,
     ZWZ: torch.Tensor,
     ctx: _PqlPassContext,
@@ -247,7 +247,7 @@ def _regularizeLaplaceCovariance(
     q = ZWZ.shape[-1]
     info_g = ZWZ.diagonal(dim1=-2, dim2=-1).sum(dim=-1).clamp(min=0.0)
     info_weight = info_g / (info_g + float(q))
-    Hg_inv = _psdClampEigenvalues(Hg_inv, ctx.family.hg_inv_eig_cap)
+    Hg_inv = _psd_clamp_eigenvalues(Hg_inv, ctx.family.hg_inv_eig_cap)
 
     if ctx.family.likelihood_family == 1:
         ns_g = ctx.mask_n.sum(dim=-1).clamp(min=1.0)
@@ -260,7 +260,7 @@ def _regularizeLaplaceCovariance(
     return Hg_inv * (cov_weight * ctx.mask_m)[:, :, None, None]
 
 
-def _sanitizePassInputs(
+def _sanitize_pass_inputs(
     beta_gls: torch.Tensor,
     Psi_lap: torch.Tensor,
     family: _PqlFamilyConfig,
@@ -269,11 +269,11 @@ def _sanitizePassInputs(
     beta_gls = beta_gls.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(
         -family.beta_clamp, family.beta_clamp
     )
-    Psi_lap = _forceDiagonalPsi(Psi_lap.nan_to_num(nan=0.0, posinf=0.0), uncorr)
+    Psi_lap = _force_diagonal_psi(Psi_lap.nan_to_num(nan=0.0, posinf=0.0), uncorr)
     return beta_gls, Psi_lap
 
 
-def _initialPqlState(
+def _initial_pql_state(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -297,16 +297,16 @@ def _initialPqlState(
     eye_q = torch.eye(q, device=Xm.device, dtype=Xm.dtype)
     eye_q_bm = eye_q.expand(B, m, q, q)
 
-    beta_0 = _initialFixedEffects(
+    beta_0 = _initial_fixed_effects(
         Xm, ym, mask_n, family, nu_ffx=nu_ffx, tau_ffx=tau_ffx, family_ffx=family_ffx
     )
     eta_0 = torch.einsum('bmnd,bd->bmn', Xm, beta_0)
-    score_0, phi_pearson, psi_0 = _initialScorePearsonPsi(eta_0, ym, mask_n, N, G, d, family)
+    score_0, phi_pearson, psi_0 = _initial_score_pearson_psi(eta_0, ym, mask_n, N, G, d, family)
 
-    w1, _ = _pqlWorking(eta_0, ym, mask_n, family.likelihood_family)
+    w1, _ = _pql_working(eta_0, ym, mask_n, family.likelihood_family)
     ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w1, Zm)
     ZWZ_safe = torch.where(active[:, :, None, None], ZWZ, eye_q)
-    ZWZ_inv = _safeSolve(ZWZ_safe + _adaptiveRidgeBm(ZWZ_safe), eye_q_bm)
+    ZWZ_inv = _safe_solve(ZWZ_safe + _adaptive_ridge_bm(ZWZ_safe), eye_q_bm)
 
     ZtYmMu = torch.einsum('bmnq,bmn->bmq', Zm, score_0 * mask_n)
     bhat_ols = torch.einsum('bmqr,bmr->bmq', ZWZ_inv, ZtYmMu) * mask_m[:, :, None]
@@ -314,11 +314,11 @@ def _initialPqlState(
     bhat_outer = torch.einsum('bmq,bmr->bmqr', bhat_ols, bhat_ols)
     mean_bhat_outer = (bhat_outer * mask4).sum(dim=1) / G[:, None, None]
     mean_ZWZ_inv = (ZWZ_inv * mask4).sum(dim=1) / G[:, None, None]
-    Psi_pql = _psdProject(mean_bhat_outer - mean_ZWZ_inv)
+    Psi_pql = _psd_project(mean_bhat_outer - mean_ZWZ_inv)
 
-    vals_pql, vecs_pql = _eighWithJitter(Psi_pql)
+    vals_pql, vecs_pql = _eigh_with_jitter(Psi_pql)
     vals_pql = vals_pql.clamp(min=psi_0[:, None])
-    Psi_pql = _forceDiagonalPsi(vecs_pql @ torch.diag_embed(vals_pql) @ vecs_pql.mT, uncorr)
+    Psi_pql = _force_diagonal_psi(vecs_pql @ torch.diag_embed(vals_pql) @ vecs_pql.mT, uncorr)
 
     pass_ctx = _PqlPassContext(
         Xm=Xm,
@@ -353,7 +353,7 @@ def _initialPqlState(
     )
 
 
-def _pqlPass(
+def _pql_pass(
     beta: torch.Tensor,  # (B, d) fixed effects for this pass
     Psi_inv: torch.Tensor,  # (B, q, q) precision used for Newton penalty and Hg
     ctx: _PqlPassContext,
@@ -400,20 +400,22 @@ def _pqlPass(
     bg = bg_init.clone() if bg_init is not None else ym.new_zeros(B, m, q)
     for _ in range(ctx.n_newton):
         eta_t = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Zm, bg)
-        score_t, w_t = _scoreAndWeight(eta_t, ym, mask_n, family)
+        score_t, w_t = _score_and_weight(eta_t, ym, mask_n, family)
         ZWZ_t = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_t, Zm)         # (B, m, q, q)
         grad_g = torch.einsum('bmnq,bmn->bmq', Zm, score_t * mask_n) - torch.einsum(  # Zᵀscore
             'bqr,bmr->bmq', Psi_inv, bg
         )  # −Ψ⁻¹b
         ZWZ_t_safe = torch.where(active[:, :, None, None], ZWZ_t, eye_q)
         Hg = ZWZ_t_safe + Psi_inv[:, None]
-        delta = _safeSolve(Hg + _adaptiveRidgeBm(Hg), grad_g)             # (B, m, q)
+        delta = _safe_solve(Hg + _adaptive_ridge_bm(Hg), grad_g)             # (B, m, q)
         slope = (grad_g * delta).sum(dim=-1)                               # (B, m)
-        f_old = _groupNll(bg, beta, Xm, ym, Zm, mask_n, Psi_inv, family.likelihood_family)
+        f_old = _group_nll(bg, beta, Xm, ym, Zm, mask_n, Psi_inv, family.likelihood_family)
         alpha = torch.ones(B, m, device=Xm.device, dtype=Xm.dtype)
         for _ls in range(10):
             bg_trial = (bg + alpha[:, :, None] * delta) * mask_m[:, :, None]
-            f_new = _groupNll(bg_trial, beta, Xm, ym, Zm, mask_n, Psi_inv, family.likelihood_family)
+            f_new = _group_nll(
+                bg_trial, beta, Xm, ym, Zm, mask_n, Psi_inv, family.likelihood_family
+            )
             accept = (f_new <= f_old - 0.1 * alpha * slope) | ~active
             if accept.all():
                 break
@@ -423,29 +425,29 @@ def _pqlPass(
 
     # --- Final working quantities at (beta, bg) ---
     eta_f = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Zm, bg)
-    w_f, ytilde_f = _pqlWorking(eta_f, ym, mask_n, family.likelihood_family)
+    w_f, ytilde_f = _pql_working(eta_f, ym, mask_n, family.likelihood_family)
     ZWZ_f = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_f, Zm)             # (B, m, q, q)
     ZWZ_f_safe = torch.where(active[:, :, None, None], ZWZ_f, eye_q)
 
     # Ψ̂_Lap M-step: Ψ = mean_g(b̂_g b̂_g' + H_g^{-1})
     Hg_f = ZWZ_f_safe + Psi_inv[:, None]
-    Hg_inv = _safeSolve(Hg_f + _adaptiveRidgeBm(Hg_f), eye_q_bm) * mask4
-    Hg_inv = _regularizeLaplaceCovariance(Hg_inv, ZWZ_f, ctx)
+    Hg_inv = _safe_solve(Hg_f + _adaptive_ridge_bm(Hg_f), eye_q_bm) * mask4
+    Hg_inv = _regularize_laplace_covariance(Hg_inv, ZWZ_f, ctx)
 
     bg_outer = torch.einsum('bmq,bmr->bmqr', bg, bg)
-    Psi_lap = _psdProject((bg_outer + Hg_inv).sum(dim=1) / G[:, None, None])  # (B, q, q)
-    Psi_lap = _psdClampEigenvalues(Psi_lap, family.psi_eig_cap)
+    Psi_lap = _psd_project((bg_outer + Hg_inv).sum(dim=1) / G[:, None, None])  # (B, q, q)
+    Psi_lap = _psd_clamp_eigenvalues(Psi_lap, family.psi_eig_cap)
     mean_Hg_inv = (Hg_inv * mask4).sum(dim=1) / G[:, None, None]
 
     # --- β̂_GLS via Woodbury/Schur complement under freshly computed Ψ̂_Lap ---
-    Psi_lap_inv = _pseudoInverse(Psi_lap)
+    Psi_lap_inv = _pseudo_inverse(Psi_lap)
     XWX_f = torch.einsum('bmnd,bmn,bmnk->bmdk', Xm, w_f, Xm)             # (B, m, d, d)
     XWZ_f = torch.einsum('bmnd,bmn,bmnq->bmdq', Xm, w_f, Zm)             # (B, m, d, q)
     XWy_f = torch.einsum('bmnd,bmn->bmd', Xm, w_f * ytilde_f)             # (B, m, d)
     ZWy_f = torch.einsum('bmnq,bmn->bmq', Zm, w_f * ytilde_f)             # (B, m, q)
 
     Kg = ZWZ_f_safe + Psi_lap_inv[:, None]                                 # (B, m, q, q)
-    Kg_inv = _safeSolve(Kg + _adaptiveRidgeBm(Kg), eye_q_bm) * mask4
+    Kg_inv = _safe_solve(Kg + _adaptive_ridge_bm(Kg), eye_q_bm) * mask4
 
     ZWX_f = XWZ_f.mT                                                       # (B, m, q, d)
     A_g = XWX_f - torch.einsum(  # Schur complement
@@ -455,8 +457,8 @@ def _pqlPass(
         'bmdq,bmq->bmd', XWZ_f, torch.einsum('bmqr,bmr->bmq', Kg_inv, ZWy_f)
     )
     sum_A = (A_g * mask4).sum(dim=1)
-    sum_A_reg = sum_A + _adaptiveRidge(sum_A)
-    beta_gls = _safeSolve(
+    sum_A_reg = sum_A + _adaptive_ridge(sum_A)
+    beta_gls = _safe_solve(
         sum_A_reg,
         (rhs_g * mask_m[:, :, None]).sum(dim=1),
     )                                                                       # (B, d)
@@ -482,7 +484,7 @@ def _pqlPass(
     )
 
     eye_d = torch.eye(d, device=Xm.device, dtype=Xm.dtype).expand(B, d, d)
-    beta_var = _safeSolve(sum_A_reg, eye_d).diagonal(dim1=-2, dim2=-1).clamp(min=1e-8)
+    beta_var = _safe_solve(sum_A_reg, eye_d).diagonal(dim1=-2, dim2=-1).clamp(min=1e-8)
     K_ZWX = torch.einsum('bmqr,bmrd->bmqd', Kg_inv, ZWX_f)
     blup_kh_var = (K_ZWX.square() * beta_var[:, None, None, :]).sum(dim=-1)
     blup_kh_var = (blup_kh_var * mask_m[:, :, None]).nan_to_num(nan=0.0, posinf=0.0)
@@ -505,7 +507,7 @@ def _pqlPass(
     )
 
 
-def _lmmGlmm(
+def _lmm_glmm(
     Xm: torch.Tensor,  # (B, m, n, d)
     ym: torch.Tensor,  # (B, m, n)
     Zm: torch.Tensor,  # (B, m, n, q)
@@ -539,10 +541,10 @@ def _lmmGlmm(
                     bhat, resid_g, phi_pearson, psi_0, Psi_pql, Psi_lap, mean_Hg_inv
     """
     B, _, _, d = Xm.shape
-    family = _pqlFamilyConfig(likelihood_family)
+    family = _pql_family_config(likelihood_family)
 
     # Stage 0/1: pooled GLM, overdispersion scale, b̂_OLS, and Ψ̂_PQL.
-    initial = _initialPqlState(
+    initial = _initial_pql_state(
         Xm,
         ym,
         Zm,
@@ -569,8 +571,8 @@ def _lmmGlmm(
 
     # Pass 1: pooled β₀, cold start.  Discrete outcomes can make Psi_pql exactly
     # zero in weakly identified directions; use a weak variance floor for shrinkage.
-    Psi_inv = _ridgeInv(Psi_pql, psi_0_floor)
-    pql_pass = _pqlPass(beta_0, Psi_inv, pass_ctx)
+    Psi_inv = _ridge_inv(Psi_pql, psi_0_floor)
+    pql_pass = _pql_pass(beta_0, Psi_inv, pass_ctx)
     beta_gls = pql_pass.beta_gls
     Psi_lap = pql_pass.Psi_lap
     blups = pql_pass.blups
@@ -578,7 +580,7 @@ def _lmmGlmm(
     mean_Hg_inv = pql_pass.mean_Hg_inv
     resid_gls = pql_pass.resid_gls
     blup_kh_var = pql_pass.blup_kh_var
-    beta_gls, Psi_lap = _sanitizePassInputs(beta_gls, Psi_lap, family, uncorr)
+    beta_gls, Psi_lap = _sanitize_pass_inputs(beta_gls, Psi_lap, family, uncorr)
 
     # Passes 2-max_passes: warm start, ridge-regularized Ψ̂_Lap, until convergence.
     # Each pass refines (β, b̂_g, Ψ̂_Lap) jointly. A dataset stops at the first pass that
@@ -590,8 +592,8 @@ def _lmmGlmm(
         psi_diag_prev = Psi_lap.diagonal(dim1=-2, dim2=-1)
         state_prev = (beta_gls, Psi_lap, blups, Kg_inv, mean_Hg_inv, resid_gls, blup_kh_var)
 
-        Psi_inv = _ridgeInv(Psi_lap, psi_0_floor)
-        pql_pass = _pqlPass(beta_gls, Psi_inv, pass_ctx, bg_init=blups)
+        Psi_inv = _ridge_inv(Psi_lap, psi_0_floor)
+        pql_pass = _pql_pass(beta_gls, Psi_inv, pass_ctx, bg_init=blups)
         beta_gls = pql_pass.beta_gls
         Psi_lap = pql_pass.Psi_lap
         blups = pql_pass.blups
@@ -599,11 +601,11 @@ def _lmmGlmm(
         mean_Hg_inv = pql_pass.mean_Hg_inv
         resid_gls = pql_pass.resid_gls
         blup_kh_var = pql_pass.blup_kh_var
-        beta_gls, Psi_lap = _sanitizePassInputs(beta_gls, Psi_lap, family, uncorr)
+        beta_gls, Psi_lap = _sanitize_pass_inputs(beta_gls, Psi_lap, family, uncorr)
         if n_done > 0:
             state = (beta_gls, Psi_lap, blups, Kg_inv, mean_Hg_inv, resid_gls, blup_kh_var)
             beta_gls, Psi_lap, blups, Kg_inv, mean_Hg_inv, resid_gls, blup_kh_var = (
-                _keepRows(done, old, new) for old, new in zip(state_prev, state)
+                _keep_rows(done, old, new) for old, new in zip(state_prev, state)
             )
 
         d_beta = (beta_gls - beta_prev).abs().amax(dim=-1)                               # (B,)
@@ -620,7 +622,7 @@ def _lmmGlmm(
     blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
     Psi_lap = Psi_lap.nan_to_num(nan=0.0, posinf=0.0)
     corr_alpha = G / (G + family.corr_shrinkage_c)
-    Psi_lap = _shrinkOffDiagonal(Psi_lap, corr_alpha)
+    Psi_lap = _shrink_off_diagonal(Psi_lap, corr_alpha)
     Psi_pql = Psi_pql.nan_to_num(nan=0.0, posinf=0.0)
     mean_Hg_inv = mean_Hg_inv.nan_to_num(nan=0.0, posinf=0.0)
     sigma_rfx_est = Psi_lap.diagonal(dim1=-2, dim2=-1).clamp(min=0.0).sqrt().nan_to_num()
@@ -663,7 +665,7 @@ def _lmmGlmm(
     }
 
 
-def lmmBernoulli(
+def lmm_bernoulli(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -679,7 +681,7 @@ def lmmBernoulli(
     tau_rfx: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """PQL-based GLMM for Bernoulli/logit outcomes."""
-    return _lmmGlmm(
+    return _lmm_glmm(
         Xm,
         ym,
         Zm,
@@ -697,7 +699,7 @@ def lmmBernoulli(
     )
 
 
-def lmmPoisson(
+def lmm_poisson(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -709,7 +711,7 @@ def lmmPoisson(
     uncorr: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """PQL-based GLMM for Poisson/log outcomes."""
-    return _lmmGlmm(
+    return _lmm_glmm(
         Xm,
         ym,
         Zm,

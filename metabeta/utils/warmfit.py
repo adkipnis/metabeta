@@ -38,20 +38,20 @@ COND_STYLE: dict[str, dict] = {
 }
 
 
-def nParams(d: int, q: int, m: int) -> int:
+def n_params(d: int, q: int, m: int) -> int:
     return d + q + m * q
 
 
-def cachePath(fits_dir: Path, cond_label: str, idx: int) -> Path:
+def cache_path(fits_dir: Path, cond_label: str, idx: int) -> Path:
     return fits_dir / f'{cond_label}__{idx:03d}.npz'
 
 
-def saveFit(path: Path, samples: dict[str, np.ndarray], diag: dict) -> None:
+def save_fit(path: Path, samples: dict[str, np.ndarray], diag: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **samples, **{k: np.array(v) for k, v in diag.items()})
 
 
-def loadFit(path: Path) -> tuple[dict[str, np.ndarray], dict]:
+def load_fit(path: Path) -> tuple[dict[str, np.ndarray], dict]:
     """Return (samples_dict, diag_dict). Unknown keys are silently ignored."""
     with np.load(path) as f:
         raw = dict(f)
@@ -63,7 +63,7 @@ def loadFit(path: Path) -> tuple[dict[str, np.ndarray], dict]:
     )
 
 
-def binStats(
+def bin_stats(
     x: np.ndarray,
     y: np.ndarray,
     n_bins: int,
@@ -89,7 +89,7 @@ def binStats(
     return np.array(centers), np.array(mids), np.array(los), np.array(his)
 
 
-def _smoothBand(
+def _smooth_band(
     x: np.ndarray,
     mid: np.ndarray,
     lo: np.ndarray,
@@ -128,7 +128,7 @@ def _smoothBand(
         )
 
 
-def _formatSecondsTick(value: float, _pos: int) -> str:
+def _format_seconds_tick(value: float, _pos: int) -> str:
     if value <= 0:
         return ''
     if value >= 1:
@@ -136,7 +136,7 @@ def _formatSecondsTick(value: float, _pos: int) -> str:
     return f'{value:.3g}'
 
 
-def collectWarmRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> list[dict]:
+def collect_warm_records(data_dir: Path, fits_tag: str, conds: list[str]) -> list[dict]:
     """Load per-dataset records from test.npz + fits cache.
 
     Each record has: data_dir, idx, cond, n_params, wall_s, and any available
@@ -150,12 +150,12 @@ def collectWarmRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> list[
 
     records: list[dict] = []
     for idx in range(n):
-        n_p = nParams(int(raw['d'][idx]), int(raw['q'][idx]), int(raw['m'][idx]))
+        n_p = n_params(int(raw['d'][idx]), int(raw['q'][idx]), int(raw['m'][idx]))
         for cond in conds:
-            path = cachePath(fits_dir, cond, idx)
+            path = cache_path(fits_dir, cond, idx)
             if not path.exists():
                 continue
-            _, diag = loadFit(path)
+            _, diag = load_fit(path)
             records.append(
                 {
                     'data_dir': data_dir.name,
@@ -171,7 +171,7 @@ def collectWarmRecords(data_dir: Path, fits_tag: str, conds: list[str]) -> list[
     return records
 
 
-def plotWarmPanel(
+def plot_warm_panel(
     ax: Axes,
     records: list[dict],
     metric: str,
@@ -218,11 +218,11 @@ def plotWarmPanel(
 
         # Fewer bins for sparse conditions to avoid gaps from tied x-values collapsing bins
         cond_bins = max(2, min(n_bins, len(sub) // 4))
-        centers, mids, los, his = binStats(x, y, cond_bins, lo_pct, hi_pct, center=center)
+        centers, mids, los, his = bin_stats(x, y, cond_bins, lo_pct, hi_pct, center=center)
         if len(centers) == 0:
             continue
         if smooth_band:
-            centers, mids, los, his = _smoothBand(centers, mids, los, his, x_range=x_range)
+            centers, mids, los, his = _smooth_band(centers, mids, los, his, x_range=x_range)
         ax.plot(
             centers,
             mids,
@@ -237,7 +237,7 @@ def plotWarmPanel(
     if log_y:
         ax.set_yscale('log')
         if plain_log_y_ticks:
-            ax.yaxis.set_major_formatter(FuncFormatter(_formatSecondsTick))
+            ax.yaxis.set_major_formatter(FuncFormatter(_format_seconds_tick))
     if x_range is not None:
         ax.set_xlim(*x_range)
     niceify(

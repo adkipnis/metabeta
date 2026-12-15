@@ -13,8 +13,8 @@ import numpy as np
 from scipy import stats
 
 from metabeta.simulation import hypersample, Prior, Synthesizer, Simulator
-from metabeta.simulation.simulator import linearPredictor
-from metabeta.utils.sampling import sampleCounts
+from metabeta.simulation.simulator import linear_predictor
+from metabeta.utils.sampling import sample_counts
 
 
 # Real-b-reference NUTS posterior sd(eta_hat) values (one per dataset)
@@ -37,7 +37,7 @@ N_SAMPLES = 300
 LIKELIHOOD_FAMILY = 1  # bernoulli
 
 
-def _sampleEtaSd(rng: np.random.Generator, d: int, q: int, m: int, n_per_group: int) -> float:
+def _sample_eta_sd(rng: np.random.Generator, d: int, q: int, m: int, n_per_group: int) -> float:
     ns = np.full(m, n_per_group, dtype=int)
     hyperparams = hypersample(rng, d=d, q=q, likelihood_family=LIKELIHOOD_FAMILY)
     prior = Prior(rng=rng, hyperparams=hyperparams)
@@ -76,7 +76,7 @@ def main() -> None:
     for cfg in CONFIGS:
         label = cfg['label']
         sds = np.array([
-            _sampleEtaSd(rng, cfg['d'], cfg['q'], cfg['m'], cfg['n_per_group'])
+            _sample_eta_sd(rng, cfg['d'], cfg['q'], cfg['m'], cfg['n_per_group'])
             for _ in range(N_SAMPLES)
         ])
         all_sds.append(sds)

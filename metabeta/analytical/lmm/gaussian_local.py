@@ -9,9 +9,9 @@ b_i | σ_rfx, R ~ N(0, D R D), where D = diag(σ_rfx):
 
 Public API
 ----------
-analyticalRFX   - sample from the exact local posterior, vectorised over B, m, S
-gaussianCeiling - Proposal with analytical local | true globals (noise ceiling)
-gaussianHybrid  - replace local samples of any Proposal with analytical ones
+analytical_rfx   - sample from the exact local posterior, vectorised over B, m, S
+gaussian_ceiling - Proposal with analytical local | true globals (noise ceiling)
+gaussian_hybrid  - replace local samples of any Proposal with analytical ones
 """
 
 import math
@@ -19,20 +19,20 @@ import math
 import torch
 from torch import Tensor
 
-from metabeta.analytical.linalg import _safeSolve
+from metabeta.analytical.linalg import _safe_solve
 from metabeta.utils.results import Proposal
-from metabeta.utils.regularization import corrToLower
+from metabeta.utils.regularization import corr_to_lower
 
 _SIGMA_MIN = 1e-6
 
 
-def _adaptiveDiagonalJitter(Lambda: Tensor, eps: float = 1e-6) -> Tensor:
+def _adaptive_diagonal_jitter(Lambda: Tensor, eps: float = 1e-6) -> Tensor:
     """Scale ridge per random-effect dimension, preserving padded-dim separation."""
     diag = Lambda.diagonal(dim1=-2, dim2=-1).abs().clamp(min=1.0)
     return torch.diag_embed(diag * eps)
 
 
-def _correlationPrecision(
+def _correlation_precision(
     sigma_rfx: Tensor,
     corr_rfx: Tensor | None = None,
     eta_rfx: Tensor | None = None,
@@ -70,7 +70,7 @@ def _correlationPrecision(
     return A.mT @ A
 
 
-def analyticalRFX(
+def analytical_rfx(
     Y: Tensor,
     X: Tensor,
     Z: Tensor,
@@ -109,8 +109,8 @@ def analyticalRFX(
     )
     Lambda = ZtZ.unsqueeze(2) / eps_sq[:, None, :, None, None] + prior_prec
 
-    Lam_j = Lambda + _adaptiveDiagonalJitter(Lambda)
-    mu = _safeSolve(Lam_j, ZtR / eps_sq[:, None, :, None])  # (B, m, S, q)
+    Lam_j = Lambda + _adaptive_diagonal_jitter(Lambda)
+    mu = _safe_solve(Lam_j, ZtR / eps_sq[:, None, :, None])  # (B, m, S, q)
 
     L = torch.linalg.cholesky(Lam_j)
     z = torch.randn(B, m, S, q, device=Y.device, dtype=Y.dtype)
@@ -122,7 +122,7 @@ def analyticalRFX(
     return samples, log_prob
 
 
-def analyticalRFXMoments(
+def analytical_rfx_moments(
     Y: Tensor,
     X: Tensor,
     Z: Tensor,
@@ -134,7 +134,7 @@ def analyticalRFXMoments(
 ) -> tuple[Tensor, Tensor]:
     """Analytical Gaussian local posterior mean and covariance.
 
-    Shapes match analyticalRFX. Returns mean (B,m,S,q) and covariance
+    Shapes match analytical_rfx. Returns mean (B,m,S,q) and covariance
     (B,m,S,q,q), both conditioned on each global sample.
     """
     q = Z.shape[-1]
@@ -157,17 +157,17 @@ def analyticalRFXMoments(
     )
     Lambda = ZtZ.unsqueeze(2) / eps_sq[:, None, :, None, None] + prior_prec
 
-    Lam_j = Lambda + _adaptiveDiagonalJitter(Lambda)
+    Lam_j = Lambda + _adaptive_diagonal_jitter(Lambda)
 
-    mean = _safeSolve(Lam_j, ZtR / eps_sq[:, None, :, None])
+    mean = _safe_solve(Lam_j, ZtR / eps_sq[:, None, :, None])
     eye = torch.eye(q, device=Lam_j.device, dtype=Lam_j.dtype).reshape(
         (1,) * (Lam_j.dim() - 2) + (q, q)
     )
-    covariance = _safeSolve(Lam_j, eye)
+    covariance = _safe_solve(Lam_j, eye)
     return mean, covariance
 
 
-def analyticalBLUPStats(
+def analytical_blup_stats(
     Y: Tensor,
     X: Tensor,
     Z: Tensor,
@@ -185,7 +185,7 @@ def analyticalBLUPStats(
     Returns: mean (B,m,S,q), std (B,m,S,q), lambda_g (B,m,S,q).
     """
     sr = sigma_rfx.clamp(min=_SIGMA_MIN)
-    mu, covariance = analyticalRFXMoments(
+    mu, covariance = analytical_rfx_moments(
         Y,
         X,
         Z,
@@ -203,7 +203,7 @@ def analyticalBLUPStats(
     return mu, blup_std, lambda_g
 
 
-def gaussianCeiling(
+def gaussian_ceiling(
     batch: dict[str, Tensor],
     d_ffx: int,
     d_rfx: int,
@@ -219,7 +219,7 @@ def gaussianCeiling(
     if hasattr(lf, 'item'):
         lf = lf.ravel()[0].item()
     if lf != 0:
-        raise ValueError('gaussianCeiling is only valid for likelihood_family == 0')
+        raise ValueError('gaussian_ceiling is only valid for likelihood_family == 0')
 
     ffx = batch['ffx'][..., :d_ffx]           # (B, d_ffx)
     sigma_rfx = batch['sigma_rfx'][..., :d_rfx]     # (B, d_rfx)
@@ -231,9 +231,9 @@ def gaussianCeiling(
     se_rep = sigma_eps.unsqueeze(1).expand(-1, n_samples)
     corr_rfx = batch.get('corr_rfx')
     eta_rfx = batch.get('eta_rfx')
-    Sigma_rfx_inv = _correlationPrecision(sr_rep, corr_rfx, eta_rfx)
+    Sigma_rfx_inv = _correlation_precision(sr_rep, corr_rfx, eta_rfx)
 
-    samples_l, log_prob_l = analyticalRFX(
+    samples_l, log_prob_l = analytical_rfx(
         batch['y'],
         batch['X'][..., :d_ffx],
         batch['Z'][..., :d_rfx],
@@ -247,7 +247,7 @@ def gaussianCeiling(
     parts_g = [beta_rep, sr_rep, se_rep.unsqueeze(-1)]
     d_corr = d_rfx * (d_rfx - 1) // 2
     if d_corr > 0 and corr_rfx is not None:
-        r_corr = corrToLower(corr_rfx[..., :d_rfx, :d_rfx])
+        r_corr = corr_to_lower(corr_rfx[..., :d_rfx, :d_rfx])
         if eta_rfx is not None:
             r_corr = torch.where(eta_rfx.unsqueeze(-1) > 0, r_corr, torch.zeros_like(r_corr))
         parts_g.append(r_corr.unsqueeze(1).expand(-1, n_samples, -1))
@@ -265,7 +265,7 @@ def gaussianCeiling(
     return Proposal(proposed, has_sigma_eps=True, d_corr=d_corr if len(parts_g) == 4 else 0)
 
 
-def gaussianHybrid(global_proposal: Proposal, batch: dict[str, Tensor]) -> Proposal:
+def gaussian_hybrid(global_proposal: Proposal, batch: dict[str, Tensor]) -> Proposal:
     """Replace local samples of an existing Proposal with analytical Gaussian samples.
 
     The global part (samples and log_prob) is preserved unchanged.
@@ -276,15 +276,15 @@ def gaussianHybrid(global_proposal: Proposal, batch: dict[str, Tensor]) -> Propo
     if hasattr(lf, 'item'):
         lf = lf.ravel()[0].item()
     if lf != 0:
-        raise ValueError('gaussianHybrid is only valid for likelihood_family == 0')
+        raise ValueError('gaussian_hybrid is only valid for likelihood_family == 0')
 
     q = global_proposal.q
     beta = global_proposal.ffx         # (B, S, d_ffx)
     sr = global_proposal.sigma_rfx   # (B, S, q)
     se = global_proposal.sigma_eps   # (B, S)
-    Sigma_rfx_inv = _correlationPrecision(sr, global_proposal.corr_rfx, batch.get('eta_rfx'))
+    Sigma_rfx_inv = _correlation_precision(sr, global_proposal.corr_rfx, batch.get('eta_rfx'))
 
-    samples_l, log_prob_l = analyticalRFX(
+    samples_l, log_prob_l = analytical_rfx(
         batch['y'],
         batch['X'][..., : beta.shape[-1]],
         batch['Z'][..., :q],
@@ -296,8 +296,8 @@ def gaussianHybrid(global_proposal: Proposal, batch: dict[str, Tensor]) -> Propo
     )
 
     # padded groups (no observations) would otherwise receive prior-like draws; keep the
-    # padding convention of collateGrouped / concatProposalsBatch (all-zero) so cached
-    # proposals can be trimmed per chunk (Proposal.resizeGroups)
+    # padding convention of collate_grouped / concat_proposals_batch (all-zero) so cached
+    # proposals can be trimmed per chunk (Proposal.resize_groups)
     mask_m = batch['mask_m'].to(samples_l.dtype)
     samples_l = samples_l * mask_m[:, :, None, None]
     log_prob_l = log_prob_l * mask_m[:, :, None]

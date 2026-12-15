@@ -2,11 +2,11 @@
 
 import torch
 
-from metabeta.evaluation.summary import getSummary
+from metabeta.evaluation.summary import get_summary
 from metabeta.utils.results import Proposal
 
 
-def _twoDatasets() -> tuple[Proposal, dict]:
+def _two_datasets() -> tuple[Proposal, dict]:
     """Two Normal datasets with 2 and 3 groups of 6 rows (d = 2, q = 1), carrying analytical
     statistics, and a proposal of 64 draws."""
     torch.manual_seed(0)
@@ -53,7 +53,7 @@ def _twoDatasets() -> tuple[Proposal, dict]:
 def test_summary_chunks_slice_the_nested_statistics():
     """A batch with stored statistics summarizes one dataset at a time as it does in one
     chunk: each chunk takes its own rows of ``stats``."""
-    proposal, batch = _twoDatasets()
-    whole = getSummary(proposal, batch, dataset_chunk_size=16)
-    single = getSummary(proposal, batch, dataset_chunk_size=1)
+    proposal, batch = _two_datasets()
+    whole = get_summary(proposal, batch, dataset_chunk_size=16)
+    single = get_summary(proposal, batch, dataset_chunk_size=1)
     assert torch.allclose(single.per_dataset.loo_nll, whole.per_dataset.loo_nll)

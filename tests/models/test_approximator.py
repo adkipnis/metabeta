@@ -7,7 +7,7 @@ import torch
 
 from metabeta.models.approximator import Approximator
 from metabeta.utils.dataloader import Dataloader
-from metabeta.utils.config import modelFromYaml
+from metabeta.utils.config import model_from_yaml
 
 
 DATA_PATH = Path('metabeta', 'outputs', 'data', 'tiny-n-toy', 'test.npz')
@@ -29,7 +29,7 @@ def batch() -> dict[str, torch.Tensor]:
 def model() -> Approximator:
     dl = Dataloader(DATA_PATH, batch_size=8)
     model_cfg_path = Path('metabeta', 'configs', 'models', 'tiny.yaml')
-    model_cfg = modelFromYaml(model_cfg_path, dl.dataset.d, dl.dataset.q)
+    model_cfg = model_from_yaml(model_cfg_path, dl.dataset.d, dl.dataset.q)
     return Approximator(model_cfg)
 
 

@@ -133,7 +133,7 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def BambiDefaultPriors(
+def bambi_default_priors(
     X: np.ndarray, y: np.ndarray, y_type: str = 'continuous'
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute bambi-style default Normal priors for fixed effects.
@@ -160,7 +160,7 @@ def BambiDefaultPriors(
     return nu_ffx, tau_ffx
 
 
-def _entropyRatio(ns: np.ndarray) -> float:
+def _entropy_ratio(ns: np.ndarray) -> float:
     ns = ns.astype(float, copy=False)
     if len(ns) <= 1:
         return 1.0
@@ -172,18 +172,18 @@ def _scalar(data: dict, key: str) -> int:
     return int(np.asarray(data[key]).item())
 
 
-def _realYType(data: dict) -> str:
+def _real_y_type(data: dict) -> str:
     if 'y_type' not in data:
         return ''
     value = data['y_type']
     return str(value.item() if np.asarray(value).shape == () else value)
 
 
-def _summaryFromRealFile(path: Path) -> DatasetSummary:
+def _summary_from_real_file(path: Path) -> DatasetSummary:
     with np.load(path, allow_pickle=True) as data:
         ns = np.asarray(data['ns'])
-        y_type_str = _realYType(data)
-        nu_ffx, tau_ffx = BambiDefaultPriors(
+        y_type_str = _real_y_type(data)
+        nu_ffx, tau_ffx = bambi_default_priors(
             np.asarray(data['X']), np.asarray(data['y']), y_type=y_type_str
         )
         columns = np.asarray(data.get('columns', np.array([])))
@@ -198,15 +198,15 @@ def _summaryFromRealFile(path: Path) -> DatasetSummary:
             ns_max=int(ns.max()),
             ns_mean=float(ns.mean()),
             ns_std=float(ns.std()),
-            ns_entropy_ratio=_entropyRatio(ns),
-            y_type=_realYType(data),
+            ns_entropy_ratio=_entropy_ratio(ns),
+            y_type=_real_y_type(data),
             nu_ffx=nu_ffx,
             tau_ffx=tau_ffx,
             columns=columns,
         )
 
 
-def _summaryFromGeneratedArrays(data_id: str, data: dict, i: int) -> DatasetSummary:
+def _summary_from_generated_arrays(data_id: str, data: dict, i: int) -> DatasetSummary:
     m = int(data['m'][i])
     ns = np.asarray(data['ns'][i, :m])
     return DatasetSummary(
@@ -220,11 +220,11 @@ def _summaryFromGeneratedArrays(data_id: str, data: dict, i: int) -> DatasetSumm
         ns_max=int(ns.max()),
         ns_mean=float(ns.mean()),
         ns_std=float(ns.std()),
-        ns_entropy_ratio=_entropyRatio(ns),
+        ns_entropy_ratio=_entropy_ratio(ns),
     )
 
 
-def _standardizedCondition(X: np.ndarray) -> float:
+def _standardized_condition(X: np.ndarray) -> float:
     """Condition number after dropping constant columns and standardizing scale."""
     std = np.nanstd(X, axis=0)
     keep = np.isfinite(std) & (std > 1e-12)
@@ -239,7 +239,7 @@ def _standardizedCondition(X: np.ndarray) -> float:
         return float('inf')
 
 
-def _designSummary(
+def _design_summary(
     source: str,
     name: str,
     X: np.ndarray,
@@ -273,30 +273,30 @@ def _designSummary(
         n=int(len(X)),
         x_rank=rank,
         x_rank_gap=d - rank,
-        x_condition=_standardizedCondition(X),
+        x_condition=_standardized_condition(X),
         min_group_z_rank=min_group_z_rank,
         min_group_z_df=min_group_z_df,
     )
 
 
-def CollectReal(test_dir: Path, y_type: str) -> list[DatasetSummary]:
+def collect_real(test_dir: Path, y_type: str) -> list[DatasetSummary]:
     rows = []
     for path in sorted(test_dir.glob('*.npz')):
-        row = _summaryFromRealFile(path)
+        row = _summary_from_real_file(path)
         if y_type == 'all' or row.y_type == y_type:
             rows.append(row)
     return rows
 
 
-def CollectRealDesign(test_dir: Path, y_type: str) -> list[DesignSummary]:
+def collect_real_design(test_dir: Path, y_type: str) -> list[DesignSummary]:
     rows = []
     for path in sorted(test_dir.glob('*.npz')):
         with np.load(path, allow_pickle=True) as data:
-            if y_type != 'all' and _realYType(data) != y_type:
+            if y_type != 'all' and _real_y_type(data) != y_type:
                 continue
             X = np.column_stack([np.ones(_scalar(data, 'n')), np.asarray(data['X'])])
             rows.append(
-                _designSummary(
+                _design_summary(
                     source='real',
                     name=path.stem,
                     X=X,
@@ -308,7 +308,7 @@ def CollectRealDesign(test_dir: Path, y_type: str) -> list[DesignSummary]:
     return rows
 
 
-def _generatedPaths(data_id: str, glob_patterns: list[str], max_files: int) -> list[Path]:
+def _generated_paths(data_id: str, glob_patterns: list[str], max_files: int) -> list[Path]:
     seen: set[Path] = set()
     paths: list[Path] = []
     for pattern in glob_patterns:
@@ -322,21 +322,21 @@ def _generatedPaths(data_id: str, glob_patterns: list[str], max_files: int) -> l
     return paths
 
 
-def CollectGenerated(
+def collect_generated(
     data_ids: Iterable[str], glob_pattern: str, max_files: int
 ) -> list[DatasetSummary]:
     rows = []
     for data_id in data_ids:
-        for path in _generatedPaths(data_id, glob_pattern, max_files):
+        for path in _generated_paths(data_id, glob_pattern, max_files):
             with np.load(path, allow_pickle=True) as data:
                 batch = {k: data[k] for k in data.files if k in ('d', 'q', 'm', 'n', 'ns')}
             rows.extend(
-                _summaryFromGeneratedArrays(data_id, batch, i) for i in range(len(batch['n']))
+                _summary_from_generated_arrays(data_id, batch, i) for i in range(len(batch['n']))
             )
     return rows
 
 
-def CollectGeneratedDesign(
+def collect_generated_design(
     data_ids: Iterable[str],
     glob_pattern: str,
     max_files: int,
@@ -346,7 +346,7 @@ def CollectGeneratedDesign(
     rows = []
     rng = np.random.default_rng(seed)
     for data_id in data_ids:
-        for path in _generatedPaths(data_id, glob_pattern, max_files):
+        for path in _generated_paths(data_id, glob_pattern, max_files):
             with np.load(path, allow_pickle=True) as data:
                 n_batch = len(data['n'])
                 if max_rows_per_file > 0 and n_batch > max_rows_per_file:
@@ -361,7 +361,7 @@ def CollectGeneratedDesign(
                     d = int(data['d'][i])
                     q = int(data['q'][i])
                     rows.append(
-                        _designSummary(
+                        _design_summary(
                             source=data_id,
                             name=f'{data_id}:{path.stem}:{i}',
                             X=X_all[i, :n, :d],
@@ -374,7 +374,7 @@ def CollectGeneratedDesign(
     return rows
 
 
-def CollectGeneratedParams(
+def collect_generated_params(
     data_ids: Iterable[str], glob_pattern: str, max_files: int
 ) -> dict[str, np.ndarray]:
     out: dict[str, list[float]] = {
@@ -388,7 +388,7 @@ def CollectGeneratedParams(
     }
 
     for data_id in data_ids:
-        for path in _generatedPaths(data_id, glob_pattern, max_files):
+        for path in _generated_paths(data_id, glob_pattern, max_files):
             with np.load(path, allow_pickle=True) as data:
                 q_arr = data['q'].astype(int)
                 m_arr = data['m'].astype(int)
@@ -416,7 +416,7 @@ def _quantiles(values: np.ndarray) -> str:
     return ' '.join(f'{q:>8.2f}' for q in qs)
 
 
-def _safeCorr(x: np.ndarray, y: np.ndarray) -> float:
+def _safe_corr(x: np.ndarray, y: np.ndarray) -> float:
     if len(x) < 2 or np.std(x) < 1e-12 or np.std(y) < 1e-12:
         return float('nan')
     return float(np.corrcoef(x, y)[0, 1])
@@ -426,7 +426,7 @@ def _finite(values: np.ndarray) -> np.ndarray:
     return values[np.isfinite(values)]
 
 
-def PrintRows(rows: list[DatasetSummary]) -> None:
+def print_rows(rows: list[DatasetSummary]) -> None:
     header = (
         f"{'dataset':<32} {'d':>3} {'m':>5} {'n':>7}"
         f"  {'n/m':>7} {'ns_min':>6} {'ns_max':>6} {'H_ratio':>7}"
@@ -441,7 +441,7 @@ def PrintRows(rows: list[DatasetSummary]) -> None:
         )
 
 
-def PrintDistributionSummary(label: str, rows: list[DatasetSummary]) -> None:
+def print_distribution_summary(label: str, rows: list[DatasetSummary]) -> None:
     if not rows:
         print(f'\n{label}: no rows')
         return
@@ -463,11 +463,11 @@ def PrintDistributionSummary(label: str, rows: list[DatasetSummary]) -> None:
     log_m = np.log10(np.array([r.m for r in rows], dtype=float))
     log_n = np.log10(np.array([r.n for r in rows], dtype=float))
     log_npg = np.log10(np.array([r.mean_group_size for r in rows], dtype=float))
-    print(f'corr(log m, log n)       { _safeCorr(log_m, log_n):>8.3f}')
-    print(f'corr(log m, log n/m)     { _safeCorr(log_m, log_npg):>8.3f}')
+    print(f'corr(log m, log n)       { _safe_corr(log_m, log_n):>8.3f}')
+    print(f'corr(log m, log n/m)     { _safe_corr(log_m, log_npg):>8.3f}')
 
 
-def PrintDesignSummary(label: str, rows: list[DesignSummary]) -> None:
+def print_design_summary(label: str, rows: list[DesignSummary]) -> None:
     if not rows:
         print(f'\n{label}: no design rows')
         return
@@ -512,7 +512,7 @@ def PrintDesignSummary(label: str, rows: list[DesignSummary]) -> None:
                 break
 
 
-def PrintGeneratedParameterSummary(params: dict[str, np.ndarray]) -> None:
+def print_generated_parameter_summary(params: dict[str, np.ndarray]) -> None:
     print('\n--- generated parameter and df coverage ---')
     print(f"{'metric':<18} {'min':>8} {'p25':>8} {'p50':>8} {'p75':>8} {'p95':>8} {'max':>8}")
     for name, values in params.items():
@@ -528,11 +528,11 @@ def PrintGeneratedParameterSummary(params: dict[str, np.ndarray]) -> None:
         print(f'within_df_min < 2        {int(np.sum(within < 2)):>8}/{len(within)}')
 
 
-def PrintRealOutcomeSummary(test_dir: Path) -> None:
+def print_real_outcome_summary(test_dir: Path) -> None:
     rows = []
     for path in sorted(test_dir.glob('*.npz')):
         with np.load(path, allow_pickle=True) as data:
-            y_type = _realYType(data)
+            y_type = _real_y_type(data)
             y = np.asarray(data['y'])
             row = {
                 'name': path.stem,
@@ -567,7 +567,7 @@ def PrintRealOutcomeSummary(test_dir: Path) -> None:
         print(f'count var/mean            {_quantiles(over)}')
 
 
-def PrintCoverage(real_rows: list[DatasetSummary], generated_rows: list[DatasetSummary]) -> None:
+def print_coverage(real_rows: list[DatasetSummary], generated_rows: list[DatasetSummary]) -> None:
     if not real_rows or not generated_rows:
         return
 
@@ -591,7 +591,7 @@ def PrintCoverage(real_rows: list[DatasetSummary], generated_rows: list[DatasetS
         print(f'  {r.name}: d={r.d}, m={r.m}, n={r.n}, ns_max={r.ns_max} ({", ".join(reasons)})')
 
 
-def PrintPriorSummary(rows: list[DatasetSummary]) -> None:
+def print_prior_summary(rows: list[DatasetSummary]) -> None:
     print('\n--- Bambi default prior parameters (nu_ffx, tau_ffx) ---')
     for r in rows:
         if r.nu_ffx is None or r.tau_ffx is None:
@@ -659,21 +659,21 @@ def Plot(
 
 def main() -> None:
     args = setup()
-    real_rows = CollectReal(args.test_dir, y_type=args.y_type)
-    real_design_rows = CollectRealDesign(args.test_dir, y_type=args.y_type)
-    generated_rows = CollectGenerated(
+    real_rows = collect_real(args.test_dir, y_type=args.y_type)
+    real_design_rows = collect_real_design(args.test_dir, y_type=args.y_type)
+    generated_rows = collect_generated(
         args.generated_data_ids,
         glob_pattern=args.generated_glob,
         max_files=args.max_generated_files,
     )
-    generated_design_rows = CollectGeneratedDesign(
+    generated_design_rows = collect_generated_design(
         args.generated_data_ids,
         glob_pattern=args.generated_glob,
         max_files=args.max_generated_design_files,
         max_rows_per_file=args.max_generated_design_rows,
         seed=args.design_seed,
     )
-    generated_params = CollectGeneratedParams(
+    generated_params = collect_generated_params(
         args.generated_data_ids,
         glob_pattern=args.generated_glob,
         max_files=args.max_generated_files,
@@ -681,15 +681,15 @@ def main() -> None:
 
     print(f'Real test directory: {args.test_dir}')
     print(f'Real y_type filter: {args.y_type}')
-    PrintRows(real_rows)
-    PrintDistributionSummary('real test pool', real_rows)
-    PrintDistributionSummary('generated training pool', generated_rows)
-    PrintCoverage(real_rows, generated_rows)
-    PrintDesignSummary('real test pool', real_design_rows)
-    PrintDesignSummary('generated training sample', generated_design_rows)
-    PrintGeneratedParameterSummary(generated_params)
-    PrintRealOutcomeSummary(args.test_dir)
-    PrintPriorSummary(real_rows)
+    print_rows(real_rows)
+    print_distribution_summary('real test pool', real_rows)
+    print_distribution_summary('generated training pool', generated_rows)
+    print_coverage(real_rows, generated_rows)
+    print_design_summary('real test pool', real_design_rows)
+    print_design_summary('generated training sample', generated_design_rows)
+    print_generated_parameter_summary(generated_params)
+    print_real_outcome_summary(args.test_dir)
+    print_prior_summary(real_rows)
 
     if not args.no_plots:
         Plot(real_rows, generated_rows, args.outdir)

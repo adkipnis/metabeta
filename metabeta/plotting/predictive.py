@@ -8,20 +8,20 @@ from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 
 from metabeta.evaluation.predictive import (
-    posteriorPredictiveSample,
-    ppcICC,
-    ppcWithinGroupSD,
-    ppcBetweenGroupSD,
-    intervalCheck,
+    posterior_predictive_sample,
+    ppc_icc,
+    ppc_within_group_sd,
+    ppc_between_group_sd,
+    interval_check,
 )
-from metabeta.utils.plot import DPI, niceify, savePlot
+from metabeta.utils.plot import DPI, niceify, save_plot
 
 
-def toNumpy(t: torch.Tensor) -> np.ndarray:
+def to_numpy(t: torch.Tensor) -> np.ndarray:
     return t.detach().cpu().numpy()
 
 
-def _ppDensity(
+def _pp_density(
     ax: Axes,
     y_obs_tensor: torch.Tensor,  # (m, n)
     y_rep_tensor: torch.Tensor,  # (m, n, s)
@@ -33,9 +33,9 @@ def _ppDensity(
     y_prior_tensor: torch.Tensor | None = None,  # (m, n, s)
 ) -> None:
     assert n_use <= y_rep_tensor.shape[-1], 'not enough samples'
-    mask_n = toNumpy(mask_n_tensor)
-    y_obs = toNumpy(y_obs_tensor)[mask_n]
-    y_rep = toNumpy(y_rep_tensor)[mask_n]
+    mask_n = to_numpy(mask_n_tensor)
+    y_obs = to_numpy(y_obs_tensor)[mask_n]
+    y_rep = to_numpy(y_rep_tensor)[mask_n]
 
     # shared grid from observed + replicated support (prior is clipped to this range)
     pooled = np.concatenate([y_obs, y_rep.reshape(-1)])
@@ -47,7 +47,7 @@ def _ppDensity(
     # prior predictive KDEs (drawn first so posterior/observed appear on top)
     if y_prior_tensor is not None:
         assert n_use <= y_prior_tensor.shape[-1], 'not enough prior samples'
-        y_prior = toNumpy(y_prior_tensor)[mask_n]
+        y_prior = to_numpy(y_prior_tensor)[mask_n]
         s_prior = y_prior.shape[1]
         idx_prior = np.linspace(0, s_prior - 1, num=n_use, dtype=int)
         prior_kdes = [gaussian_kde(y_prior[..., j])(x) for j in idx_prior]
@@ -94,7 +94,7 @@ def _ppDensity(
     niceify(ax, info)
 
 
-def plotPPD(
+def plot_ppd(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     plot_dir: Path | None = None,
@@ -104,10 +104,10 @@ def plotPPD(
 ) -> None:
     y_obs = data['y']
     assert max(indices) < len(y_obs), 'dataset indices out of bounds'
-    y_rep = posteriorPredictiveSample(pp, data)
-    y_prior_rep = posteriorPredictiveSample(pp_prior, data) if pp_prior is not None else None
+    y_rep = posterior_predictive_sample(pp, data)
+    y_prior_rep = posterior_predictive_sample(pp_prior, data) if pp_prior is not None else None
     mask_n = data['mask_n']
-    # the default dpi on screen: savePlot applies DPI to files
+    # the default dpi on screen: save_plot applies DPI to files
     fig, axs = plt.subplots(figsize=(6 * len(indices), 6), ncols=len(indices))
     # subplots(ncols=1) returns a bare Axes, not an array
     if len(indices) == 1:
@@ -117,7 +117,7 @@ def plotPPD(
     # plot posterior predictive densities for {indices} datasets
     for plot_idx, i in enumerate(indices):
         y_prior_i = y_prior_rep[i] if y_prior_rep is not None else None
-        _ppDensity(
+        _pp_density(
             axs[plot_idx], y_obs[i], y_rep[i], mask_n[i], left=first, y_prior_tensor=y_prior_i
         )
         first = False
@@ -129,7 +129,7 @@ def plotPPD(
 
     # store
     if plot_dir is not None:
-        savePlot(plot_dir, 'posterior_predictive_densities', epoch=epoch)
+        save_plot(plot_dir, 'posterior_predictive_densities', epoch=epoch)
     plt.show()
     plt.close(fig)
 
@@ -142,10 +142,10 @@ def _PPCintervals(
     legend: bool = True,
 ) -> None:
     # prepare
-    t_obs = toNumpy(t_obs_tensor)
-    lo = toNumpy(res['lo'])
-    hi = toNumpy(res['hi'])
-    outside = toNumpy(res['outside'])
+    t_obs = to_numpy(t_obs_tensor)
+    lo = to_numpy(res['lo'])
+    hi = to_numpy(res['hi'])
+    outside = to_numpy(res['outside'])
     stats = {'Outside': res['outside_rate'].item() * 100}
 
     # plot ordered T_obs and PPI
@@ -180,32 +180,32 @@ def _PPCintervals(
     niceify(ax, info)
 
 
-def plotPPC(
+def plot_ppc(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     plot_dir: Path | None = None,
     epoch: int | None = None,
 ) -> None:
     y_obs = data['y'].unsqueeze(-1)
-    y_rep = posteriorPredictiveSample(pp, data)
+    y_rep = posterior_predictive_sample(pp, data)
     fig, axs = plt.subplots(figsize=(6 * 3, 6), ncols=3, dpi=DPI)
 
     # within group SD
-    sd_within_rep = ppcWithinGroupSD(y_rep, data)
-    sd_within_obs = ppcWithinGroupSD(y_obs, data).squeeze(-1)
-    sd_within_res = intervalCheck(sd_within_obs, sd_within_rep)
+    sd_within_rep = ppc_within_group_sd(y_rep, data)
+    sd_within_obs = ppc_within_group_sd(y_obs, data).squeeze(-1)
+    sd_within_res = interval_check(sd_within_obs, sd_within_rep)
     _PPCintervals(axs[0], sd_within_obs, sd_within_res, 'Within Group SD', legend=True)
 
     # between group SD
-    sd_between_rep = ppcBetweenGroupSD(y_rep, data)
-    sd_between_obs = ppcBetweenGroupSD(y_obs, data).squeeze(-1)
-    sd_between_res = intervalCheck(sd_between_obs, sd_between_rep)
+    sd_between_rep = ppc_between_group_sd(y_rep, data)
+    sd_between_obs = ppc_between_group_sd(y_obs, data).squeeze(-1)
+    sd_between_res = interval_check(sd_between_obs, sd_between_rep)
     _PPCintervals(axs[1], sd_between_obs, sd_between_res, 'Between Group SD', legend=False)
 
     # ICC
-    icc_rep = ppcICC(sd_between_rep, sd_within_rep)
-    icc_obs = ppcICC(sd_between_obs, sd_within_obs)
-    icc_res = intervalCheck(icc_obs, icc_rep)
+    icc_rep = ppc_icc(sd_between_rep, sd_within_rep)
+    icc_obs = ppc_icc(sd_between_obs, sd_within_obs)
+    icc_res = interval_check(icc_obs, icc_rep)
     _PPCintervals(axs[2], icc_obs, icc_res, 'Intra-Class Correlation', legend=False)
 
     # format
@@ -215,6 +215,6 @@ def plotPPC(
 
     # store
     if plot_dir is not None:
-        savePlot(plot_dir, 'posterior_predictive_checks', epoch=epoch)
+        save_plot(plot_dir, 'posterior_predictive_checks', epoch=epoch)
     plt.show()
     plt.close(fig)

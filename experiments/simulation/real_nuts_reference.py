@@ -16,8 +16,8 @@ from pathlib import Path
 import numpy as np
 
 from metabeta.simulation.fit import Fitter
-from metabeta.simulation.prior import bambiDefaultPriors
-from metabeta.utils.evaluation import nutsConverged
+from metabeta.simulation.prior import bambi_default_priors
+from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.experiments import DATA_DIR, PREPROCESSED_DATA_DIR
 from metabeta.utils.padding import aggregate
 
@@ -49,14 +49,14 @@ def _scalar(data, key: str) -> int:
     return int(np.asarray(data[key]).item())
 
 
-def _yType(data) -> str:
+def _infer_y_type(data) -> str:
     value = data['y_type']
     return str(value.item() if np.asarray(value).shape == () else value)
 
 
-def _datasetFromRealFile(path: Path, y_type: str, q: int) -> dict[str, np.ndarray] | None:
+def _dataset_from_real_file(path: Path, y_type: str, q: int) -> dict[str, np.ndarray] | None:
     with np.load(path, allow_pickle=True) as data:
-        if _yType(data) != y_type:
+        if _infer_y_type(data) != y_type:
             return None
 
         X_raw = np.asarray(data['X'], dtype=np.float64)
@@ -66,7 +66,7 @@ def _datasetFromRealFile(path: Path, y_type: str, q: int) -> dict[str, np.ndarra
         m = _scalar(data, 'm')
         q_i = min(q, d)
         family = _Y_TYPE_TO_FAMILY[y_type]
-        hyper = bambiDefaultPriors(d, q_i, likelihood_family=family)
+        hyper = bambi_default_priors(d, q_i, likelihood_family=family)
         X = np.column_stack([np.ones(n, dtype=np.float64), X_raw])
         ns = np.asarray(data['ns'], dtype=np.int64)
         groups = np.asarray(data['groups'], dtype=np.int64)
@@ -93,10 +93,10 @@ def _datasetFromRealFile(path: Path, y_type: str, q: int) -> dict[str, np.ndarra
     return out
 
 
-def makeBatch(test_dir: Path, y_type: str, q: int) -> dict[str, np.ndarray]:
+def make_batch(test_dir: Path, y_type: str, q: int) -> dict[str, np.ndarray]:
     datasets = []
     for path in sorted(test_dir.glob('*.npz')):
-        ds = _datasetFromRealFile(path, y_type=y_type, q=q)
+        ds = _dataset_from_real_file(path, y_type=y_type, q=q)
         if ds is not None:
             datasets.append(ds)
     if not datasets:
@@ -104,7 +104,7 @@ def makeBatch(test_dir: Path, y_type: str, q: int) -> dict[str, np.ndarray]:
     return aggregate(datasets)
 
 
-def _fitCfg(args: argparse.Namespace, idx: int) -> argparse.Namespace:
+def _fit_cfg(args: argparse.Namespace, idx: int) -> argparse.Namespace:
     return argparse.Namespace(
         data_id=args.data_id,
         idx=idx,
@@ -117,8 +117,8 @@ def _fitCfg(args: argparse.Namespace, idx: int) -> argparse.Namespace:
     )
 
 
-def _summarizeConvergence(batch: dict[str, np.ndarray], tag: str) -> None:
-    mask = nutsConverged(batch, tag)
+def _summarize_convergence(batch: dict[str, np.ndarray], tag: str) -> None:
+    mask = nuts_converged(batch, tag)
     names = batch.get('source', np.array([str(i) for i in range(len(batch['n']))]))
     print(f'NUTS convergence: {int(mask.sum())} / {len(mask)}')
     failed = np.asarray(names)[~mask]
@@ -133,7 +133,7 @@ def main() -> None:
     batch_path = outdir / 'test.npz'
 
     if args.force or not batch_path.exists():
-        batch = makeBatch(args.test_dir, y_type=args.y_type, q=args.q)
+        batch = make_batch(args.test_dir, y_type=args.y_type, q=args.q)
         np.savez_compressed(batch_path, **batch, allow_pickle=True)
         print(f'Wrote real-data batch to {batch_path} ({len(batch["n"])} datasets)')
     else:
@@ -142,18 +142,18 @@ def main() -> None:
         print(f'Using existing real-data batch {batch_path} ({len(batch["n"])} datasets)')
 
     for idx in range(len(batch['n'])):
-        cfg = _fitCfg(args, idx=idx)
+        cfg = _fit_cfg(args, idx=idx)
         fitter = Fitter(cfg, srcdir=DATA_DIR)
         (tag,) = fitter.tags
-        if fitter.outPath(tag).exists() and not args.force:
-            print(f'Skipping existing fit {fitter.outPath(tag)}')
+        if fitter.out_path(tag).exists() and not args.force:
+            print(f'Skipping existing fit {fitter.out_path(tag)}')
             continue
         fitter.go()
 
-    fitter0 = Fitter(_fitCfg(args, idx=0), srcdir=DATA_DIR)
+    fitter0 = Fitter(_fit_cfg(args, idx=0), srcdir=DATA_DIR)
     (tag,) = fitter0.tags
     fitter0.reintegrate()
-    _summarizeConvergence({**batch, **fitter0._aggregate(tag)}, tag)
+    _summarize_convergence({**batch, **fitter0._aggregate(tag)}, tag)
 
 
 if __name__ == '__main__':

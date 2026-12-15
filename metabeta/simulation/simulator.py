@@ -1,10 +1,10 @@
 import logging
 from dataclasses import dataclass
 import numpy as np
-from metabeta.utils.preprocessing import transformPredictors
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.preprocessing import transform_predictors
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.families import (
-    simulateYNp,
+    simulate_y_np,
     BERNOULLI_ETA_ABS_MAX,
     BERNOULLI_REROLL_EXTREME_FRACTION_MAX,
     BERNOULLI_REROLL_MAX_ATTEMPTS,
@@ -18,7 +18,7 @@ from metabeta.utils.families import (
     POISSON_LP_SD_CAP_HIGH,
 )
 from metabeta.simulation import Prior, Synthesizer, Scammer, Emulator
-from metabeta.plotting import plotDataset
+from metabeta.plotting import plot_dataset
 
 SCALE_PARAMS = {'ffx', 'sigma_rfx', 'sigma_eps', 'rfx'}
 SCALE_HYPERPARAMS = {'nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps'}
@@ -31,7 +31,7 @@ NORMAL_R2_CAP_MAX = 0.95
 logger = logging.getLogger(__name__)
 
 
-def linearPredictor(
+def linear_predictor(
     parameters: dict[str, np.ndarray],
     observations: dict[str, np.ndarray],
 ) -> np.ndarray:
@@ -53,8 +53,8 @@ def simulate(
 ) -> np.ndarray:
     """draw y given X and theta for a single dataset"""
     sigma_eps = float(parameters.get('sigma_eps', 0.0))
-    eta = linearPredictor(parameters, observations)
-    return simulateYNp(rng, eta, sigma_eps, likelihood_family)
+    eta = linear_predictor(parameters, observations)
+    return simulate_y_np(rng, eta, sigma_eps, likelihood_family)
 
 
 @dataclass
@@ -76,7 +76,7 @@ class Simulator:
         return len(self.ns)
 
     @staticmethod
-    def _poissonClipFraction(
+    def _poisson_clip_fraction(
         params: dict[str, np.ndarray],
         observations: dict[str, np.ndarray],
     ) -> float:
@@ -90,17 +90,17 @@ class Simulator:
         return float(np.mean(eta > POISSON_ETA_CLIP_MAX))
 
     @staticmethod
-    def _bernoulliExtremeEtaFraction(
+    def _bernoulli_extreme_eta_fraction(
         params: dict[str, np.ndarray],
         observations: dict[str, np.ndarray],
     ) -> float:
-        eta = linearPredictor(params, observations)
+        eta = linear_predictor(params, observations)
         return float(np.mean(np.abs(eta) > BERNOULLI_ETA_ABS_MAX))
 
-    def _sampleBernoulliLpCap(self) -> float:
+    def _sample_bernoulli_lp_cap(self) -> float:
         return float(self.rng.uniform(BERNOULLI_LP_SD_CAP_LOW, BERNOULLI_LP_SD_CAP_HIGH))
 
-    def _calibrateBernoulliEtaScale(
+    def _calibrate_bernoulli_eta_scale(
         self,
         params: dict[str, np.ndarray],
         hyperparams: dict[str, np.ndarray],
@@ -111,11 +111,11 @@ class Simulator:
         Keeps stored hyperparams coherent with the rescaled parameters so that
         the NPE sees a consistent prior context after calibration.
         """
-        eta = linearPredictor(params, observations)
+        eta = linear_predictor(params, observations)
         eta_sd = float(np.std(eta))
         if eta_sd <= 1e-12:
             return params, hyperparams
-        cap = self._sampleBernoulliLpCap()
+        cap = self._sample_bernoulli_lp_cap()
         if eta_sd <= cap:
             return params, hyperparams
         scale = cap / eta_sd
@@ -125,10 +125,10 @@ class Simulator:
         }
         return params, hyperparams
 
-    def _samplePoissonLpCap(self) -> float:
+    def _sample_poisson_lp_cap(self) -> float:
         return float(self.rng.uniform(POISSON_LP_SD_CAP_LOW, POISSON_LP_SD_CAP_HIGH))
 
-    def _calibratePoissonEtaScale(
+    def _calibrate_poisson_eta_scale(
         self,
         params: dict[str, np.ndarray],
         hyperparams: dict[str, np.ndarray],
@@ -139,11 +139,11 @@ class Simulator:
         Keeps stored hyperparams coherent with the rescaled parameters so that
         the NPE sees a consistent prior context after calibration.
         """
-        eta = linearPredictor(params, observations)
+        eta = linear_predictor(params, observations)
         eta_sd = float(np.std(eta))
         if eta_sd <= 1e-12:
             return params, hyperparams
-        cap = self._samplePoissonLpCap()
+        cap = self._sample_poisson_lp_cap()
         if eta_sd <= cap:
             return params, hyperparams
         scale = cap / eta_sd
@@ -153,7 +153,7 @@ class Simulator:
         }
         return params, hyperparams
 
-    def _sampleNormalR2Cap(self) -> float:
+    def _sample_normal_r2_cap(self) -> float:
         ffx_covariates = max(self.d - 1, 0)
         rfx_slopes = max(self.q - 1, 0)
         mean = (
@@ -164,20 +164,20 @@ class Simulator:
         cap = self.rng.normal(mean, NORMAL_R2_CAP_SD)
         return float(np.clip(cap, NORMAL_R2_CAP_MIN, NORMAL_R2_CAP_MAX))
 
-    def _calibrateNormalResidualShare(
+    def _calibrate_normal_residual_share(
         self,
         params: dict[str, np.ndarray],
         hyperparams: dict[str, np.ndarray],
         observations: dict[str, np.ndarray],
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-        eta = linearPredictor(params, observations)
+        eta = linear_predictor(params, observations)
         signal_var = float(np.var(eta))
         if signal_var <= 1e-12:
             return params, hyperparams
 
         sigma_eps = max(float(params['sigma_eps']), 1e-8)
         expected_r2 = signal_var / (signal_var + sigma_eps**2)
-        r2_cap = self._sampleNormalR2Cap()
+        r2_cap = self._sample_normal_r2_cap()
         if expected_r2 <= r2_cap:
             return params, hyperparams
 
@@ -195,7 +195,9 @@ class Simulator:
 
         # sample and standardize observations
         obs = self.design.sample(self.d, self.ns)
-        obs['X'] = transformPredictors(obs['X'], axis=0, exclude_binary=True, transform_counts=True)
+        obs['X'] = transform_predictors(
+            obs['X'], axis=0, exclude_binary=True, transform_counts=True
+        )
         if likelihood_family == 2 and obs['X'].shape[-1] > 1:
             obs['X'][:, 1:] = np.clip(obs['X'][:, 1:], -POISSON_X_CLIP_ABS, POISSON_X_CLIP_ABS)
         if 'ns' in obs:  # in case of update through Emulator
@@ -209,14 +211,14 @@ class Simulator:
         params = self.prior.sample(self.m)
         hyperparams = dict(self.prior.hyperparams)
         if likelihood_family == 2:
-            clip_fraction = self._poissonClipFraction(params, obs)
+            clip_fraction = self._poisson_clip_fraction(params, obs)
             attempts = 1
             while (
                 clip_fraction > POISSON_REROLL_CLIP_FRACTION_MAX
                 and attempts < POISSON_REROLL_MAX_ATTEMPTS
             ):
                 params = self.prior.sample(self.m)
-                clip_fraction = self._poissonClipFraction(params, obs)
+                clip_fraction = self._poisson_clip_fraction(params, obs)
                 attempts += 1
             if clip_fraction > POISSON_REROLL_CLIP_FRACTION_MAX:
                 logger.warning(
@@ -229,16 +231,16 @@ class Simulator:
                     attempts,
                     POISSON_REROLL_MAX_ATTEMPTS,
                 )
-            params, hyperparams = self._calibratePoissonEtaScale(params, hyperparams, obs)
+            params, hyperparams = self._calibrate_poisson_eta_scale(params, hyperparams, obs)
         elif likelihood_family == 1:
-            extreme_fraction = self._bernoulliExtremeEtaFraction(params, obs)
+            extreme_fraction = self._bernoulli_extreme_eta_fraction(params, obs)
             attempts = 1
             while (
                 extreme_fraction > BERNOULLI_REROLL_EXTREME_FRACTION_MAX
                 and attempts < BERNOULLI_REROLL_MAX_ATTEMPTS
             ):
                 params = self.prior.sample(self.m)
-                extreme_fraction = self._bernoulliExtremeEtaFraction(params, obs)
+                extreme_fraction = self._bernoulli_extreme_eta_fraction(params, obs)
                 attempts += 1
             if extreme_fraction > BERNOULLI_REROLL_EXTREME_FRACTION_MAX:
                 logger.warning(
@@ -251,15 +253,15 @@ class Simulator:
                     attempts,
                     BERNOULLI_REROLL_MAX_ATTEMPTS,
                 )
-            params, hyperparams = self._calibrateBernoulliEtaScale(params, hyperparams, obs)
+            params, hyperparams = self._calibrate_bernoulli_eta_scale(params, hyperparams, obs)
         elif likelihood_family == 0:
-            params, hyperparams = self._calibrateNormalResidualShare(params, hyperparams, obs)
+            params, hyperparams = self._calibrate_normal_residual_share(params, hyperparams, obs)
 
         # sample outcomes
         y = simulate(self.rng, params, obs, likelihood_family)
 
         # normalize to unit SD (continuous likelihoods only)
-        if hasSigmaEps(likelihood_family):
+        if has_sigma_eps(likelihood_family):
             sd = max(y.std(0), 1e-6)
             y /= sd
             params = {k: v / sd if k in SCALE_PARAMS else v for k, v in params.items()}
@@ -273,7 +275,7 @@ class Simulator:
         if self.plot:
             data = np.concatenate([y[:, None], obs['X'][:, 1:]], axis=-1)
             names = ['y'] + [f'x{j}' for j in range(1, self.d)]
-            plotDataset(data, names)
+            plot_dataset(data, names)
 
         # bundle
         out = {
@@ -293,7 +295,7 @@ class Simulator:
             # miscellanious
             'sd_y': sd,
         }
-        if hasSigmaEps(likelihood_family):
+        if has_sigma_eps(likelihood_family):
             out['r_squared'] = 1 - params['sigma_eps'] ** 2
 
         # package scalars as numpy arrays
@@ -305,7 +307,7 @@ class Simulator:
 
 # -----------------------------------------------------------------------------
 if __name__ == '__main__':
-    from metabeta.utils.sampling import sampleCounts
+    from metabeta.utils.sampling import sample_counts
     from metabeta.simulation import hypersample
 
     # set seed
@@ -317,7 +319,7 @@ if __name__ == '__main__':
     m = 5
     d = 3
     q = 2
-    ns = sampleCounts(rng, n, m)
+    ns = sample_counts(rng, n, m)
 
     # sample parameters
     hyperparams = hypersample(rng, d, q)

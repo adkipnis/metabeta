@@ -33,44 +33,44 @@ import numpy as np
 import torch
 from matplotlib import pyplot as plt
 
-from metabeta.utils.dataloader import subsetBatch
-from metabeta.utils.device import setDevice
-from metabeta.utils.evaluation import nutsConverged, referenceConverged, subsetProposal
+from metabeta.utils.dataloader import subset_batch
+from metabeta.utils.device import set_device
+from metabeta.utils.evaluation import nuts_converged, reference_converged, subset_proposal
 from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, RESULTS_DIR
-from metabeta.utils.fits import REFERENCE_TAG, fitPath
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.plot import DPI, savePlot
+from metabeta.utils.fits import REFERENCE_TAG, fit_path
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.plot import DPI, save_plot
 from metabeta.utils.posterior_eval import (
     fit2proposal,
-    fitBatchMask,
-    loadModel,
-    loadOrComputeSummary,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
-    validMethods,
+    fit_batch_mask,
+    load_model,
+    load_or_compute_summary,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
+    valid_methods,
 )
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 from oracle_posterior import (  # noqa: E402
-    _capFull,
-    flattenActiveParams,
-    loadRegimeBatch,
-    methodFitBatch,
+    _cap_full,
+    flatten_active_params,
+    load_regime_batch,
+    method_fit_batch,
 )
-from real_posterior import computeCorr, computeRankMAD, computeSigmaRatio  # noqa: E402
+from real_posterior import compute_corr, compute_rank_mad, compute_sigma_ratio  # noqa: E402
 from runtimes import (
     FAMILY_NAMES,
     MB_DEFAULT,
     MB_FLOW,
-    cachePath,
-    collectCell,
-    loadCache,
+    cache_path,
+    collect_cell,
+    load_cache,
 )  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ AGREEMENT = ('r', 'sigma_ratio', 'rank_mad')
 class CurveExperiment:
     def __init__(self, cfg: argparse.Namespace) -> None:
         self.cfg = cfg
-        self.device = setDevice(cfg.device)
+        self.device = set_device(cfg.device)
         self.outdir = Path(cfg.outdir)
         self.outdir.mkdir(parents=True, exist_ok=True)
         self.rows: list[dict] = []  # data_id, method, metric, value
@@ -124,7 +124,7 @@ class CurveExperiment:
                     self.collect(f'{size}-{family}-{ds_type}')
         if not self.rows:
             raise FileNotFoundError('no test set with a converged nuts2 reference was found')
-        self.saveTables()
+        self.save_tables()
         self.plot()
 
     def collect(self, data_id: str) -> None:
@@ -135,18 +135,18 @@ class CurveExperiment:
         if not data_path.exists() or ckpt_dir is None or not ckpt_dir.exists():
             logger.warning('%s: data or checkpoint missing, skipping', data_id)
             return
-        if not fitPath(data_path, REFERENCE_TAG).exists():
+        if not fit_path(data_path, REFERENCE_TAG).exists():
             logger.warning('%s: no %s reference, skipping', data_id, REFERENCE_TAG)
             return
         logger.info('--- %s ---', data_id)
 
-        model, model_cfg = loadModel(ckpt_dir, self.cfg.prefix, self.device)
+        model, model_cfg = load_model(ckpt_dir, self.cfg.prefix, self.device)
         lf = int(model_cfg.likelihood_family)
         rescale = lf == 0
-        data, n_total, n_kept, cap_mask = loadRegimeBatch(
+        data, n_total, n_kept, cap_mask = load_regime_batch(
             data_path, model_cfg.max_d, model_cfg.max_q
         )
-        conv = referenceConverged(data_path)[cap_mask]  # over the capacity-kept datasets
+        conv = reference_converged(data_path)[cap_mask]  # over the capacity-kept datasets
         logger.info('  %s converged: %d / %d', REFERENCE_TAG, int(conv.sum()), n_kept)
         if not conv.any():
             return
@@ -163,7 +163,7 @@ class CurveExperiment:
         )
 
         # metabeta: accuracy from the (cached) posterior samples, wall time from runtimes.py
-        mb0, _ = loadOrSampleMB(
+        mb0, _ = load_or_sample_mb(
             model,
             data,
             data_path,
@@ -177,9 +177,9 @@ class CurveExperiment:
         )
         if rescale:
             mb0.rescale(data['sd_y'])
-            data = rescaleData(data)
-        refine = validMethods(posthocDefaults(lf), lf)[0]
-        mb, _ = loadOrRefine(
+            data = rescale_data(data)
+        refine = valid_methods(posthoc_defaults(lf), lf)[0]
+        mb, _ = load_or_refine(
             refine,
             mb0,
             data,
@@ -195,27 +195,27 @@ class CurveExperiment:
             device=self.device,
         )
         ctx['data'] = data
-        data_conv = subsetBatch(data, conv)
+        data_conv = subset_batch(data, conv)
         latency = self._latencies(ctx, family, size, ds_type)
         for name, proposal, method in (('mb0', mb0, 'mb'), ('mb', mb, refine)):
             summary = self._summary(
-                ctx, subsetProposal(proposal, conv), data_conv, method, conv, True
+                ctx, subset_proposal(proposal, conv), data_conv, method, conv, True
             )
             for device, times in latency[name].items():
-                self._addRows(ctx, f'{name}_{device}', summary, data_conv, times[conv])
+                self._add_rows(ctx, f'{name}_{device}', summary, data_conv, times[conv])
         del mb0, mb
 
         # reference methods: one fit file resident at a time
         reference: Proposal | None = None
         ref_success = None
         for tag in (REFERENCE_TAG, *CURVE_TAGS):
-            if not fitPath(data_path, tag).exists():
+            if not fit_path(data_path, tag).exists():
                 logger.info('  %s: no fit file, skipping', tag)
                 continue
-            fit_batch = loadRegimeBatch(data_path, ctx['max_d'], ctx['max_q'], fits=(tag,))[0]
-            success = fitBatchMask(fit_batch, tag) & conv
-            proposal = fit2proposal(subsetBatch(methodFitBatch(fit_batch, tag), success), tag)
-            batch_sub = subsetBatch(data, success)
+            fit_batch = load_regime_batch(data_path, ctx['max_d'], ctx['max_q'], fits=(tag,))[0]
+            success = fit_batch_mask(fit_batch, tag) & conv
+            proposal = fit2proposal(subset_batch(method_fit_batch(fit_batch, tag), success), tag)
+            batch_sub = subset_batch(data, success)
             if rescale:
                 proposal.rescale(batch_sub['sd_y'])
             times = fit_batch[f'{tag}_duration'].numpy()[success]
@@ -223,10 +223,10 @@ class CurveExperiment:
                 reference, ref_success = proposal, success
             else:
                 summary = self._summary(ctx, proposal, batch_sub, tag, success, False)
-                self._addRows(ctx, tag, summary, batch_sub, times)
+                self._add_rows(ctx, tag, summary, batch_sub, times)
             if tag in AGREEMENT_TAGS:
-                own = nutsConverged(fit_batch, tag)[success] if tag.startswith('nuts') else None
-                self._addAgreement(ctx, tag, proposal, success, reference, ref_success, own)
+                own = nuts_converged(fit_batch, tag)[success] if tag.startswith('nuts') else None
+                self._add_agreement(ctx, tag, proposal, success, reference, ref_success, own)
             del fit_batch, proposal
 
     def _latencies(self, ctx: dict, family: str, size: str, ds_type: str) -> dict:
@@ -243,7 +243,7 @@ class CurveExperiment:
         )
         out = {'mb0': {}, 'mb': {}}
         n_total = len(ctx['cap_mask'])
-        records = collectCell(cfg, family, size, self.device) or []
+        records = collect_cell(cfg, family, size, self.device) or []
         for method, key in ((MB_FLOW, 'mb0'), (MB_DEFAULT, 'mb')):
             arr = np.full(n_total, np.nan)
             for r in records:
@@ -251,8 +251,8 @@ class CurveExperiment:
                     arr[r['idx']] = r['duration']
             out[key][self.device.type] = arr[ctx['cap_mask']]
         for other in ('cuda',) if self.device.type != 'cuda' else ():
-            cache = loadCache(
-                cachePath(
+            cache = load_cache(
+                cache_path(
                     ctx['data_path'],
                     ctx['ckpt_dir'],
                     self.cfg.prefix,
@@ -266,7 +266,7 @@ class CurveExperiment:
             )
             if not cache:
                 continue
-            refine = validMethods(posthocDefaults(ctx['lf']), ctx['lf'])[0]
+            refine = valid_methods(posthoc_defaults(ctx['lf']), ctx['lf'])[0]
             for key, tag in (('mb0', 'flow'), ('mb', f'mb_{refine}_rs1')):
                 arr = np.array([cache.get(f'{tag}:{i}', np.nan) for i in range(n_total)])
                 out[key][other] = arr[ctx['cap_mask']]
@@ -274,12 +274,12 @@ class CurveExperiment:
 
     def _summary(self, ctx, proposal, batch, method, mask_sub, model_derived):
         proposal.to('cpu')
-        return loadOrComputeSummary(
+        return load_or_compute_summary(
             proposal,
             batch,
             ctx['data_path'],
             method,
-            _capFull(ctx['cap_mask'], mask_sub),
+            _cap_full(ctx['cap_mask'], mask_sub),
             ctx['lf'],
             ctx['rescale'],
             ckpt_dir=ctx['ckpt_dir'] if model_derived else None,
@@ -289,13 +289,13 @@ class CurveExperiment:
             summary_chunk_size=self.cfg.summary_chunk_size,
         )
 
-    def _addRows(self, ctx, method, summary, batch, times) -> None:
+    def _add_rows(self, ctx, method, summary, batch, times) -> None:
         ag = summary.aggregated
         active_d, active_q = batch['mask_d'].any(0), batch['mask_q'].any(0)
         has_eps = 'sigma_eps' in ag.nrmse
         values = {
-            'NRMSE': flattenActiveParams(ag.nrmse, active_d, active_q, has_eps).median(),
-            'EACE': flattenActiveParams(ag.eace, active_d, active_q, has_eps).median(),
+            'NRMSE': flatten_active_params(ag.nrmse, active_d, active_q, has_eps).median(),
+            'EACE': flatten_active_params(ag.eace, active_d, active_q, has_eps).median(),
             'LOO-NLL': summary.per_dataset.mloonll,
             'time': float(np.nanmedian(times)),
             'time_p90': float(np.nanpercentile(times, 90)),
@@ -320,16 +320,16 @@ class CurveExperiment:
             values['n'],
         )
 
-    def _addAgreement(self, ctx, tag, proposal, success, reference, ref_success, own) -> None:
+    def _add_agreement(self, ctx, tag, proposal, success, reference, ref_success, own) -> None:
         """Paired agreement of ``tag`` with the nuts2 reference on their common datasets."""
         common = success & ref_success  # over the capacity-kept datasets
-        p = subsetProposal(proposal, common[success])
-        ref = subsetProposal(reference, common[ref_success])
-        batch = subsetBatch(ctx['data'], common)  # the metrics read only its masks
+        p = subset_proposal(proposal, common[success])
+        ref = subset_proposal(reference, common[ref_success])
+        batch = subset_batch(ctx['data'], common)  # the metrics read only its masks
         metrics = {
-            'r': computeCorr(p, ref, batch),
-            'sigma_ratio': computeSigmaRatio(p, ref, batch),
-            'rank_mad': computeRankMAD(p, ref, batch),
+            'r': compute_corr(p, ref, batch),
+            'sigma_ratio': compute_sigma_ratio(p, ref, batch),
+            'rank_mad': compute_rank_mad(p, ref, batch),
         }
         groups = {'all': np.ones(int(common.sum()), bool)}
         if own is not None:
@@ -345,7 +345,7 @@ class CurveExperiment:
     # -------------------------------------------------------------------------
     # Output
 
-    def saveTables(self) -> None:
+    def save_tables(self) -> None:
         stem = self.outdir / f'ref_curve_{self.cfg.tag}'
         lines = ['data_id,method,metric,value']
         lines += [f"{r['data_id']},{r['method']},{r['metric']},{r['value']:.6g}" for r in self.rows]
@@ -398,7 +398,7 @@ class CurveExperiment:
             ax.set_ylabel(metric)
         axes[-1].legend(fontsize=10, frameon=False, loc='best')
         fig.tight_layout()
-        path = savePlot(self.outdir, f'ref_curve_{self.cfg.tag}', ending='pdf')
+        path = save_plot(self.outdir, f'ref_curve_{self.cfg.tag}', ending='pdf')
         plt.close(fig)
         logger.info('Wrote %s', path)
 
@@ -425,7 +425,7 @@ def setup() -> argparse.Namespace:
 
 if __name__ == '__main__':
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
     experiment = CurveExperiment(cfg)
     experiment.go()

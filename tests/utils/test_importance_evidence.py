@@ -6,9 +6,9 @@ import torch
 from torch import distributions as D
 
 from metabeta.posthoc.importance import ImportanceSampler
-from metabeta.utils.families import logProbCorrRfx
-from metabeta.utils.preprocessing import logJacobianStandardization
-from metabeta.utils.regularization import corrLowerToUnconstrained, logDetJacobianCorr
+from metabeta.utils.families import log_prob_corr_rfx
+from metabeta.utils.preprocessing import log_jacobian_standardization
+from metabeta.utils.regularization import corr_lower_to_unconstrained, log_det_jacobian_corr
 from metabeta.utils.results import Proposal
 
 
@@ -84,7 +84,7 @@ def test_log_evidence_is_proposal_invariant():
 
 def test_log_jacobian_standardization():
     data = _batch()
-    lj = logJacobianStandardization(data)
+    lj = log_jacobian_standardization(data)
     assert torch.allclose(lj, torch.tensor([-8.0 * math.log(2.0)]))
 
 
@@ -109,21 +109,23 @@ def test_corr_prior_is_a_density_over_stored_r():
         )
         out = sampler(_proposal(ffx, sigma_rfx, sigma_eps, log_q, r_corr=rho))
         lw[corr_prior] = out.is_results['log_w_raw']
-    z = corrLowerToUnconstrained(rho, 2)
-    expected = logProbCorrRfx(z, 2, data['eta_rfx']) - logDetJacobianCorr(z, 2)
+    z = corr_lower_to_unconstrained(rho, 2)
+    expected = log_prob_corr_rfx(z, 2, data['eta_rfx']) - log_det_jacobian_corr(z, 2)
     assert torch.allclose(lw[True] - lw[False], expected, atol=1e-5)
-    assert torch.allclose(-logDetJacobianCorr(z, 2), -torch.log1p(-rho.squeeze(-1) ** 2), atol=1e-4)
+    assert torch.allclose(
+        -log_det_jacobian_corr(z, 2), -torch.log1p(-rho.squeeze(-1) ** 2), atol=1e-4
+    )
 
 
-def test_logProbCorrRfx_q_active_matches_own_dimension():
+def test_log_prob_corr_rfx_q_active_matches_own_dimension():
     """A q_i=2 dataset padded into q=3 must get the 2-dim LKJ density, not the 3-dim one."""
     g = torch.Generator().manual_seed(3)
     z2 = torch.randn(1, 8, 1, generator=g)
     z3 = torch.cat([z2, torch.zeros(1, 8, 2)], -1)
     eta = torch.tensor([2.5])
-    lp2 = logProbCorrRfx(z2, 2, eta)
-    lp3_padded = logProbCorrRfx(z3, 3, eta)
-    lp3_active = logProbCorrRfx(z3, 3, eta, q_active=torch.tensor([2]))
+    lp2 = log_prob_corr_rfx(z2, 2, eta)
+    lp3_padded = log_prob_corr_rfx(z3, 3, eta)
+    lp3_active = log_prob_corr_rfx(z3, 3, eta, q_active=torch.tensor([2]))
     assert torch.allclose(lp3_active, lp2, atol=1e-5)
     # the padded evaluation differs by a sample-dependent amount, not a constant
     delta = lp3_padded - lp2
@@ -131,5 +133,5 @@ def test_logProbCorrRfx_q_active_matches_own_dimension():
     # and a full-dimension dataset is unchanged by q_active
     zf = torch.randn(1, 8, 3, generator=g)
     assert torch.allclose(
-        logProbCorrRfx(zf, 3, eta), logProbCorrRfx(zf, 3, eta, q_active=torch.tensor([3]))
+        log_prob_corr_rfx(zf, 3, eta), log_prob_corr_rfx(zf, 3, eta, q_active=torch.tensor([3]))
     )

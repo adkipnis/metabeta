@@ -37,7 +37,7 @@ Grid, before the cap (288 points):
   ffx family Normal, Student-t(5)
   tau_sigma  0.25, 1, 2.5, 5 (every rfx SD)
   SD family  half-Normal, half-Student-t(5), Exponential (mean tau_sigma)
-  sigma_eps and LKJ eta at the Bambi defaults (utils/priors.bambiDefaultPriors)
+  sigma_eps and LKJ eta at the Bambi defaults (utils/priors.bambi_default_priors)
 Cap (Normal / Bernoulli / Poisson): tau_beta <= 4.0 / 3.0 / 1.5, tau_sigma <= 5.0 / 2.0 / 1.0,
 leaving 264 / 120 / 108 points.
 NUTS sub-grid = the first points of the grid: (i) all tau_beta x both ffx families x
@@ -48,7 +48,7 @@ stated before the run: every other point with MB acceptance below MetaBeta's war
 (IMH_ACCEPT_WARN) is written to nuts_extra.txt for a second NUTS array; those points are selected
 by the outcome, so they are reported separately from the sub-grid.
 
-NUTS reliability = the paper's filter, utils/evaluation.nutsConverged (one criterion, as in
+NUTS reliability = the paper's filter, utils/evaluation.nuts_converged (one criterion, as in
 oracle_posterior.py).  Primary medians and flag counts are over
 converged sub-grid points; all-point counts are reported too; unconverged NUTS points are drawn
 hollow grey.  Built-in diagnostics per point: IMH acceptance and the PSIS k-hat of the flow pool's
@@ -111,25 +111,25 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from tabulate import tabulate
 
-from metabeta.evaluation.predictive import getPosteriorPredictive, psisLooNLL
+from metabeta.evaluation.predictive import get_posterior_predictive, psis_loo_nll
 from metabeta.models.api import IMH_ACCEPT_WARN, IMH_ESS_WARN, PSIS_K_THRESHOLD
-from metabeta.posthoc.evidence import T_N_INNER, tEvidence
+from metabeta.posthoc.evidence import T_N_INNER, t_evidence
 from metabeta.posthoc.metropolis import IS2_N_INNER
-from metabeta.utils.api import coercePriors, parseFormula, resolveLikelihoodFamily
+from metabeta.utils.api import coerce_priors, parse_formula, resolve_likelihood_family
 from metabeta.utils.constants import FFX_FAMILIES, LIKELIHOOD_FAMILIES, SIGMA_FAMILIES
-from metabeta.utils.dataloader import sliceBatch, toDevice
-from metabeta.utils.evaluation import nutsConverged
+from metabeta.utils.dataloader import slice_batch, to_device
+from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.experiments import DATA_DIR, PREPROCESSED_DATA_DIR, REPO_ROOT, RESULTS_DIR
 from metabeta.utils.fits import REFERENCE_TAG
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.plot import PALETTE, VECTOR_RASTER_DPI
 from metabeta.utils.posterior_eval import MOVES_RW
-from metabeta.utils.priors import bambiDefaultPriors
+from metabeta.utils.priors import bambi_default_priors
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
-from real_posterior import computeCorr, computeRankMAD, computeSigmaRatio
+from real_posterior import compute_corr, compute_rank_mad, compute_sigma_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +190,7 @@ TRAIN_MAX_TAU_RFX = {0: 5.0, 1: 2.0, 2: 1.0}
 METHODS = {'MB0': False, 'MB': True}  # label -> MetaBeta.sample(refine=...)
 FIT_PREFIXES = {'NUTS': REFERENCE_TAG, 'ADVI': 'advi1'}  # fit.py tags of the per-point files
 # the NUTS ladder (fit.py NUTS_LEVELS): level 2 is the reference, and the escalating run (cheapest
-# converged level, fit.py composeNuts) is what a user pays for NUTS at one prior
+# converged level, fit.py compose_nuts) is what a user pays for NUTS at one prior
 NUTS_LADDER = ('nuts0', 'nuts1', 'nuts2')
 QUANTILES = {'q05': 0.05, 'q50': 0.5, 'q95': 0.95}
 NUTS_CHAINS = 4  # fit.py default; chains run in parallel, one core each
@@ -242,13 +242,13 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def nutsSdPriors(lf: int) -> dict[str, float]:
+def nuts_sd_priors(lf: int) -> dict[str, float]:
     """SD family -> tau_sigma of the NUTS sub-grid, inside the cap of likelihood family lf."""
     tau_hn = max(ts for ts in TAU_SIGMA if ts <= min(NUTS_HN_TAU, TRAIN_MAX_TAU_RFX[lf]))
     return {'halfnormal': tau_hn, 'exponential': NUTS_EXP_TAU}
 
 
-def buildGrid(lf: int) -> pd.DataFrame:
+def build_grid(lf: int) -> pd.DataFrame:
     """The capped priors of likelihood family lf; the NUTS points come first, so a SLURM
     array 0..n_nuts-1 covers them."""
     rows = [
@@ -260,7 +260,7 @@ def buildGrid(lf: int) -> pd.DataFrame:
         if tb <= TRAIN_MAX_TAU_FFX[lf] and ts <= TRAIN_MAX_TAU_RFX[lf]
     ]
     grid = pd.DataFrame(rows)
-    nuts = nutsSdPriors(lf)
+    nuts = nuts_sd_priors(lf)
     grid['nuts_subgrid'] = [
         nuts.get(s) == ts or np.isclose(tb, TIGHT_TAU_BETA).any()
         for s, ts, tb in zip(grid.sigma_family, grid.tau_sigma, grid.tau_beta)
@@ -270,15 +270,15 @@ def buildGrid(lf: int) -> pd.DataFrame:
     return grid
 
 
-def pointConverged(fit: dict[str, np.ndarray], prefix: str) -> bool:
-    """``nutsConverged`` on one per-point fit file (no dataset axis); False for a failed fit."""
+def point_converged(fit: dict[str, np.ndarray], prefix: str) -> bool:
+    """``nuts_converged`` on one per-point fit file (no dataset axis); False for a failed fit."""
     if bool(fit.get(f'{prefix}_failed', False)):
         return False
-    return bool(nutsConverged({k: np.asarray(v)[None] for k, v in fit.items()}, prefix)[0])
+    return bool(nuts_converged({k: np.asarray(v)[None] for k, v in fit.items()}, prefix)[0])
 
 
-def ladderCost(fits_dir: Path, point: int) -> dict:
-    """The escalating NUTS run at one grid point, as fit.py's composeNuts builds it: the
+def ladder_cost(fits_dir: Path, point: int) -> dict:
+    """The escalating NUTS run at one grid point, as fit.py's compose_nuts builds it: the
     cumulative wall time up to the cheapest converged level (the top level if none converges)
     and that level; plus each level's own convergence and wall time. NaN cost while a level's
     fit is missing."""
@@ -289,7 +289,7 @@ def ladderCost(fits_dir: Path, point: int) -> dict:
             return out | {'nuts_cost_s': np.nan, 'nuts_level': np.nan}
         with np.load(path, allow_pickle=True) as f:
             fit = dict(f)
-        out[f'converged_{tag}'] = pointConverged(fit, tag)
+        out[f'converged_{tag}'] = point_converged(fit, tag)
         out[f'duration_{tag}_s'] = float(fit[f'{tag}_duration'])
     converged = [out[f'converged_{tag}'] for tag in NUTS_LADDER]
     level = converged.index(True) if any(converged) else len(NUTS_LADDER) - 1
@@ -303,12 +303,12 @@ def _pad(x, width: int) -> str:
     return (rf'\phantom{{{"0" * (width - len(x))}}}' if len(x) < width else '') + x
 
 
-def flagCount(g: pd.DataFrame) -> str:
+def flag_count(g: pd.DataFrame) -> str:
     """Flagged / compared points (points without a NUTS fit are not compared)."""
     return f'{int(g.flagged.fillna(False).astype(bool).sum())}/{int(g.flagged.notna().sum())}'
 
 
-def medMad(x: pd.Series, dp: int = 2) -> str:
+def med_mad(x: pd.Series, dp: int = 2) -> str:
     a = x.dropna().to_numpy(dtype=float)
     if len(a) == 0:
         return 'NA'
@@ -336,7 +336,7 @@ class PriorSensitivity:
         ) as f:
             data = dict(f)
         columns = tuple(str(c) for c in data['columns'])
-        formula = parseFormula(self.formula(name))
+        formula = parse_formula(self.formula(name))
         lower = [c.lower() for c in columns]  # the formula parser lowercases terms
         x_idx = [lower.index(t) for t in formula.fixed_terms]  # ValueError: term not a column
         if 'sd_y' in data:
@@ -345,12 +345,12 @@ class PriorSensitivity:
         if list(formula.random_terms) != ['1', *formula.fixed_terms[: len(rfx_names) - 1]]:
             # fit.py takes the rfx design as the first q columns of X (Z = X[:, :q])
             raise ValueError(f'{name}: random slopes must be the leading fixed terms')
-        lf = resolveLikelihoodFamily(None, str(data['y_type']))
-        grid = buildGrid(lf)
+        lf = resolve_likelihood_family(None, str(data['y_type']))
+        grid = build_grid(lf)
         self.data[name] = data
         self.meta[name] = {
             'grid': grid,
-            'nuts_sd': nutsSdPriors(lf),
+            'nuts_sd': nuts_sd_priors(lf),
             'fig_tau_beta': min(grid.tau_beta.unique(), key=lambda tb: abs(tb - BAMBI_TAU)),
             'lf': lf,
             'd': len(x_idx) + 1,
@@ -361,17 +361,17 @@ class PriorSensitivity:
             'ffx_names': ['Intercept', *(columns[i] for i in x_idx)],
             'rfx_names': rfx_names,
             'tau_intercept': min(
-                float(bambiDefaultPriors(1, 1, lf)['tau_ffx'][0]), TRAIN_MAX_TAU_FFX[lf]
+                float(bambi_default_priors(1, 1, lf)['tau_ffx'][0]), TRAIN_MAX_TAU_FFX[lf]
             ),
         }
 
     def formula(self, name: str) -> str:
         return DATASETS[name]['formula'][self.cfg.rfx]
 
-    def dataDir(self, name: str) -> Path:
+    def data_dir(self, name: str) -> Path:
         return DATA_DIR / f'e2-{name}-{self.cfg.rfx}'
 
-    def resultPath(self, suffix: str) -> Path:
+    def result_path(self, suffix: str) -> Path:
         """Result files and figures of this rfx variant: prior_sensitivity_{rfx}{suffix}."""
         return RESULTS_DIR / f'prior_sensitivity_{self.cfg.rfx}{suffix}'
 
@@ -379,7 +379,7 @@ class PriorSensitivity:
         """Canonical prior arrays of one grid point: exactly what MetaBeta and NUTS receive."""
         meta = self.meta[name]
         d, q = meta['d'], meta['q']
-        values = coercePriors(
+        values = coerce_priors(
             {
                 'nu_ffx': np.zeros(d),
                 'tau_ffx': np.r_[meta['tau_intercept'], np.full(d - 1, point.tau_beta)],
@@ -399,7 +399,7 @@ class PriorSensitivity:
         grid = self.meta[name]['grid']
         return [b for _, b in grid.groupby(['ffx_family', 'sigma_family'], sort=False)]
 
-    def logPlan(self) -> None:
+    def log_plan(self) -> None:
         for name, meta in self.meta.items():
             grid = meta['grid']
             logger.info(
@@ -440,7 +440,7 @@ class PriorSensitivity:
             priors = [self.prior(name, point) for _, point in meta['grid'].iterrows()]
             batch = {k: np.stack([v] * len(priors)) for k, v in base.items()}
             batch |= {k: np.stack([p[k] for p in priors]) for k in priors[0]}
-            out = self.dataDir(name)
+            out = self.data_dir(name)
             logger.info('export %s: %s', out / 'test.npz', {k: v.shape for k, v in batch.items()})
             if self.cfg.dry_run:
                 continue
@@ -453,7 +453,7 @@ class PriorSensitivity:
     # --------------------------------------------------------------------------
     # mb
 
-    def sampleMB(self) -> None:
+    def sample_mb(self) -> None:
         from metabeta.models.api import MetaBeta
 
         S = self.cfg.n_samples
@@ -483,11 +483,11 @@ class PriorSensitivity:
             api.sample(data, formula=formula, priors=api_priors[0], n_samples=S)
             blocks = []
             for block, priors in zip(self.blocks(name), api_priors):
-                batch = toDevice(api.prepare_data(data, formula=formula, priors=priors), 'cpu')
-                self._checkPriors(batch, block, meta)
+                batch = to_device(api.prepare_data(data, formula=formula, priors=priors), 'cpu')
+                self._check_priors(batch, block, meta)
                 entry = {'points': block.index.to_numpy(), 'batch': batch}
                 for method, refine in METHODS.items():
-                    setSeed(self.cfg.seed)
+                    set_seed(self.cfg.seed)
                     t0 = time.perf_counter()
                     rw = {'random_walk': MOVES_RW} if refine else {}  # MB: the '+moves' RW
                     res = api.sample(
@@ -514,8 +514,8 @@ class PriorSensitivity:
                         wall,
                     )
                 blocks.append(entry)
-            self._writeNutsExtra(name, blocks)
-            out = self.dataDir(name) / f'mb_{self.cfg.device}.pt'
+            self._write_nuts_extra(name, blocks)
+            out = self.data_dir(name) / f'mb_{self.cfg.device}.pt'
             out.parent.mkdir(parents=True, exist_ok=True)
             torch.save(
                 {
@@ -529,19 +529,19 @@ class PriorSensitivity:
             )
             logger.info('saved %s', out)
 
-    def _writeNutsExtra(self, name: str, blocks: list[dict]) -> None:
+    def _write_nuts_extra(self, name: str, blocks: list[dict]) -> None:
         """Points outside the NUTS sub-grid with MB acceptance below MetaBeta's warning threshold,
         as an sbatch --array list (empty file: none)."""
         grid = self.meta[name]['grid']
         points = np.concatenate([b['points'] for b in blocks])
         accept = np.concatenate([b['MB']['accept_rate'] for b in blocks])
         extra = sorted(int(i) for i in points[accept < IMH_ACCEPT_WARN] if not grid.nuts_subgrid[i])
-        (self.dataDir(name) / 'nuts_extra.txt').write_text(','.join(map(str, extra)))
+        (self.data_dir(name) / 'nuts_extra.txt').write_text(','.join(map(str, extra)))
         logger.info(
             '%s: %d low-acceptance points outside the NUTS sub-grid: %s', name, len(extra), extra
         )
 
-    def _checkPriors(self, batch: dict, block: pd.DataFrame, meta: dict) -> None:
+    def _check_priors(self, batch: dict, block: pd.DataFrame, meta: dict) -> None:
         """MetaBeta's batch rows must carry the block's priors in order (NUTS gets the same)."""
         d, q = meta['d'], meta['q']
         tau_ffx = np.repeat(block.tau_beta.to_numpy()[:, None], d, 1)
@@ -564,9 +564,9 @@ class PriorSensitivity:
     def analyze(self) -> None:
         frames = {}
         for name in self.data:
-            cache_path = self.dataDir(name) / f'mb_{self.cfg.device}.pt'
+            cache_path = self.data_dir(name) / f'mb_{self.cfg.device}.pt'
             if self.cfg.dry_run:
-                fits = sorted((self.dataDir(name) / 'fits').glob('test_*_*.npz'))
+                fits = sorted((self.data_dir(name) / 'fits').glob('test_*_*.npz'))
                 logger.info(
                     'analyze %s: cache %s exists=%s, %d fit files',
                     name,
@@ -576,17 +576,17 @@ class PriorSensitivity:
                 )
                 continue
             mb = torch.load(cache_path, weights_only=False)
-            self._checkGrid(name, mb['grid'], cache_path)
-            self._checkGrid(
-                name, pd.read_csv(self.dataDir(name) / 'grid.csv', index_col='point'), 'grid.csv'
+            self._check_grid(name, mb['grid'], cache_path)
+            self._check_grid(
+                name, pd.read_csv(self.data_dir(name) / 'grid.csv', index_col='point'), 'grid.csv'
             )
             # k-hat of the flow pool's IS weights (IS² for GLMMs): the evidence stage's
-            k_hat = pd.read_csv(self.resultPath(f'_evidence_{name}.csv'), index_col='point').psis_k
+            k_hat = pd.read_csv(self.result_path(f'_evidence_{name}.csv'), index_col='point').psis_k
             rows = []
             for block in mb['blocks']:
                 for j, point in enumerate(block['points']):
-                    batch1 = sliceBatch(block['batch'], j, j + 1)
-                    refs = self.loadFits(name, point, batch1)
+                    batch1 = slice_batch(block['batch'], j, j + 1)
+                    refs = self.load_fits(name, point, batch1)
                     nuts = refs['NUTS'][0] if 'NUTS' in refs else None
                     point_diag = {}
                     if nuts is not None:
@@ -597,7 +597,7 @@ class PriorSensitivity:
                     for method in METHODS:
                         p = self.proposal(block[method]).slice_b(j, j + 1)
                         row = (
-                            self.rowBase(name, point, method)
+                            self.row_base(name, point, method)
                             | point_diag
                             | {'wall_s_batch': block[method]['wall_s']}
                         )
@@ -608,7 +608,7 @@ class PriorSensitivity:
                             row | self.agreement(name, p, nuts, batch1) | self.summaries(name, p)
                         )
                     for method, (p, diag) in refs.items():
-                        row = self.rowBase(name, point, method) | diag
+                        row = self.row_base(name, point, method) | diag
                         if p is not None:
                             agree = (
                                 self.agreement(name, p, nuts, batch1) if method != 'NUTS' else {}
@@ -618,13 +618,13 @@ class PriorSensitivity:
             df = pd.DataFrame(rows).sort_values(['point', 'method'], kind='stable')
             if 'flagged' not in df:
                 df['flagged'] = np.nan  # no NUTS fits yet
-            df.to_csv(self.resultPath(f'_{name}.csv'), index=False)
-            self.writeMd(name, df)
+            df.to_csv(self.result_path(f'_{name}.csv'), index=False)
+            self.write_md(name, df)
             frames[name] = df
         if frames:
-            self.writeAgreementTable(frames)
+            self.write_agreement_table(frames)
 
-    def _checkGrid(self, name: str, other: pd.DataFrame, source: str | Path) -> None:
+    def _check_grid(self, name: str, other: pd.DataFrame, source: str | Path) -> None:
         """Fits and caches are indexed by grid point, so they must come from the current grid."""
         grid = self.meta[name]['grid']
         same = (
@@ -643,7 +643,7 @@ class PriorSensitivity:
                 f'{name}: {source} was produced from a different grid; re-run export / mb / NUTS'
             )
 
-    def rowBase(self, name: str, point: int, method: str) -> dict:
+    def row_base(self, name: str, point: int, method: str) -> dict:
         g = self.meta[name]['grid'].loc[point]
         return {
             'dataset': name,
@@ -660,7 +660,7 @@ class PriorSensitivity:
     def proposal(entry: dict) -> Proposal:
         return Proposal(entry['data'], has_sigma_eps=entry['has_sigma_eps'], d_corr=entry['d_corr'])
 
-    def loadFits(
+    def load_fits(
         self, name: str, point: int, batch1: dict
     ) -> dict[str, tuple[Proposal | None, dict]]:
         """NUTS / ADVI fits of one grid point as Proposals padded to MetaBeta's batch layout
@@ -668,10 +668,10 @@ class PriorSensitivity:
         out = {}
         d_max, q_max, m_max = batch1['X'].shape[-1], batch1['Z'].shape[-1], batch1['X'].shape[1]
         for method, prefix in FIT_PREFIXES.items():
-            path = self.dataDir(name) / 'fits' / f'test_{prefix}_{point:03d}.npz'
+            path = self.data_dir(name) / 'fits' / f'test_{prefix}_{point:03d}.npz'
             if not path.exists():
                 continue
-            if path.stat().st_mtime < (self.dataDir(name) / 'test.npz').stat().st_mtime:
+            if path.stat().st_mtime < (self.data_dir(name) / 'test.npz').stat().st_mtime:
                 # fits carry no priors, so one older than the export may come from another grid
                 raise ValueError(
                     f'{path} is older than the grid export; re-run NUTS on this export'
@@ -707,8 +707,8 @@ class PriorSensitivity:
                     'ess_bulk_min': float(np.nanmin(fit[f'{prefix}_ess'])),
                     'divergences': int(fit[f'{prefix}_divergences'].sum()),
                     'treedepth_frac': float(np.mean(fit[f'{prefix}_max_treedepth'])),
-                    'nuts_converged': pointConverged(fit, prefix),
-                } | ladderCost(self.dataDir(name) / 'fits', point)
+                    'nuts_converged': point_converged(fit, prefix),
+                } | ladder_cost(self.data_dir(name) / 'fits', point)
             out[method] = (p, diag)
         return out
 
@@ -747,10 +747,10 @@ class PriorSensitivity:
         near0 = lambda x: float((np.abs(x) < NEAR_ZERO).mean())
         width_ratio = width(a) / width(b)
         return {
-            'r': computeCorr(p, nuts, batch1)[0],
-            'sigma_ratio': computeSigmaRatio(p, nuts, batch1)[0],
-            'rank_mad': computeRankMAD(p, nuts, batch1)[0],
-            'delta_loo_nll': self.looNll(p, batch1, lf) - self.looNll(nuts, batch1, lf),
+            'r': compute_corr(p, nuts, batch1)[0],
+            'sigma_ratio': compute_sigma_ratio(p, nuts, batch1)[0],
+            'rank_mad': compute_rank_mad(p, nuts, batch1)[0],
+            'delta_loo_nll': self.loo_nll(p, batch1, lf) - self.loo_nll(nuts, batch1, lf),
             'key_z': key_z,
             'key_width_ratio': width_ratio,
             'key_near0': near0(a),
@@ -761,16 +761,16 @@ class PriorSensitivity:
         }
 
     @staticmethod
-    def looNll(p: Proposal, batch1: dict, lf: int) -> float:
-        pp = getPosteriorPredictive(p, batch1, likelihood_family=lf)
-        return float(psisLooNLL(pp, batch1)[0][0])
+    def loo_nll(p: Proposal, batch1: dict, lf: int) -> float:
+        pp = get_posterior_predictive(p, batch1, likelihood_family=lf)
+        return float(psis_loo_nll(pp, batch1)[0][0])
 
     # --------------------------------------------------------------------------
     # reports
 
-    def wallClock(self, name: str, df: pd.DataFrame) -> list[str]:
+    def wall_clock(self, name: str, df: pd.DataFrame) -> list[str]:
         lines = []
-        for path in sorted(self.dataDir(name).glob('mb_*.pt')):
+        for path in sorted(self.data_dir(name).glob('mb_*.pt')):
             mb = torch.load(path, weights_only=False)
             walls = {m: sum(b[m]['wall_s'] for b in mb['blocks']) for m in METHODS}
             lines.append(
@@ -810,7 +810,7 @@ class PriorSensitivity:
             )
         return lines
 
-    def writeMd(self, name: str, df: pd.DataFrame) -> None:
+    def write_md(self, name: str, df: pd.DataFrame) -> None:
         meta = self.meta[name]
         grid = meta['grid']
         sub = df[df.nuts_subgrid]
@@ -824,7 +824,7 @@ class PriorSensitivity:
             f'- grid ({len(grid)} points, capped at the training hyper-prior range tau_beta <= '
             f'{TRAIN_MAX_TAU_FFX[meta["lf"]]}, tau_sigma <= {TRAIN_MAX_TAU_RFX[meta["lf"]]}; points above '
             f'the cap dropped): tau_beta in {np.round(grid.tau_beta.unique(), 3).tolist()} (every slope, '
-            f'location 0; intercept scale {meta["tau_intercept"]:g}{self._interceptNote(name)}) x {list(FFX_FAMILIES)} x tau_sigma in '
+            f'location 0; intercept scale {meta["tau_intercept"]:g}{self._intercept_note(name)}) x {list(FFX_FAMILIES)} x tau_sigma in '
             f'{grid.tau_sigma.unique().tolist()} x {list(SIGMA_FAMILIES)}; sigma_eps and LKJ eta at Bambi defaults\n'
             f'- NUTS sub-grid (points 0-{n_sub - 1}): all tau_beta x both ffx families x {meta["nuts_sd"]}\n'
             f'- disagreement flag: key |Δmedian| / sd_NUTS > {KEY_Z_MAX} or 90% width ratio outside '
@@ -850,7 +850,7 @@ class PriorSensitivity:
         converged = nuts_rows[nuts_rows.nuts_converged.astype(bool)].point if len(nuts_rows) else []
         for label, mask in (
             (
-                'converged sub-grid points (primary; nutsConverged)',
+                'converged sub-grid points (primary; nuts_converged)',
                 sub.point.isin(converged),
             ),
             ('all sub-grid points', sub.point >= 0),
@@ -859,14 +859,14 @@ class PriorSensitivity:
             for method, g in sub[mask].groupby('method', sort=False):
                 if method == 'NUTS':
                     continue
-                cells = [medMad(g[c]) if c in g else 'NA' for c in metric_cols]
-                rows.append([method, len(g)] + cells + [flagCount(g)])
+                cells = [med_mad(g[c]) if c in g else 'NA' for c in metric_cols]
+                rows.append([method, len(g)] + cells + [flag_count(g)])
             table = tabulate(
                 rows, headers=['method', 'n', *metric_cols, 'flagged'], tablefmt='pipe'
             )
             parts.append(f'## Agreement with NUTS, {label} (median ± MAD)\n\n{table}')
         extra_fit = set(df[df.method == 'NUTS'].point) - set(sub.point)
-        listed = (self.dataDir(name) / 'nuts_extra.txt').read_text().strip()
+        listed = (self.data_dir(name) / 'nuts_extra.txt').read_text().strip()
         listed = {int(i) for i in listed.split(',')} if listed else set()
         # the second run fitted NUTS on every grid point; the rest of the grid is reported apart
         # from the pre-specified sub-grid, and within it the low-acceptance points the pre-run rule
@@ -882,8 +882,8 @@ class PriorSensitivity:
             extra = df[df.point.isin(points) & (df.method != 'NUTS')]
             rows = [
                 [method, len(g)]
-                + [medMad(g[c]) if c in g else 'NA' for c in metric_cols]
-                + [flagCount(g)]
+                + [med_mad(g[c]) if c in g else 'NA' for c in metric_cols]
+                + [flag_count(g)]
                 for method, g in extra.groupby('method', sort=False)
             ]
             table = tabulate(
@@ -934,14 +934,14 @@ class PriorSensitivity:
                     else 'none'
                 )
             )
-            parts.append(self.diagnosticCrossTab(sub))
-        parts.append('## Wall-clock\n\n' + '\n'.join(self.wallClock(name, df)))
-        path = self.resultPath(f'_{name}.md')
+            parts.append(self.diagnostic_cross_tab(sub))
+        parts.append('## Wall-clock\n\n' + '\n'.join(self.wall_clock(name, df)))
+        path = self.result_path(f'_{name}.md')
         path.write_text('\n\n'.join(parts) + '\n')
         logger.info('saved %s', path)
 
     @staticmethod
-    def diagnosticCrossTab(sub: pd.DataFrame) -> str:
+    def diagnostic_cross_tab(sub: pd.DataFrame) -> str:
         """MB disagreement flag vs the built-in diagnostics, over all sub-grid points."""
         g = sub[(sub.method == 'MB') & sub.flagged.notna()]
         flag = g.flagged.astype(bool)
@@ -958,14 +958,14 @@ class PriorSensitivity:
             + tabulate([list(counts.values())], headers=list(counts), tablefmt='pipe')
         )
 
-    def _interceptNote(self, name: str) -> str:
+    def _intercept_note(self, name: str) -> str:
         lf = self.meta[name]['lf']
-        default = float(bambiDefaultPriors(1, 1, lf)['tau_ffx'][0])
+        default = float(bambi_default_priors(1, 1, lf)['tau_ffx'][0])
         if default <= TRAIN_MAX_TAU_FFX[lf]:
             return ', the Bambi default'
         return f', the Bambi default {default:g} capped at the training maximum'
 
-    def writeAgreementTable(self, frames: dict[str, pd.DataFrame]) -> None:
+    def write_agreement_table(self, frames: dict[str, pd.DataFrame]) -> None:
         cols = ['r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'accept_rate']
         md_rows, tex_rows, reliable = [], [], []
         for name, df in frames.items():
@@ -975,8 +975,8 @@ class PriorSensitivity:
             sub = df[df.nuts_subgrid & (df.method != 'NUTS')]
             for method, g_all in sub.groupby('method', sort=False):
                 g = g_all[g_all.point.isin(conv)]
-                cells = [medMad(g[c]) if c in g and g[c].notna().any() else 'NA' for c in cols]
-                flag, flag_all = flagCount(g), flagCount(g_all)
+                cells = [med_mad(g[c]) if c in g and g[c].notna().any() else 'NA' for c in cols]
+                flag, flag_all = flag_count(g), flag_count(g_all)
                 md_rows.append([name, method] + cells + [flag, flag_all])
                 tex_cells = [c.replace(' ± ', r' \pm ') for c in cells]
                 tex_rows.append(
@@ -997,7 +997,7 @@ class PriorSensitivity:
         ]
         md = (
             '# E2 agreement with NUTS (median ± MAD over converged sub-grid points; '
-            'nutsConverged)\n\n'
+            'nuts_converged)\n\n'
         )
         md += (
             tabulate(md_rows, headers=headers, tablefmt='pipe')
@@ -1005,9 +1005,9 @@ class PriorSensitivity:
             + '\n'.join(reliable)
             + '\n'
         )
-        self.resultPath('_agreement.md').write_text(md)
+        self.result_path('_agreement.md').write_text(md)
         tex = [
-            '% entries: median ± MAD over converged NUTS sub-grid points (nutsConverged)',
+            '% entries: median ± MAD over converged NUTS sub-grid points (nuts_converged)',
             r'\begin{tabular}{ll|ccccccc}',
             r'    \toprule',
             r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & '
@@ -1018,8 +1018,8 @@ class PriorSensitivity:
             r'\end{tabular}',
             '',
         ]
-        self.resultPath('_agreement.tex').write_text('\n'.join(tex))
-        logger.info('saved %s.md/.tex', self.resultPath('_agreement'))
+        self.result_path('_agreement.tex').write_text('\n'.join(tex))
+        logger.info('saved %s.md/.tex', self.result_path('_agreement'))
 
     # --------------------------------------------------------------------------
     # evidence
@@ -1030,19 +1030,19 @@ class PriorSensitivity:
         prior_sensitivity_{rfx}_bridge_{ds}.csv. Slow, and fixed by the fits, so it is a stage of
         its own whose file the evidence stage reads."""
         sys.path.insert(0, str(REPO_ROOT / 'experiments' / 'posthoc'))
-        from evidence import N_REF_DRAWS, Target, bridge, toDouble
+        from evidence import N_REF_DRAWS, Target, bridge, to_double
 
         prefix = FIT_PREFIXES['NUTS']
         for name in self.data:
-            lf, fits = self.meta[name]['lf'], self.dataDir(name) / 'fits'
+            lf, fits = self.meta[name]['lf'], self.data_dir(name) / 'fits'
             if self.cfg.dry_run:
                 n_fits = len(list(fits.glob(f'test_{prefix}_*.npz')))
                 logger.info('bridge %s: %d NUTS fits', name, n_fits)
                 continue
             # MetaBeta's batches of the grid points: the layout the IS estimators see
-            cache_path = self.dataDir(name) / f'mb_{self.cfg.device}.pt'
+            cache_path = self.data_dir(name) / f'mb_{self.cfg.device}.pt'
             mb = torch.load(cache_path, weights_only=False)
-            self._checkGrid(name, mb['grid'], cache_path)
+            self._check_grid(name, mb['grid'], cache_path)
             gen = torch.Generator().manual_seed(self.cfg.seed)
             rows = []
             for block in mb['blocks']:
@@ -1050,11 +1050,11 @@ class PriorSensitivity:
                     fit_path = fits / f'test_{prefix}_{point:03d}.npz'
                     if not fit_path.exists():
                         continue
-                    batch64 = toDouble(sliceBatch(block['batch'], j, j + 1))
+                    batch64 = to_double(slice_batch(block['batch'], j, j + 1))
                     target = Target(batch64, block['MB0']['d_corr'], likelihood_family=lf)
                     eps = ('sigma_eps',) if target.has_eps else ()  # GLMM fits have none
                     with np.load(fit_path, allow_pickle=True) as f:
-                        converged = pointConverged(dict(f), prefix)
+                        converged = point_converged(dict(f), prefix)
                         # thinned to N_REF_DRAWS with the stride of fit.py's composite
                         fit = {
                             k: torch.as_tensor(f[f'{prefix}_{k}'])
@@ -1065,13 +1065,13 @@ class PriorSensitivity:
                         k: v[:, ::stride] if k == 'corr_rfx' else v[..., ::stride]
                         for k, v in fit.items()
                     }
-                    u = target.fromConstrained(
+                    u = target.from_constrained(
                         fit['ffx'].T,
                         fit['sigma_rfx'].T,
                         fit['sigma_eps'][0] if target.has_eps else None,
                         fit['corr_rfx'][0],
                     )
-                    br = bridge(target.logProb, u, self.cfg.n_bridge, gen)
+                    br = bridge(target.log_prob, u, self.cfg.n_bridge, gen)
                     rows.append(
                         {
                             'point': point,
@@ -1081,18 +1081,18 @@ class PriorSensitivity:
                         }
                     )
                     logger.info('%s point %d: bridge %.3f', name, point, br['log_ev'])
-            path = self.resultPath(f'_bridge_{name}.csv')
+            path = self.result_path(f'_bridge_{name}.csv')
             pd.DataFrame(rows).sort_values('point').to_csv(path, index=False)
             logger.info('saved %s', path)
 
     def evidence(self) -> None:
         """IS log p(D) on all points, batched over each MetaBeta call's priors on --device: from a t
         proposal fitted to the MB draws (IMH + random walk; the reported estimator,
-        metabeta.posthoc.evidence.tEvidence, its wall time per call recorded) and from the flow
-        pool (MB0, one forward pass; evidence.poolEvidence); GLMMs use the unbiased IS² weights.
+        metabeta.posthoc.evidence.t_evidence, its wall time per call recorded) and from the flow
+        pool (MB0, one forward pass; evidence.pool_evidence); GLMMs use the unbiased IS² weights.
         The bridge stage's reference is merged in."""
         sys.path.insert(0, str(REPO_ROOT / 'experiments' / 'posthoc'))
-        from evidence import poolEvidence, toDouble
+        from evidence import pool_evidence, to_double
 
         S = self.cfg.n_samples
         for name in self.data:
@@ -1106,33 +1106,33 @@ class PriorSensitivity:
                     S,
                 )
                 continue
-            cache_path = self.dataDir(name) / f'mb_{self.cfg.device}.pt'
+            cache_path = self.data_dir(name) / f'mb_{self.cfg.device}.pt'
             mb = torch.load(cache_path, weights_only=False)
-            self._checkGrid(name, mb['grid'], cache_path)
-            setSeed(self.cfg.seed)  # the IS² inner draws
+            self._check_grid(name, mb['grid'], cache_path)
+            set_seed(self.cfg.seed)  # the IS² inner draws
             device = self.cfg.device
             gen_t = torch.Generator(device=device).manual_seed(self.cfg.seed + 1)  # the t draws
 
-            def onDevice(entry: dict) -> Proposal:
+            def on_device(entry: dict) -> Proposal:
                 return Proposal(
-                    {src: toDevice(inner, device) for src, inner in entry['data'].items()},
+                    {src: to_device(inner, device) for src, inner in entry['data'].items()},
                     has_sigma_eps=entry['has_sigma_eps'],
                     d_corr=entry['d_corr'],
                 )
 
             def estimators(block: dict) -> tuple[dict, dict, float]:
-                batch64 = toDevice(toDouble(block['batch']), device)
-                pool = poolEvidence(batch64, onDevice(block['MB0']), lf, n_inner)
+                batch64 = to_device(to_double(block['batch']), device)
+                pool = pool_evidence(batch64, on_device(block['MB0']), lf, n_inner)
                 t0 = time.perf_counter()
-                tev = tEvidence(batch64, onDevice(block['MB']), lf, S, gen_t)
-                return pool, tev, time.perf_counter() - t0  # tEvidence returns on the cpu
+                tev = t_evidence(batch64, on_device(block['MB']), lf, S, gen_t)
+                return pool, tev, time.perf_counter() - t0  # t_evidence returns on the cpu
 
             estimators(mb['blocks'][0])  # untimed warm-up, as in the mb stage
             rows = []
             for block in mb['blocks']:
                 pool, tev, wall_t = estimators(block)
                 for j, point in enumerate(block['points']):
-                    row = self.rowBase(name, point, 'MB0') | {
+                    row = self.row_base(name, point, 'MB0') | {
                         'logev_is': pool['log_ev'][j],
                         'psis_k': pool['k'][j],
                         'is_eff': pool['eff'][j],
@@ -1151,9 +1151,9 @@ class PriorSensitivity:
                         row['k_t'],
                     )
                     rows.append(row)
-            reference = pd.read_csv(self.resultPath(f'_bridge_{name}.csv'))  # the bridge stage
+            reference = pd.read_csv(self.result_path(f'_bridge_{name}.csv'))  # the bridge stage
             df = pd.DataFrame(rows).merge(reference, on='point', how='left').sort_values('point')
-            path = self.resultPath(f'_evidence_{name}.csv')
+            path = self.result_path(f'_evidence_{name}.csv')
             df.to_csv(path, index=False)
             logger.info('saved %s', path)
 
@@ -1163,20 +1163,20 @@ class PriorSensitivity:
     def paper(self) -> None:
         """Numbers and tables for the paper: Normal slope priors, NUTS-converged unless noted."""
         if self.cfg.dry_run:
-            logger.info('paper: from %s', [self.resultPath(f'_{n}.csv').name for n in self.data])
+            logger.info('paper: from %s', [self.result_path(f'_{n}.csv').name for n in self.data])
             return
         md, setup_rows, agree_rows, diag_rows = [], [], [], []
         total = np.zeros(5, dtype=int)
         for name in self.data:
             meta, (label, family) = self.meta[name], PAPER_NAMES[name]
             title = rf'\texttt{{{label}}} ({family})'
-            df = pd.read_csv(self.resultPath(f'_{name}.csv'))
+            df = pd.read_csv(self.result_path(f'_{name}.csv'))
             df = df[df.ffx_family == 'normal']
             nuts = df[df.method == 'NUTS'].set_index('point')
             conv = nuts.index[nuts.nuts_converged.astype(bool)]
             n_grid = int(df.point.nunique())
             cost, ref = nuts.nuts_cost_s, nuts.duration_s
-            mb = torch.load(self.dataDir(name) / f'mb_{self.cfg.device}.pt', weights_only=False)
+            mb = torch.load(self.data_dir(name) / f'mb_{self.cfg.device}.pt', weights_only=False)
             normal = [
                 b
                 for b in mb['blocks']
@@ -1218,13 +1218,13 @@ class PriorSensitivity:
                 g = df[(df.method == method) & df.point.isin(conv)]
                 flags = int(g.flagged.astype(bool).sum())
                 cells = [
-                    medMad(g[c]) for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                    med_mad(g[c]) for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
                 ]
                 cells = [c.replace(' ± ', r' \pm ') for c in cells]
                 if cells[3].startswith('-0.00 '):  # a median that rounds to zero carries no sign
                     cells[3] = cells[3][1:]
                 cells[3] = cells[3] if cells[3].startswith('-') else r'\phantom{-}' + cells[3]
-                acc = medMad(g.accept_rate).replace(' ± ', r' \pm ') if method == 'MB' else None
+                acc = med_mad(g.accept_rate).replace(' ± ', r' \pm ') if method == 'MB' else None
                 agree_rows.append(
                     f'      & {model:<22} & '
                     + ' & '.join(f'${c}$' for c in cells)
@@ -1235,11 +1235,11 @@ class PriorSensitivity:
                 md.append(
                     f'- {method}: '
                     + ', '.join(
-                        f'{c} {medMad(g[c], 3)}'
+                        f'{c} {med_mad(g[c], 3)}'
                         for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
                     )
                     + f', flagged {flags}/{len(conv)}'
-                    + (f', IMH acceptance {medMad(g.accept_rate)}' if method == 'MB' else '')
+                    + (f', IMH acceptance {med_mad(g.accept_rate)}' if method == 'MB' else '')
                 )
             agree_rows.append(r'    \midrule')
             g = df[(df.method == 'MB') & df.point.isin(conv)]
@@ -1291,7 +1291,7 @@ class PriorSensitivity:
             ]
         md = [
             f'# E2 paper numbers ({self.cfg.rfx}; Normal slope priors; reference {REFERENCE_TAG}, '
-            'nutsConverged; NUTS cost = escalating ladder, fit.py composeNuts)',
+            'nuts_converged; NUTS cost = escalating ladder, fit.py compose_nuts)',
             '',
             f'- MB flags vs diagnostics, all datasets: {total.tolist()} '
             '(flagged & fired, flagged & silent, unflagged & fired, unflagged & silent, '
@@ -1300,10 +1300,10 @@ class PriorSensitivity:
             *md,
         ]
         for name in self.data:
-            ev_path = self.resultPath(f'_evidence_{name}.csv')
+            ev_path = self.result_path(f'_evidence_{name}.csv')
             if ev_path.exists():
-                md += self._paperEvidence(name, pd.read_csv(ev_path))
-        self.resultPath('_paper.md').write_text('\n'.join(md) + '\n')
+                md += self._paper_evidence(name, pd.read_csv(ev_path))
+        self.result_path('_paper.md').write_text('\n'.join(md) + '\n')
         tex = {
             'prior_grid_setup': [
                 r'\begin{tabular}{lcc|cc|cc}',
@@ -1334,12 +1334,12 @@ class PriorSensitivity:
             ],
         }
         for stem, lines in tex.items():
-            path = self.resultPath(f'_{stem}.tex')
+            path = self.result_path(f'_{stem}.tex')
             path.write_text('\n'.join([*lines, r'    \bottomrule', r'\end{tabular}', '']))
             logger.info('saved %s', path)
-        logger.info('saved %s', self.resultPath('_paper.md'))
+        logger.info('saved %s', self.result_path('_paper.md'))
 
-    def _paperEvidence(self, name: str, ev: pd.DataFrame) -> list[str]:
+    def _paper_evidence(self, name: str, ev: pd.DataFrame) -> list[str]:
         """IS evidence vs bridge on the NUTS draws (t proposal fitted to the MB draws, the reported
         estimator; flow pool for comparison), and the Bayes-factor curve."""
         meta = self.meta[name]
@@ -1405,8 +1405,8 @@ class PriorSensitivity:
         if self.cfg.dry_run:
             logger.info(
                 'plot: %s from %s',
-                self.resultPath('.pdf'),
-                [self.resultPath(f'_{n}.csv').name for n in names],
+                self.result_path('.pdf'),
+                [self.result_path(f'_{n}.csv').name for n in names],
             )
             return
         with plt.rc_context(FIG_RC):
@@ -1414,20 +1414,20 @@ class PriorSensitivity:
                 self._save(self._figure(names, sd_family), suffix)
             # _main: key-effect row only, a compact version of the 2 x 3 figures
             self._save(self._figure(names, 'halfnormal', rows=1), '_main')
-            if all(self.resultPath(f'_evidence_{n}.csv').exists() for n in names):
-                self.plotEvidence()
+            if all(self.result_path(f'_evidence_{n}.csv').exists() for n in names):
+                self.plot_evidence()
 
     def _figure(self, names: list[str], sd_family: str, rows: int = 2):
         height = PANEL_H * rows + LEGEND_H
         fig, axes = plt.subplots(rows, len(names), figsize=(FIG_W, height), squeeze=False)
         for c, name in enumerate(names):
-            df = pd.read_csv(self.resultPath(f'_{name}.csv'))
+            df = pd.read_csv(self.result_path(f'_{name}.csv'))
             meta = self.meta[name]
             key = f'b_{DATASETS[name]["key"]}'
             sd_prior = (sd_family, meta['nuts_sd'][sd_family])
-            self._panelTauBeta(axes[0, c], df, key, sd_prior)
+            self._panel_tau_beta(axes[0, c], df, key, sd_prior)
             if rows == 2:
-                self._panelTauSigma(axes[1, c], df, 'sd_Intercept', meta['fig_tau_beta'])
+                self._panel_tau_sigma(axes[1, c], df, 'sd_Intercept', meta['fig_tau_beta'])
                 axes[1, c].set_ylabel(r'$\sigma_{\mathrm{Intercept}}$')
             label, family = PAPER_NAMES[name]
             sd_label = {'halfnormal': 'HN', 'exponential': 'Exp'}[sd_family]
@@ -1459,17 +1459,17 @@ class PriorSensitivity:
         return fig
 
     @staticmethod
-    def _acceptMarkers(ax, x: pd.Series, y: pd.Series, accept: pd.Series, marker: str) -> None:
+    def _accept_markers(ax, x: pd.Series, y: pd.Series, accept: pd.Series, marker: str) -> None:
         ax.scatter(x, y, c=accept, cmap=ACCEPT_CMAP, norm=ACCEPT_NORM, marker=marker, s=30,
                    edgecolors=C_MB, linewidths=0.6, zorder=3)  # fmt: skip
 
     @staticmethod
-    def _nutsDots(ax, nu: pd.DataFrame, x: pd.Series, key: str, marker: str, mfc: str) -> None:
+    def _nuts_dots(ax, nu: pd.DataFrame, x: pd.Series, key: str, marker: str, mfc: str) -> None:
         """NUTS median and 90% interval."""
         yerr = [nu[f'{key}_q50'] - nu[f'{key}_q05'], nu[f'{key}_q95'] - nu[f'{key}_q50']]
         ax.errorbar(x, nu[f'{key}_q50'], yerr=yerr, fmt=marker, color=C_NUTS, mfc=mfc, ms=4.5, lw=1)
 
-    def _panelTauBeta(self, ax, df: pd.DataFrame, key: str, sd_prior: tuple[str, float]) -> None:
+    def _panel_tau_beta(self, ax, df: pd.DataFrame, key: str, sd_prior: tuple[str, float]) -> None:
         # Normal slope priors only; the Student-t results are reported in the addendum tables
         sl = df[
             (df.ffx_family == 'normal')
@@ -1478,20 +1478,20 @@ class PriorSensitivity:
         ]
         mb = sl[sl.method == 'MB'].sort_values('tau_beta')
         ax.plot(mb.tau_beta, mb[f'{key}_q50'], color=C_MB, lw=1.6)
-        self._acceptMarkers(ax, mb.tau_beta, mb[f'{key}_q50'], mb.accept_rate, 'o')
+        self._accept_markers(ax, mb.tau_beta, mb[f'{key}_q50'], mb.accept_rate, 'o')
         ax.fill_between(
             mb.tau_beta, mb[f'{key}_q05'], mb[f'{key}_q95'], color=C_MB, alpha=0.13, lw=0
         )
         nu = sl[sl.method == 'NUTS']
-        self._nutsDots(ax, nu, nu.tau_beta * 0.96, key, 'o', C_NUTS)
+        self._nuts_dots(ax, nu, nu.tau_beta * 0.96, key, 'o', C_NUTS)
         self._axis(ax, df.tau_beta, r'$\tau_\beta$')
 
-    def _panelTauSigma(self, ax, df: pd.DataFrame, key: str, tau_beta: float) -> None:
+    def _panel_tau_sigma(self, ax, df: pd.DataFrame, key: str, tau_beta: float) -> None:
         sl = df[(df.ffx_family == 'normal') & np.isclose(df.tau_beta, tau_beta)]
         for fam, ls in (('halfnormal', '-'), ('halfstudent', '--'), ('exponential', ':')):
             mb = sl[(sl.method == 'MB') & (sl.sigma_family == fam)].sort_values('tau_sigma')
             ax.plot(mb.tau_sigma, mb[f'{key}_q50'], color=C_MB, ls=ls, lw=1.6)
-            self._acceptMarkers(
+            self._accept_markers(
                 ax, mb.tau_sigma, mb[f'{key}_q50'], mb.accept_rate, SD_MARKERS.get(fam, 'v')
             )
             ax.fill_between(
@@ -1499,7 +1499,7 @@ class PriorSensitivity:
             )
         for fam, marker in SD_MARKERS.items():
             nu = sl[(sl.method == 'NUTS') & (sl.sigma_family == fam)]
-            self._nutsDots(ax, nu, nu.tau_sigma, key, marker, C_NUTS)
+            self._nuts_dots(ax, nu, nu.tau_sigma, key, marker, C_NUTS)
         self._axis(ax, df.tau_sigma, r'$\tau_\sigma$')
 
     @staticmethod
@@ -1513,11 +1513,11 @@ class PriorSensitivity:
         ax.set_xlabel(xlabel)
         ax.grid(True, alpha=0.3)
 
-    def plotEvidence(self) -> None:
+    def plot_evidence(self) -> None:
         names = list(self.data)
         fig, axes = plt.subplots(1, len(names), figsize=(FIG_W, PANEL_H + LEGEND_H), squeeze=False)
         for ax, name in zip(axes[0], names):
-            ev = pd.read_csv(self.resultPath(f'_evidence_{name}.csv'))
+            ev = pd.read_csv(self.result_path(f'_evidence_{name}.csv'))
             meta = self.meta[name]
             ev = ev[ev.ffx_family == 'normal']
             ts, tb = meta['nuts_sd']['halfnormal'], meta['fig_tau_beta']
@@ -1551,7 +1551,7 @@ class PriorSensitivity:
         self._save(fig, '_bf')
 
     def _save(self, fig, suffix: str) -> None:
-        path = self.resultPath(f'{suffix}.pdf')
+        path = self.result_path(f'{suffix}.pdf')
         extra = [] if self.cfg.fig_dir is None else [Path(self.cfg.fig_dir) / path.name]
         for out in (*extra, path):
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -1566,12 +1566,12 @@ class PriorSensitivity:
 
 if __name__ == '__main__':
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     study = PriorSensitivity(cfg)
-    study.logPlan()
+    study.log_plan()
     stages = {
         'export': study.export,
-        'mb': study.sampleMB,
+        'mb': study.sample_mb,
         'analyze': study.analyze,
         'bridge': study.bridge,
         'evidence': study.evidence,

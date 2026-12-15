@@ -19,12 +19,12 @@ import torch
 
 from metabeta.models.approximator import Approximator
 from metabeta.training.train import _coerce_cuda_rng_states, _coerce_rng_state_byte_tensor
-from metabeta.utils.config import modelFromYaml
+from metabeta.utils.config import model_from_yaml
 from metabeta.utils.dataloader import Dataloader
-from metabeta.utils.names import datasetFilename
+from metabeta.utils.names import dataset_filename
 
 
-DATA_PATH = Path('metabeta', 'outputs', 'data', 'tiny-n-mixed', datasetFilename('train', 1))
+DATA_PATH = Path('metabeta', 'outputs', 'data', 'tiny-n-mixed', dataset_filename('train', 1))
 if not DATA_PATH.exists():
     pytest.skip('tiny-n-mixed training data not found', allow_module_level=True)
 
@@ -37,7 +37,7 @@ def dl() -> Dataloader:
 @pytest.fixture(scope='module')
 def model(dl: Dataloader) -> Approximator:
     model_cfg_path = Path('metabeta', 'configs', 'models', 'tiny.yaml')
-    model_cfg = modelFromYaml(model_cfg_path, dl.dataset.d, dl.dataset.q)
+    model_cfg = model_from_yaml(model_cfg_path, dl.dataset.d, dl.dataset.q)
     return Approximator(model_cfg)
 
 

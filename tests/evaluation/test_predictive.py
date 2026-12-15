@@ -1,12 +1,12 @@
-"""Tests for psisLooNLL and posteriorPredictiveCoverage in metabeta.evaluation.predictive."""
+"""Tests for psis_loo_nll and posterior_predictive_coverage in metabeta.evaluation.predictive."""
 import pytest
 import torch
 from torch import distributions as D
 
 from metabeta.evaluation.predictive import (
-    posteriorPredictiveCoverage,
-    posteriorPredictiveNLL,
-    psisLooNLL,
+    posterior_predictive_coverage,
+    posterior_predictive_nll,
+    psis_loo_nll,
 )
 
 
@@ -36,11 +36,11 @@ def _make_data(b: int, m: int, n: int, seed: int = 1) -> dict[str, torch.Tensor]
 # ---------------------------------------------------------------------------
 
 
-def test_psisLooNLL_shape_and_finite():
+def test_psis_loo_nll_shape_and_finite():
     b, m, n, s = 3, 4, 6, 256
     pp = _make_pp(b, m, n, s)
     data = _make_data(b, m, n)
-    loo_nll, pareto_k = psisLooNLL(pp, data)
+    loo_nll, pareto_k = psis_loo_nll(pp, data)
     assert loo_nll.shape == (b,)
     assert pareto_k.shape == (b,)
     assert torch.isfinite(loo_nll).all(), f'loo_nll: {loo_nll}'
@@ -48,13 +48,13 @@ def test_psisLooNLL_shape_and_finite():
     assert not pareto_k.isinf().any(), f'pareto_k contains inf: {pareto_k}'
 
 
-def test_psisLooNLL_with_is_weights_shape_and_finite():
+def test_psis_loo_nll_with_is_weights_shape_and_finite():
     b, m, n, s = 3, 4, 6, 256
     pp = _make_pp(b, m, n, s)
     data = _make_data(b, m, n)
     torch.manual_seed(3)
     w = torch.softmax(torch.randn(b, s), dim=-1)
-    loo_nll, pareto_k = psisLooNLL(pp, data, w=w)
+    loo_nll, pareto_k = psis_loo_nll(pp, data, w=w)
     assert loo_nll.shape == (b,)
     assert pareto_k.shape == (b,)
     assert torch.isfinite(loo_nll).all(), f'loo_nll: {loo_nll}'
@@ -66,7 +66,7 @@ def test_psisLooNLL_with_is_weights_shape_and_finite():
 # ---------------------------------------------------------------------------
 
 
-def test_psisLooNLL_respects_mask():
+def test_psis_loo_nll_respects_mask():
     """LOO NLL should be finite for variable-length groups."""
     b, m, n_max, s = 2, 3, 8, 256
     ns = [8, 5, 3]
@@ -81,7 +81,7 @@ def test_psisLooNLL_respects_mask():
     data = {'y': y, 'mask_n': mask_n}
     pp = _make_pp(b, m, n_max, s)
 
-    loo_nll, _ = psisLooNLL(pp, data)
+    loo_nll, _ = psis_loo_nll(pp, data)
     assert loo_nll.shape == (b,)
     assert torch.isfinite(loo_nll).all(), f'loo_nll: {loo_nll}'
 
@@ -91,7 +91,7 @@ def test_psisLooNLL_respects_mask():
 # ---------------------------------------------------------------------------
 
 
-def test_psisLooNLL_optimism_on_average():
+def test_psis_loo_nll_optimism_on_average():
     """
     LOO NLL should exceed in-sample ppNLL on average when the posterior mean
     tracks the observed data (i.e. the model is 'over-tuned' to the data).
@@ -107,8 +107,8 @@ def test_psisLooNLL_optimism_on_average():
     scale = torch.full((b, m, n, s), 0.3)
     pp = D.Normal(loc, scale)
 
-    in_sample = posteriorPredictiveNLL(pp, data)   # (b,)
-    loo_nll, _ = psisLooNLL(pp, data)              # (b,)
+    in_sample = posterior_predictive_nll(pp, data)   # (b,)
+    loo_nll, _ = psis_loo_nll(pp, data)              # (b,)
 
     mean_diff = (loo_nll - in_sample).mean().item()
     assert (
@@ -121,7 +121,7 @@ def test_psisLooNLL_optimism_on_average():
 # ---------------------------------------------------------------------------
 
 
-def test_psisLooNLL_pareto_k_benign():
+def test_psis_loo_nll_pareto_k_benign():
     """
     For a diffuse model with many obs per group, each observation is low-
     influence and mean Pareto k should be well below 0.7.
@@ -137,7 +137,7 @@ def test_psisLooNLL_pareto_k_benign():
     scale = torch.full((b, m, n, s), 2.0)
     pp = D.Normal(loc, scale)
 
-    _, pareto_k = psisLooNLL(pp, data)
+    _, pareto_k = psis_loo_nll(pp, data)
 
     # use nanmean in case some obs have degenerate k
     k_mean = pareto_k.nanmean().item()
@@ -145,7 +145,7 @@ def test_psisLooNLL_pareto_k_benign():
 
 
 # ---------------------------------------------------------------------------
-# posteriorPredictiveCoverage
+# posterior_predictive_coverage
 # ---------------------------------------------------------------------------
 
 
@@ -154,7 +154,7 @@ def test_ppc_shape_and_finite():
     pp = _make_pp(b, m, n, s)
     data = _make_data(b, m, n)
     alphas = [0.05, 0.1, 0.5]
-    cov, wid = posteriorPredictiveCoverage(pp, data, alphas=alphas)
+    cov, wid = posterior_predictive_coverage(pp, data, alphas=alphas)
     assert cov.shape == (len(alphas), b)
     assert wid.shape == (len(alphas), b)
     assert torch.isfinite(cov).all(), f'coverage not finite: {cov}'
@@ -169,7 +169,7 @@ def test_ppc_width_monotone_in_alpha():
     b, m, n, s = 4, 3, 8, 512
     pp = _make_pp(b, m, n, s)
     data = _make_data(b, m, n)
-    cov, wid = posteriorPredictiveCoverage(pp, data, alphas=[0.5, 0.1])
+    cov, wid = posterior_predictive_coverage(pp, data, alphas=[0.5, 0.1])
     # wid[0] = 50% interval, wid[1] = 90% interval
     assert (wid[1] >= wid[0] - 1e-6).all(), f'90% width not >= 50% width: {wid}'
 
@@ -186,7 +186,7 @@ def test_ppc_calibrated_coverage():
     data = {'y': y, 'mask_n': torch.ones(b, m, n, dtype=torch.bool)}
 
     alphas = [0.1, 0.5]   # 90% and 50% intervals
-    cov, _ = posteriorPredictiveCoverage(pp, data, alphas=alphas)
+    cov, _ = posterior_predictive_coverage(pp, data, alphas=alphas)
 
     mean_cov = cov.mean(dim=-1)   # average over datasets
     assert abs(mean_cov[0].item() - 0.9) < 0.05, f'90% coverage = {mean_cov[0]:.3f}'
@@ -202,7 +202,7 @@ def test_ppc_diffuse_overcoverage():
     loc = torch.zeros(b, m, n, s)
     scale = torch.full((b, m, n, s), 100.0)
     pp = D.Normal(loc, scale)
-    cov, _ = posteriorPredictiveCoverage(pp, data, alphas=[0.05])   # 95% CI
+    cov, _ = posterior_predictive_coverage(pp, data, alphas=[0.05])   # 95% CI
     assert cov.mean() > 0.9, f'expected near-100% coverage with scale=100, got {cov.mean():.3f}'
 
 
@@ -212,7 +212,7 @@ def test_ppc_with_is_weights_shape_and_finite():
     data = _make_data(b, m, n)
     torch.manual_seed(5)
     w = torch.softmax(torch.randn(b, s), dim=-1)
-    cov, wid = posteriorPredictiveCoverage(pp, data, w=w, alphas=[0.05, 0.5])
+    cov, wid = posterior_predictive_coverage(pp, data, w=w, alphas=[0.05, 0.5])
     assert cov.shape == (2, b)
     assert wid.shape == (2, b)
     assert torch.isfinite(cov).all()
@@ -233,7 +233,7 @@ def test_ppc_respects_mask():
     data = {'y': y, 'mask_n': mask_n}
     pp = _make_pp(b, m, n_max, s)
 
-    cov, wid = posteriorPredictiveCoverage(pp, data, alphas=[0.1])
+    cov, wid = posterior_predictive_coverage(pp, data, alphas=[0.1])
     assert cov.shape == (1, b)
     assert torch.isfinite(cov).all()
     assert torch.isfinite(wid).all()
@@ -241,7 +241,7 @@ def test_ppc_respects_mask():
 
 def test_ppc_normal_fast_path_matches_sampling():
     """Normal fast path (CDF) should agree with the sampling path on coverage."""
-    from metabeta.evaluation.predictive import _predQuantile
+    from metabeta.evaluation.predictive import _pred_quantile
 
     torch.manual_seed(99)
     b, m, n, s = 8, 4, 12, 4096   # large s for accurate sampling reference
@@ -255,7 +255,7 @@ def test_ppc_normal_fast_path_matches_sampling():
     alphas = [0.1, 0.5]
 
     # Normal fast path
-    cov_fast, wid_fast = posteriorPredictiveCoverage(pp_normal, data, alphas=alphas)
+    cov_fast, wid_fast = posterior_predictive_coverage(pp_normal, data, alphas=alphas)
 
     # Sampling reference (force the slow path via a wrapper distribution)
     class _Wrap(D.Distribution):
@@ -272,7 +272,7 @@ def test_ppc_normal_fast_path_matches_sampling():
         def log_prob(self, x):
             return self._base.log_prob(x)
 
-    cov_slow, _ = posteriorPredictiveCoverage(_Wrap(pp_normal), data, alphas=alphas)
+    cov_slow, _ = posterior_predictive_coverage(_Wrap(pp_normal), data, alphas=alphas)
 
     # Coverage should agree to within Monte Carlo noise (< 3pp on 4096 samples)
     diff = (cov_fast - cov_slow).abs().mean().item()

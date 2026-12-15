@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from metabeta.utils.initializers import zeroInitializer
+from metabeta.utils.initializers import zero_initializer
 from metabeta.models.feedforward import TransformerFFN
 
 
@@ -19,7 +19,7 @@ class MHA(nn.Module):
         super().__init__()
         self.mha = nn.MultiheadAttention(d_model, n_heads, dropout, bias=use_bias, batch_first=True)
         if zero_init:
-            zeroInitializer(self.mha.out_proj)
+            zero_initializer(self.mha.out_proj)
 
     def forward(
         self,
@@ -137,7 +137,7 @@ class ISAB(nn.Module):
         self._I = nn.Parameter(torch.empty(n_inducing, d_model))
         nn.init.normal_(self._I, 0.0, 0.02)
 
-    def _getI(self, x: torch.Tensor) -> torch.Tensor:
+    def _get_i(self, x: torch.Tensor) -> torch.Tensor:
         shape = x.shape[:-2]
         I = self._I
         return I.expand(*shape, *I.shape)
@@ -147,7 +147,7 @@ class ISAB(nn.Module):
         x: torch.Tensor,  # (batch, seq_len, d_model)
         key_padding_mask: torch.Tensor | None = None,  # (batch, seq_len)
     ) -> torch.Tensor:
-        i = self._getI(x)
+        i = self._get_i(x)
         h = self.mab0(i, x, key_padding_mask=key_padding_mask)
         h = self.mab1(x, h)
         return h

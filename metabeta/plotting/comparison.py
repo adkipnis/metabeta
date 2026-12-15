@@ -4,13 +4,13 @@ from matplotlib import pyplot as plt
 
 from metabeta.utils.evaluation import (
     EvaluationSummary,
-    dictMean,
+    dict_mean,
 )
-from metabeta.utils.plot import DPI, legendProxy, savePlot
-from metabeta.utils.results import getNames, getCorrRfxNames, Proposal
-from metabeta.plotting.recovery import _prepareRecoveryData, _plotRecoveryGrouped
-from metabeta.plotting.coverage import _plotCoverage
-from metabeta.plotting.sbc import _plotSbcRow
+from metabeta.utils.plot import DPI, legend_proxy, save_plot
+from metabeta.utils.results import get_names, get_corr_rfx_names, Proposal
+from metabeta.plotting.recovery import _prepare_recovery_data, _plot_recovery_grouped
+from metabeta.plotting.coverage import _plot_coverage
+from metabeta.plotting.sbc import _plot_sbc_row
 
 _COL_TITLES = [
     'Fixed Effects',
@@ -38,7 +38,7 @@ _PLOT_RIGHT_MARGIN = 0.89
 _ROW_GAP_IN = 0.35
 
 
-def _trimRowGaps(fig, axs, rect, gap_in: float = _ROW_GAP_IN, passes: int = 2) -> None:
+def _trim_row_gaps(fig, axs, rect, gap_in: float = _ROW_GAP_IN, passes: int = 2) -> None:
     """Shrink the figure height so the square rows sit ``gap_in`` apart.
 
     The axes are square (box_aspect=1) but the columns end up narrower than their nominal slot,
@@ -58,7 +58,7 @@ def _trimRowGaps(fig, axs, rect, gap_in: float = _ROW_GAP_IN, passes: int = 2) -
         fig.tight_layout(rect=rect)
 
 
-def _rightLegendHandles(axs) -> dict[str, object]:
+def _right_legend_handles(axs) -> dict[str, object]:
     handles_by_label: dict[str, object] = {}
     for ax in axs.flat:
         handles, axis_labels = ax.get_legend_handles_labels()
@@ -70,11 +70,11 @@ def _rightLegendHandles(axs) -> dict[str, object]:
             ):
                 continue
             # opaque stand-in: plotted artists are translucent, washing out the swatches
-            handles_by_label[axis_label] = legendProxy(handle, axis_label)
+            handles_by_label[axis_label] = legend_proxy(handle, axis_label)
     return handles_by_label
 
 
-def plotComparison(
+def plot_comparison(
     summaries: list[EvaluationSummary],
     proposals: list[Proposal],
     labels: list[str],
@@ -97,10 +97,10 @@ def plotComparison(
         lower = i == nrows - 1
 
         # cols 0-(n_rec-1): recovery scatter
-        targets, estimates, masks, names, metrics = _prepareRecoveryData(
+        targets, estimates, masks, names, metrics = _prepare_recovery_data(
             summary, data, show_corr_rfx=show_corr_rfx
         )
-        _plotRecoveryGrouped(
+        _plot_recovery_grouped(
             axs[i, :n_rec],  # type: ignore
             targets=targets,
             estimates=estimates,
@@ -117,16 +117,16 @@ def plotComparison(
 
         # col n_rec: coverage
         names_cov = (
-            getNames('ffx', proposal.d)
-            + getNames('sigmas', proposal.q, has_sigma_eps=proposal.has_sigma_eps)
-            + (getCorrRfxNames(proposal.q) if show_corr_rfx and proposal.d_corr > 0 else [])
-            + getNames('rfx', proposal.q)
+            get_names('ffx', proposal.d)
+            + get_names('sigmas', proposal.q, has_sigma_eps=proposal.has_sigma_eps)
+            + (get_corr_rfx_names(proposal.q) if show_corr_rfx and proposal.d_corr > 0 else [])
+            + get_names('rfx', proposal.q)
         )
         stats_cov = {
-            'ECE': 100 * dictMean(summary.aggregated.ece),
-            'EACE': 100 * dictMean(summary.aggregated.eace),
+            'ECE': 100 * dict_mean(summary.aggregated.ece),
+            'EACE': 100 * dict_mean(summary.aggregated.eace),
         }
-        _plotCoverage(
+        _plot_coverage(
             axs[i, n_rec],
             summary.aggregated.coverage,
             names_cov,
@@ -140,7 +140,7 @@ def plotComparison(
         axs[i, n_rec].set_ylabel('')
 
         # col n_rec+1: SBC
-        _plotSbcRow(
+        _plot_sbc_row(
             axs[i, n_rec + 1],
             proposal,
             data,
@@ -158,7 +158,7 @@ def plotComparison(
     for ax in axs.flat:
         ax.set_box_aspect(1)
     if legend_right:
-        handles_by_label = _rightLegendHandles(axs)
+        handles_by_label = _right_legend_handles(axs)
         if handles_by_label:
             fig.legend(
                 handles_by_label.values(),
@@ -172,12 +172,12 @@ def plotComparison(
     else:
         rect = (0.0, 0.0, 1.0, 1.0)
     fig.tight_layout(rect=rect)
-    _trimRowGaps(fig, axs, rect)
+    _trim_row_gaps(fig, axs, rect)
 
     saved_path = None
     if plot_dir is not None:
-        savePlot(plot_dir, plot_name, epoch=epoch, ending='pdf')
-        saved_path = savePlot(plot_dir, plot_name, epoch=epoch, ending='png')
+        save_plot(plot_dir, plot_name, epoch=epoch, ending='pdf')
+        saved_path = save_plot(plot_dir, plot_name, epoch=epoch, ending='png')
     if show:
         plt.show()
     plt.close(fig)

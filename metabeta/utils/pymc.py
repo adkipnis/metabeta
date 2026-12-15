@@ -4,10 +4,10 @@ from typing import Any
 
 import numpy as np
 
-from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF, hasSigmaEps
+from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF, has_sigma_eps
 
 
-def buildPymc(ds: dict[str, np.ndarray], force_diagonal: bool = False) -> Any:
+def build_pymc(ds: dict[str, np.ndarray], force_diagonal: bool = False) -> Any:
     """Build a PyMC GLMM for a single unpadded dataset.
 
     The PyMC dependency is imported lazily so this shipped helper can live in the
@@ -96,14 +96,14 @@ def buildPymc(ds: dict[str, np.ndarray], force_diagonal: bool = False) -> Any:
     return model
 
 
-def extractSingle(trace: Any, name: str) -> np.ndarray:
+def extract_single(trace: Any, name: str) -> np.ndarray:
     """Flatten (chains, draws, ...) into (1, n_s, ...)."""
     x = trace.posterior[name].to_numpy()
     x = x.reshape((x.shape[0] * x.shape[1],) + x.shape[2:])
     return x[None, ...]
 
 
-def extractAll(
+def extract_all(
     trace: Any,
     ds: dict[str, np.ndarray],
     d: int,
@@ -114,22 +114,22 @@ def extractAll(
     """Extract posterior arrays from a trace into the (1, n_s, ...) convention."""
     likelihood_family = int(ds.get('likelihood_family', 0))
     ffx = np.concatenate(
-        [extractSingle(trace, 'Intercept' if j == 0 else f'x{j}') for j in range(d)], axis=0
+        [extract_single(trace, 'Intercept' if j == 0 else f'x{j}') for j in range(d)], axis=0
     )
     sigma_rfx = np.concatenate(
-        [extractSingle(trace, '1|i_sigma' if j == 0 else f'x{j}|i_sigma') for j in range(q)],
+        [extract_single(trace, '1|i_sigma' if j == 0 else f'x{j}|i_sigma') for j in range(q)],
         axis=0,
     )
     rfx = np.concatenate(
-        [extractSingle(trace, '1|i' if j == 0 else f'x{j}|i') for j in range(q)], axis=0
+        [extract_single(trace, '1|i' if j == 0 else f'x{j}|i') for j in range(q)], axis=0
     ).swapaxes(2, 1)
 
     out = {f'{prefix}_ffx': ffx, f'{prefix}_sigma_rfx': sigma_rfx, f'{prefix}_rfx': rfx}
-    if hasSigmaEps(likelihood_family):
-        out[f'{prefix}_sigma_eps'] = extractSingle(trace, 'sigma')
+    if has_sigma_eps(likelihood_family):
+        out[f'{prefix}_sigma_eps'] = extract_single(trace, 'sigma')
     correlated = float(ds.get('eta_rfx', 0)) > 0 and q >= 2 and not force_diagonal
     if correlated:
-        out[f'{prefix}_corr_rfx'] = extractSingle(trace, '_lkj_rfx_corr')
+        out[f'{prefix}_corr_rfx'] = extract_single(trace, '_lkj_rfx_corr')
     else:
         n_s = ffx.shape[-1]
         out[f'{prefix}_corr_rfx'] = np.tile(np.eye(q, dtype=ffx.dtype)[None, None], (1, n_s, 1, 1))

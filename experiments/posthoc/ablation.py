@@ -71,7 +71,7 @@ warmNuts are self-contained (settings below); only the opt-in svgd condition
 imports its run function from benchmarks/ lazily, since that directory is
 gitignored and absent on cluster clones.
 
-Data loading uses Collection + collateGrouped so that per-dataset unpadded
+Data loading uses Collection + collate_grouped so that per-dataset unpadded
 dicts are available for NUTS-based methods.
 
 Results are printed to stdout and also written as markdown to
@@ -108,23 +108,23 @@ sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 
 from build_ckpt import BEST_SEEDS, _ckpt_dir                           # noqa: E402
 
-from metabeta.evaluation.summary import getSummary, summaryTable
+from metabeta.evaluation.summary import get_summary, summary_table
 from metabeta.models.approximator import Approximator
-from metabeta.utils.evaluation import EvaluationSummary, simulatorClipped, subsetProposal
-from metabeta.posthoc.importance import ImportanceSampler, weightsTag
+from metabeta.utils.evaluation import EvaluationSummary, simulator_clipped, subset_proposal
+from metabeta.posthoc.importance import ImportanceSampler, weights_tag
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
-from metabeta.posthoc.metropolis import IS2_N_INNER, MetropolisSampler, suggestPoolSize
-from metabeta.posthoc.warmnuts import WarmNuts, _stackProposals, needsEscalation
+from metabeta.posthoc.metropolis import IS2_N_INNER, MetropolisSampler, suggest_pool_size
+from metabeta.posthoc.warmnuts import WarmNuts, _stack_proposals, needs_escalation
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch, toDevice
-from metabeta.utils.fits import fitPath, loadFits
-from metabeta.utils.results import Proposal, concatProposalsBatch
-from metabeta.utils.constants import hasSigmaEps
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch, to_device
+from metabeta.utils.fits import fit_path, load_fits
+from metabeta.utils.results import Proposal, concat_proposals_batch
+from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.padding import unpad
-from metabeta.utils.posterior_cache import loadProposalCache, maskTag
+from metabeta.utils.posterior_cache import load_proposal_cache, mask_tag
 from metabeta.utils.posterior_eval import MOVES_RW
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.warmfit import cachePath, loadFit, saveFit
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.warmfit import cache_path, load_fit, save_fit
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -177,7 +177,7 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def buildModels(families: list[str], sizes: list[str], prefix: str) -> list[dict]:
+def build_models(families: list[str], sizes: list[str], prefix: str) -> list[dict]:
     models = []
     for family in families:
         for size in sizes:
@@ -203,7 +203,7 @@ def buildModels(families: list[str], sizes: list[str], prefix: str) -> list[dict
 # ---------------------------------------------------------------------------
 
 
-def loadModel(ckpt: Path) -> tuple[Approximator, int]:
+def load_model(ckpt: Path) -> tuple[Approximator, int]:
     payload = torch.load(ckpt, map_location='cpu', weights_only=False)
     model_cfg = ApproximatorConfig(**payload['model_cfg'])
     model = Approximator(model_cfg)
@@ -212,22 +212,22 @@ def loadModel(ckpt: Path) -> tuple[Approximator, int]:
     return model, payload['epoch']
 
 
-def loadData(path: Path, n_limit: int | None) -> tuple[list, list[dict], dict, dict]:
+def load_data(path: Path, n_limit: int | None) -> tuple[list, list[dict], dict, dict]:
     """Load up to n_limit datasets (or the entire split if n_limit is None).
 
     Returns
     -------
     items        : list of Collection items; used to build sub-batches
-    ds_list      : list of fully-unpadded numpy dicts for NUTS / buildPymc
+    ds_list      : list of fully-unpadded numpy dicts for NUTS / build_pymc
     tensor_batch : single collated tensor dict, un-rescaled (for NUTS flow init)
     full_batch   : rescaled tensor_batch (ground truth for evaluation)
     """
     # no reference fits merged: the NUTS fit decompresses to ~6.5 GB (nuts_rfx) and only
-    # runNutsFromNpz needs it, so it loads test.nuts.npz lazily itself
+    # run_nuts_from_npz needs it, so it loads test.nuts.npz lazily itself
     col = Collection(path, permute=False)
     n = len(col) if n_limit is None else min(n_limit, len(col))
     items = [col[i] for i in range(n)]
-    tensor_batch = collateGrouped(items)
+    tensor_batch = collate_grouped(items)
 
     ds_list = []
     for i in range(n):
@@ -235,10 +235,10 @@ def loadData(path: Path, n_limit: int | None) -> tuple[list, list[dict], dict, d
         sizes = {k: ds[k] for k in 'dqmn'}
         ds_list.append(unpad(ds, sizes))
 
-    return items, ds_list, tensor_batch, rescaleData(tensor_batch)
+    return items, ds_list, tensor_batch, rescale_data(tensor_batch)
 
 
-def collectProposals(
+def collect_proposals(
     model: Approximator,
     items: list,
     n_samples: int,
@@ -253,13 +253,13 @@ def collectProposals(
     proposals, batches = [], []
     with torch.no_grad():
         for i in range(0, len(items), batch_size):
-            batch = collateGrouped(items[i : i + batch_size])
-            # toDevice mutates its dict in place - pass a shallow copy so `batch`
+            batch = collate_grouped(items[i : i + batch_size])
+            # to_device mutates its dict in place - pass a shallow copy so `batch`
             # keeps its cpu tensors for rescale() and the posthoc methods
-            proposal = model.estimate(toDevice(dict(batch), device), n_samples=n_samples)
+            proposal = model.estimate(to_device(dict(batch), device), n_samples=n_samples)
             proposal.to('cpu')
             proposal.rescale(batch['sd_y'])
-            batch = rescaleData(batch)
+            batch = rescale_data(batch)
             proposals.append(proposal)
             batches.append(batch)
     return proposals, batches
@@ -270,15 +270,15 @@ def collectProposals(
 # ---------------------------------------------------------------------------
 
 
-def buildBatches(items: list, batch_size: int) -> list:
+def build_batches(items: list, batch_size: int) -> list:
     """Rescaled data sub-batches (model-independent), aligned with the proposal sub-batches."""
     batches = []
     for i in range(0, len(items), batch_size):
-        batches.append(rescaleData(collateGrouped(items[i : i + batch_size])))
+        batches.append(rescale_data(collate_grouped(items[i : i + batch_size])))
     return batches
 
 
-def findMbCache(
+def find_mb_cache(
     data_dir: Path, split: str, run_name: str, n_needed: int, prefix: str
 ) -> Path | None:
     """Smallest MB posterior-sample cache with >= n_needed samples for this checkpoint/split.
@@ -298,7 +298,7 @@ def findMbCache(
     return best
 
 
-def _cacheFresh(cache: Path, data_path: Path, ckpt: Path) -> bool:
+def _cache_fresh(cache: Path, data_path: Path, ckpt: Path) -> bool:
     """True if the cache is at least as new as the data file and the checkpoint."""
     ref_mtime = 0.0
     for ref in (data_path, ckpt):
@@ -307,11 +307,11 @@ def _cacheFresh(cache: Path, data_path: Path, ckpt: Path) -> bool:
     return cache.stat().st_mtime >= ref_mtime
 
 
-def _trimProposal(p: Proposal, n_samples: int, m: int) -> Proposal:
+def _trim_proposal(p: Proposal, n_samples: int, m: int) -> Proposal:
     """Trim a batch-sliced cached proposal to n_samples draws and m local groups.
 
     The merged cache pads local groups to the split-wide max_m; ``m`` is the sub-batch's
-    own padding (from collateGrouped), so [:, :m] keeps every real group and drops only
+    own padding (from collate_grouped), so [:, :m] keeps every real group and drops only
     the extra split-wide padding. Flow draws are i.i.d., so the first n_samples are a
     valid subsample when the cache holds more than requested.
     """
@@ -334,7 +334,7 @@ def _trimProposal(p: Proposal, n_samples: int, m: int) -> Proposal:
     return trimmed
 
 
-def splitMergedProposal(merged: Proposal, batches: list, n_samples: int) -> list:
+def split_merged_proposal(merged: Proposal, batches: list, n_samples: int) -> list:
     """Split a merged full-split cache into per-sub-batch proposals aligned with ``batches``."""
     proposals = []
     start = 0
@@ -342,12 +342,12 @@ def splitMergedProposal(merged: Proposal, batches: list, n_samples: int) -> list
         b = batch['X'].shape[0]
         m = batch['rfx'].shape[1]
         sliced = merged.slice_b(start, start + b)
-        proposals.append(_trimProposal(sliced, n_samples, m))
+        proposals.append(_trim_proposal(sliced, n_samples, m))
         start += b
     return proposals
 
 
-def loadOrSampleProposals(
+def load_or_sample_proposals(
     model: Approximator,
     items: list,
     n_samples: int,
@@ -361,17 +361,17 @@ def loadOrSampleProposals(
     device: str = 'cpu',
 ) -> tuple[list, list]:
     """Reuse evaluate.py's cached MB samples when a fresh, large-enough cache exists."""
-    cache = findMbCache(data_dir, split, run_name, n_samples, prefix)
-    if cache is not None and _cacheFresh(cache, data_path, ckpt):
+    cache = find_mb_cache(data_dir, split, run_name, n_samples, prefix)
+    if cache is not None and _cache_fresh(cache, data_path, ckpt):
         try:
-            merged, _ = loadProposalCache(cache)
+            merged, _ = load_proposal_cache(cache)
         except (KeyError, ValueError) as exc:
             # e.g. version-1 caches written before the 2026-07-28 log-det fix
             print(f'  MB samples (n={n_samples}): invalid cache {cache.name} ({exc}); sampling')
-            return collectProposals(model, items, n_samples, batch_size, device)
+            return collect_proposals(model, items, n_samples, batch_size, device)
         if merged.samples_g.shape[0] >= len(items):
-            batches = buildBatches(items, batch_size)
-            proposals = splitMergedProposal(merged, batches, n_samples)
+            batches = build_batches(items, batch_size)
+            proposals = split_merged_proposal(merged, batches, n_samples)
             print(f'  MB samples (n={n_samples}): loaded cache {cache.name}')
             return proposals, batches
         print(
@@ -381,7 +381,7 @@ def loadOrSampleProposals(
     else:
         reason = 'no matching cache' if cache is None else f'stale cache {cache.name}'
         print(f'  MB samples (n={n_samples}): {reason}; sampling from model')
-    return collectProposals(model, items, n_samples, batch_size, device)
+    return collect_proposals(model, items, n_samples, batch_size, device)
 
 
 # ---------------------------------------------------------------------------
@@ -390,16 +390,16 @@ def loadOrSampleProposals(
 # Each condition's EvaluationSummary (and the diagnostic lines printed above its
 # table) is cached in the data dir, keyed by condition/checkpoint/split/sample
 # count - the predictive checks (PSIS-LOO over every observation) dominate a
-# rerun otherwise. Freshness follows _cacheFresh (data file + checkpoint mtime);
+# rerun otherwise. Freshness follows _cache_fresh (data file + checkpoint mtime);
 # --refresh-summaries forces recomputation after code changes.
 
 
-def _ablSummaryBase(data_dir: Path, split: str, cond: str, run_name: str, prefix: str, n_s: int):
+def _abl_summary_base(data_dir: Path, split: str, cond: str, run_name: str, prefix: str, n_s: int):
     # IS/IMH-derived summaries also key on the weight definition (WEIGHTS_VERSION)
-    return data_dir / f'summary_{split}_abl_{cond}_{run_name}_{prefix}_s{n_s}{weightsTag(cond)}'
+    return data_dir / f'summary_{split}_abl_{cond}_{run_name}_{prefix}_s{n_s}{weights_tag(cond)}'
 
 
-def loadAblSummary(base: Path, n_ds: int, refs: tuple, refresh: bool):
+def load_abl_summary(base: Path, n_ds: int, refs: tuple, refresh: bool):
     """Return (summary, diag_text) from a fresh cache, or None."""
     if refresh:
         return None
@@ -421,47 +421,47 @@ def loadAblSummary(base: Path, n_ds: int, refs: tuple, refresh: bool):
     return summary, diag
 
 
-def saveAblSummary(base: Path, summary: EvaluationSummary, diag: str) -> None:
+def save_abl_summary(base: Path, summary: EvaluationSummary, diag: str) -> None:
     summary.save(Path(f'{base}.pt'))
     if diag:
         Path(f'{base}.diag.txt').write_text(diag)
 
 
-# Paper convention (matches experiments/evaluation/oracle_posterior.py::flattenActiveParams):
+# Paper convention (matches experiments/evaluation/oracle_posterior.py::flatten_active_params):
 # the 'Average' row runs over fixed effects, rfx scales, rfx and sigma_eps;
 # the rfx correlations are exempt because every method identifies them poorly, and their
 # up-to-q(q-1)/2 dimensions would otherwise dominate the dimension-weighted average. The
 # per-class Corr(RFX) row is still printed. Unlike the oracle tables, all datasets of the split are
 # kept (no NUTS-convergence subset): the ablation scores against the ground truth. Only the
-# simulator-clipped ones leave (keptScorer).
+# simulator-clipped ones leave (kept_scorer).
 PAPER_AVERAGE_EXCLUDE = ('corr_rfx',)
 
 
-def ablTable(summary: EvaluationSummary, lf: int) -> str:
-    return summaryTable(summary, lf, exclude_from_average=PAPER_AVERAGE_EXCLUDE)
+def abl_table(summary: EvaluationSummary, lf: int) -> str:
+    return summary_table(summary, lf, exclude_from_average=PAPER_AVERAGE_EXCLUDE)
 
 
-def keptScorer(full_batch: dict, keep: np.ndarray, lf: int):
-    """getSummary of a full-split proposal on the datasets ``keep`` selects: simulator-clipped
+def kept_scorer(full_batch: dict, keep: np.ndarray, lf: int):
+    """get_summary of a full-split proposal on the datasets ``keep`` selects: simulator-clipped
     Poisson datasets leave the ablation, since NUTS fits another likelihood there
-    (utils.evaluation.simulatorClipped)."""
-    batch = full_batch if keep.all() else subsetBatch(full_batch, keep)
+    (utils.evaluation.simulator_clipped)."""
+    batch = full_batch if keep.all() else subset_batch(full_batch, keep)
 
     def score(proposal: Proposal) -> EvaluationSummary:
-        kept = proposal if keep.all() else subsetProposal(proposal, keep)
-        return getSummary(kept, batch, likelihood_family=lf)
+        kept = proposal if keep.all() else subset_proposal(proposal, keep)
+        return get_summary(kept, batch, likelihood_family=lf)
 
     return score
 
 
-def runRaw(proposals, score, lf, summary_cache=None):
+def run_raw(proposals, score, lf, summary_cache=None):
     if summary_cache is None:
-        summary_cache = score(concatProposalsBatch(proposals))
-    print(ablTable(summary_cache, lf))
+        summary_cache = score(concat_proposals_batch(proposals))
+    print(abl_table(summary_cache, lf))
     return summary_cache, ''
 
 
-def _weightHealth(proposal) -> str:
+def _weight_health(proposal) -> str:
     k = proposal.pareto_k
     if k is None:
         return ''
@@ -475,7 +475,7 @@ def _weightHealth(proposal) -> str:
     )
 
 
-def runIS(proposals, batches, score, lf, full=False, marginal=False, rb_redraw=False):
+def run_is(proposals, batches, score, lf, full=False, marginal=False, rb_redraw=False):
     out = []
     with torch.no_grad():
         for p, batch in zip(proposals, batches):
@@ -490,11 +490,11 @@ def runIS(proposals, batches, score, lf, full=False, marginal=False, rb_redraw=F
             )
             # slice-copy so is_results / redrawn rfx don't mutate the shared proposals
             out.append(sampler(p.slice_b(0, p.samples_g.shape[0])))
-    proposal = concatProposalsBatch(out)
-    diag = _weightHealth(proposal)
+    proposal = concat_proposals_batch(out)
+    diag = _weight_health(proposal)
     print(diag, end='')
     summary = score(proposal)
-    print(ablTable(summary, lf))
+    print(abl_table(summary, lf))
     return summary, diag
 
 
@@ -506,7 +506,7 @@ IMH_N_STEPS = 250
 IMH_BURNIN = 25
 
 
-def imhSampleCount(n_samples: int) -> tuple[int, int]:
+def imh_sample_count(n_samples: int) -> tuple[int, int]:
     """(n_steps, pool size) for IMH given the flow sample budget; pool = chains × steps."""
     n_steps = n_samples // IMH_N_CHAINS
     if n_steps <= IMH_BURNIN:
@@ -514,7 +514,7 @@ def imhSampleCount(n_samples: int) -> tuple[int, int]:
     return n_steps, IMH_N_CHAINS * n_steps
 
 
-def refineIMH(
+def refine_imh(
     mode,
     proposals,
     batches,
@@ -532,7 +532,7 @@ def refineIMH(
         p = p.slice_b(0, p.samples_g.shape[0])
         p.to(device)
         sampler = MetropolisSampler(
-            toDevice(batch, device),
+            to_device(batch, device),
             n_chains=IMH_N_CHAINS,
             n_steps=n_steps,
             burnin=IMH_BURNIN,
@@ -547,10 +547,10 @@ def refineIMH(
         accept_rates.append(diag['accept_rate'].cpu())
         moved.append(diag['moved'])
     moved = torch.cat(moved) if moves is not None else None
-    return concatProposalsBatch(imh_proposals), torch.cat(accept_rates, dim=0), moved
+    return concat_proposals_batch(imh_proposals), torch.cat(accept_rates, dim=0), moved
 
 
-def runIMH(
+def run_imh(
     mode,
     proposals,
     batches,
@@ -562,7 +562,7 @@ def runIMH(
     moves=None,
 ):
     t0 = time.perf_counter()
-    proposal, accept, moved = refineIMH(
+    proposal, accept, moved = refine_imh(
         mode,
         proposals,
         batches,
@@ -574,7 +574,7 @@ def runIMH(
     )
     t1 = time.perf_counter()
 
-    suggested = suggestPoolSize(accept)
+    suggested = suggest_pool_size(accept)
     n_ds = sum(b['y'].shape[0] for b in batches)
     diag = (
         f'  Acceptance  mean={accept.mean():.3f}  '
@@ -587,7 +587,7 @@ def runIMH(
         diag += f'  Local moves on {int(moved.sum())}/{moved.numel()} datasets (IMH ESS gate)\n'
     print(diag, end='')
     summary = score(proposal)
-    print(ablTable(summary, lf))
+    print(abl_table(summary, lf))
     return summary, diag, proposal
 
 
@@ -600,9 +600,9 @@ WN_DRAWS = 250
 WN_SAMPLES = WN_CHAINS * WN_DRAWS
 
 
-def _wnSamplesToProposal(samples: dict, lf: int) -> Proposal:
+def _wn_samples_to_proposal(samples: dict, lf: int) -> Proposal:
     """Rebuild a b=1 Proposal (standardized space) from cached warm-NUTS arrays."""
-    has_se = hasSigmaEps(lf)
+    has_se = has_sigma_eps(lf)
     ffx = torch.as_tensor(samples['ffx'])                       # (n_s, d)
     sigma_rfx = torch.as_tensor(samples['sigma_rfx'])           # (n_s, q)
     parts = [ffx, sigma_rfx]
@@ -624,7 +624,7 @@ def _wnSamplesToProposal(samples: dict, lf: int) -> Proposal:
     return Proposal(proposed, has_sigma_eps=has_se, corr_rfx=corr)
 
 
-def runWarmNutsLive(refined, tensor_batch, score, ds_list, lf, fits_dir, label, refit):
+def run_warm_nuts_live(refined, tensor_batch, score, ds_list, lf, fits_dir, label, refit):
     """Warm-started NUTS per dataset, seeded by the MB-IMH proposal ``refined``.
 
     ``refined`` is the seed Proposal in rescaled (evaluation) space, or a zero-argument
@@ -653,13 +653,13 @@ def runWarmNutsLive(refined, tensor_batch, score, ds_list, lf, fits_dir, label, 
     n_cached = 0
     t0 = time.perf_counter()
     for i, ds in enumerate(ds_list):
-        cache = cachePath(fits_dir, label, i)
+        cache = cache_path(fits_dir, label, i)
         samples = diag = None
         if cache.exists() and not refit:
-            samples, diag = loadFit(cache)
+            samples, diag = load_fit(cache)
             if samples['ffx'].shape[0] != n_expected:
                 samples = diag = None   # stale cache from different WN settings
-            elif needsEscalation(diag['max_rhat'], diag['min_ess']) and not diag.get(
+            elif needs_escalation(diag['max_rhat'], diag['min_ess']) and not diag.get(
                 'escalated', False
             ):
                 # pre-escalation fit with poor diagnostics - refit with rescue
@@ -688,7 +688,7 @@ def runWarmNutsLive(refined, tensor_batch, score, ds_list, lf, fits_dir, label, 
                 'escalated': wn_diag.get('escalated', False),
                 'wall_s': time.perf_counter() - t_ds,
             }
-            saveFit(cache, samples, diag)
+            save_fit(cache, samples, diag)
             esc = '  [escalated]' if diag['escalated'] else ''
             print(
                 f'\r  ds={i + 1}/{n_ds}  div={diag["n_div"]:4.0f}  '
@@ -696,7 +696,7 @@ def runWarmNutsLive(refined, tensor_batch, score, ds_list, lf, fits_dir, label, 
                 end='',
                 flush=True,
             )
-        per_ds.append(_wnSamplesToProposal(samples, lf))
+        per_ds.append(_wn_samples_to_proposal(samples, lf))
         diags.append(diag)
     if n_cached < n_ds:
         print()
@@ -718,15 +718,15 @@ def runWarmNutsLive(refined, tensor_batch, score, ds_list, lf, fits_dir, label, 
 
     target_d = tensor_batch['ffx'].shape[-1]
     target_q = tensor_batch['sigma_rfx'].shape[-1]
-    merged = _stackProposals(per_ds, target_d=target_d, target_q=target_q)
+    merged = _stack_proposals(per_ds, target_d=target_d, target_q=target_q)
     merged.rescale(tensor_batch['sd_y'][:n_ds])
     merged.reff = reff
     summary = score(merged)
-    print(ablTable(summary, lf))
+    print(abl_table(summary, lf))
     return summary, diag
 
 
-def runISLaplace(proposals, batches, score, lf, attach_only=False, n_inner=0, device='cpu'):
+def run_is_laplace(proposals, batches, score, lf, attach_only=False, n_inner=0, device='cpu'):
     out = []
     with torch.no_grad():
         for p, batch in zip(proposals, batches):
@@ -734,7 +734,7 @@ def runISLaplace(proposals, batches, score, lf, attach_only=False, n_inner=0, de
             p = p.slice_b(0, p.samples_g.shape[0])
             p.to(device)
             sampler = LaplaceImportanceSampler(
-                toDevice(dict(batch), device),
+                to_device(dict(batch), device),
                 attach_only=attach_only,
                 corr_prior=True,
                 pareto=True,
@@ -744,38 +744,38 @@ def runISLaplace(proposals, batches, score, lf, attach_only=False, n_inner=0, de
             p_out = sampler(p)
             p_out.to('cpu')
             out.append(p_out)
-    proposal = concatProposalsBatch(out)
-    diag = _weightHealth(proposal)
+    proposal = concat_proposals_batch(out)
+    diag = _weight_health(proposal)
     print(diag, end='')
     summary = score(proposal)
-    print(ablTable(summary, lf))
+    print(abl_table(summary, lf))
     return summary, diag
 
 
-def _nutsSummaryCache(npz_path: Path, n_ds: int) -> EvaluationSummary | None:
+def _nuts_summary_cache(npz_path: Path, n_ds: int) -> EvaluationSummary | None:
     """Cached full-split NUTS summary written by evaluate.py, if fresh and matching n_ds.
 
-    Loading it skips the ~6.5 GB nuts_rfx materialization and the getSummary pass over
+    Loading it skips the ~6.5 GB nuts_rfx materialization and the get_summary pass over
     NUTS's ~4000 draws, which otherwise dominates coldNuts runtime. Only returned when the
     cache covers exactly n_ds datasets (i.e. ablation runs the whole split, uncapped), so it
     stays comparable with the other conditions.
     """
     partition = npz_path.name.split('.')[0]
-    cache_path = npz_path.parent / f'summary_{partition}_nuts.pt'
-    fit_mtime = fitPath(npz_path, 'nuts').stat().st_mtime
-    if not cache_path.exists() or cache_path.stat().st_mtime < fit_mtime:
+    summary_path = npz_path.parent / f'summary_{partition}_nuts.pt'
+    fit_mtime = fit_path(npz_path, 'nuts').stat().st_mtime
+    if not summary_path.exists() or summary_path.stat().st_mtime < fit_mtime:
         return None
     try:
-        summary = EvaluationSummary.load(cache_path)
+        summary = EvaluationSummary.load(summary_path)
     except (KeyError, ValueError, RuntimeError):
         return None
     if summary.per_dataset.posterior_nll.shape[0] != n_ds:
         return None
-    print(f'  [cached summary] loaded {cache_path.name}')
+    print(f'  [cached summary] loaded {summary_path.name}')
     return summary
 
 
-def _mbSummaryCache(
+def _mb_summary_cache(
     data_dir: Path,
     split: str,
     run_name: str,
@@ -787,39 +787,39 @@ def _mbSummaryCache(
     """Cached MB (raw-flow) summary written by evaluate.py, if fresh and matching n_ds.
 
     The raw condition is just the MB checkpoint's flow samples, which evaluate.py already
-    summarised - so reuse that summary instead of recomputing getSummary. Matched by
+    summarised - so reuse that summary instead of recomputing get_summary. Matched by
     checkpoint/prefix/n_samples (seed, k, and pred-coverage flag are globbed since ablation
     does not fix them); only returned for the full uncapped split (n_ds match).
     """
     pattern = f'summary_{split}_mb_{run_name}_{prefix}_s{n_samples}_seed*_k*_predcov*_all.pt'
     ref_mtime = ckpt.stat().st_mtime if ckpt.exists() else 0.0
-    for cache_path in sorted(data_dir.glob(pattern)):
-        if cache_path.stat().st_mtime < ref_mtime:
+    for summary_path in sorted(data_dir.glob(pattern)):
+        if summary_path.stat().st_mtime < ref_mtime:
             continue
         try:
-            summary = EvaluationSummary.load(cache_path)
+            summary = EvaluationSummary.load(summary_path)
         except (KeyError, ValueError, RuntimeError):
             continue
         if summary.per_dataset.posterior_nll.shape[0] != n_ds:
             continue
-        print(f'  [cached summary] loaded {cache_path.name}')
+        print(f'  [cached summary] loaded {summary_path.name}')
         return summary
     return None
 
 
-def runNutsFromNpz(
+def run_nuts_from_npz(
     npz_path: Path, ds_list: list, tensor_batch: dict, score, lf: int, full_split: bool
 ):
     """Extract pre-computed NUTS results from test.nuts.npz and evaluate. The full-split summary
     cache is only read and written when ``score`` scores every dataset (``full_split``)."""
     n_ds = len(ds_list)
-    has_se = hasSigmaEps(lf)
+    has_se = has_sigma_eps(lf)
 
-    cached = _nutsSummaryCache(npz_path, n_ds) if full_split else None
+    cached = _nuts_summary_cache(npz_path, n_ds) if full_split else None
     if cached is not None:
         # only the tiny diagnostic arrays are needed; skip the ~6.5 GB nuts_rfx load entirely
         keys = ('nuts_divergences', 'nuts_duration', 'nuts_ess', 'nuts_sigma_rfx')
-        data = loadFits(npz_path, 'nuts', keys=keys)
+        data = load_fits(npz_path, 'nuts', keys=keys)
         nuts_divergences = data['nuts_divergences'][:n_ds]
         nuts_duration = data['nuts_duration'][:n_ds]
         nuts_ess = data['nuts_ess'][:n_ds]
@@ -831,7 +831,7 @@ def runNutsFromNpz(
             f'  divergences={total_divs}  reff={reff:.3f}  time/ds={total_time / n_ds:.1f}s  '
             f'(total={total_time:.0f}s)'
         )
-        print(ablTable(cached, lf))
+        print(abl_table(cached, lf))
         return
 
     # load each member once (nuts_rfx alone is ~6.5 GB); slice to n_ds and downcast to
@@ -846,7 +846,7 @@ def runNutsFromNpz(
         'nuts_duration',
         'nuts_ess',
     )
-    data = loadFits(npz_path, 'nuts', keys=keys)
+    data = load_fits(npz_path, 'nuts', keys=keys)
     n_total = data['nuts_divergences'].shape[0]
     nuts_ffx = data['nuts_ffx'][:n_ds].astype(np.float32)
     nuts_sigma_rfx = data['nuts_sigma_rfx'][:n_ds].astype(np.float32)
@@ -899,22 +899,22 @@ def runNutsFromNpz(
 
     target_d = tensor_batch['ffx'].shape[-1]
     target_q = tensor_batch['sigma_rfx'].shape[-1]
-    merged = _stackProposals(proposals, target_d=target_d, target_q=target_q)
+    merged = _stack_proposals(proposals, target_d=target_d, target_q=target_q)
     del proposals  # the stacked copy is all the summary needs (several GB at huge)
     merged.rescale(tensor_batch['sd_y'][:n_ds])
     merged.reff = reff
     summary = score(merged)
 
     # write the full-split summary back under the plain name evaluate.py and
-    # _nutsSummaryCache use, so the inline recompute only ever happens once per
+    # _nuts_summary_cache use, so the inline recompute only ever happens once per
     # data dir (evaluate.py's multi-model runs only write masked-subset caches)
     if full_split and n_ds == n_total:
         partition = npz_path.name.split('.')[0]
-        cache_path = npz_path.parent / f'summary_{partition}_nuts.pt'
-        summary.save(cache_path)
-        print(f'  [cached summary] saved {cache_path.name}')
+        summary_path = npz_path.parent / f'summary_{partition}_nuts.pt'
+        summary.save(summary_path)
+        print(f'  [cached summary] saved {summary_path.name}')
 
-    print(ablTable(summary, lf))
+    print(abl_table(summary, lf))
 
 
 class _Tee:
@@ -932,19 +932,19 @@ class _Tee:
             s.flush()
 
 
-def _renderTerminal(text: str) -> str:
+def _render_terminal(text: str) -> str:
     """Collapse '\\r'-based progress overwrites (tqdm.write) to their final state."""
     return '\n'.join(line.split('\r')[-1] for line in text.split('\n'))
 
 
 def main() -> None:
     args = setup()
-    models = buildModels(args.families, args.sizes, args.prefix)
+    models = build_models(args.families, args.sizes, args.prefix)
 
     # benchmarks/ is gitignored (absent on cluster clones) - only require it for
     # the opt-in condition that lives there
     if args.include_svgd:
-        from eval_svgd import runSVGD
+        from eval_svgd import run_svgd
 
     conditions = list(CONDITIONS)
     if args.include_svgd:
@@ -967,7 +967,7 @@ def main() -> None:
             # stochastic, so this keeps cached summaries consistent with what a rerun
             # would produce
             torch.manual_seed(0)
-            model, epoch = loadModel(cfg['ckpt'])
+            model, epoch = load_model(cfg['ckpt'])
             model.to(args.device)
             print(f'\n{"#" * 70}')
             print(
@@ -977,7 +977,7 @@ def main() -> None:
             print(f'{"#" * 70}')
 
             data_path = cfg['data_dir'] / f'{args.split}.npz'
-            items, ds_list, tensor_batch, full_batch = loadData(data_path, args.n_datasets)
+            items, ds_list, tensor_batch, full_batch = load_data(data_path, args.n_datasets)
             n_ds = len(ds_list)
             print(
                 f'Datasets: {n_ds}  |  n_samples (flow-based): {args.n_samples}  |  '
@@ -985,19 +985,19 @@ def main() -> None:
             )
             print('(per-method settings: see individual eval_*.py benchmarks)\n')
             # where the simulator clipped (Poisson) the reference fits another likelihood
-            keep = ~simulatorClipped(data_path)[:n_ds]
+            keep = ~simulator_clipped(data_path)[:n_ds]
             if not keep.all():
                 print(f'Simulator-clipped datasets left out: {np.flatnonzero(~keep).tolist()}\n')
-            score = keptScorer(full_batch, keep, lf)
+            score = kept_scorer(full_batch, keep, lf)
 
             run_name = cfg['ckpt'].parent.name
             # IMH requires exactly N_CHAINS × N_STEPS samples - draw a dedicated set.
-            imh_n_steps, imh_n_samples = imhSampleCount(args.n_samples)
+            imh_n_steps, imh_n_samples = imh_sample_count(args.n_samples)
             # every condition but coldNuts (the NUTS fit alone) needs the flow draws; at huge each
             # set holds ~10 GB, so a coldNuts-only run skips them
             proposals = batches = imh_proposals = imh_batches = None
             if set(conditions) - {'coldNuts'}:
-                proposals, batches = loadOrSampleProposals(
+                proposals, batches = load_or_sample_proposals(
                     model,
                     items,
                     args.n_samples,
@@ -1010,7 +1010,7 @@ def main() -> None:
                     args.batch_size,
                     args.device,
                 )
-                imh_proposals, imh_batches = loadOrSampleProposals(
+                imh_proposals, imh_batches = load_or_sample_proposals(
                     model,
                     items,
                     imh_n_samples,
@@ -1051,11 +1051,11 @@ def main() -> None:
 
                 # svgd (external) and coldNuts (own cache) bypass the summary cache
                 if cond == 'svgd':
-                    runSVGD(proposals, batches, full_batch, lf)
+                    run_svgd(proposals, batches, full_batch, lf)
                     print()
                     continue
                 if cond == 'coldNuts':
-                    runNutsFromNpz(data_path, ds_list, tensor_batch, score, lf, keep.all())
+                    run_nuts_from_npz(data_path, ds_list, tensor_batch, score, lf, keep.all())
                     print()
                     continue
 
@@ -1066,25 +1066,25 @@ def main() -> None:
                     if cond == 'warmNuts'
                     else args.n_samples
                 )
-                cache_base = _ablSummaryBase(
+                cache_base = _abl_summary_base(
                     cfg['data_dir'], args.split, cond, run_name, args.prefix, n_s_cond
                 )
                 if not keep.all():
-                    cache_base = cache_base.with_name(f'{cache_base.name}_{maskTag(keep)}')
-                cached = loadAblSummary(
+                    cache_base = cache_base.with_name(f'{cache_base.name}_{mask_tag(keep)}')
+                cached = load_abl_summary(
                     cache_base, int(keep.sum()), (data_path, cfg['ckpt']), args.refresh_summaries
                 )
                 if cached is not None:
                     summary, diag = cached
                     if diag:
                         print(diag, end='')
-                    print(ablTable(summary, lf))
+                    print(abl_table(summary, lf))
                     print()
                     continue
 
                 if cond == 'raw':
                     mb_summary = (
-                        _mbSummaryCache(
+                        _mb_summary_cache(
                             cfg['data_dir'],
                             args.split,
                             run_name,
@@ -1096,28 +1096,28 @@ def main() -> None:
                         if keep.all()
                         else None
                     )
-                    summary, diag = runRaw(proposals, score, lf, summary_cache=mb_summary)
+                    summary, diag = run_raw(proposals, score, lf, summary_cache=mb_summary)
                 elif cond == 'is':
-                    summary, diag = runIS(proposals, batches, score, lf)
+                    summary, diag = run_is(proposals, batches, score, lf)
                 elif cond == 'isFull':
-                    summary, diag = runIS(proposals, batches, score, lf, full=True)
+                    summary, diag = run_is(proposals, batches, score, lf, full=True)
                 elif cond == 'isMarginal':
-                    summary, diag = runIS(
+                    summary, diag = run_is(
                         proposals, batches, score, lf, marginal=True, rb_redraw=True
                     )
                 elif cond == 'isLaplace':
-                    summary, diag = runISLaplace(proposals, batches, score, lf)
+                    summary, diag = run_is_laplace(proposals, batches, score, lf)
                 elif cond == 'isIS2':
-                    summary, diag = runISLaplace(
+                    summary, diag = run_is_laplace(
                         proposals, batches, score, lf, n_inner=IS2_N_INNER, device=args.device
                     )
                 elif cond == 'rbAttach':
-                    summary, diag = runISLaplace(proposals, batches, score, lf, attach_only=True)
+                    summary, diag = run_is_laplace(proposals, batches, score, lf, attach_only=True)
                 elif cond in IMH_CONDITIONS:
                     mode, n_inner, moves = IMH_CONDITIONS[cond]
                     if cond == 'imhMarginal':
                         mode = 'marginal' if lf == 0 else 'global'
-                    summary, diag, refined = runIMH(
+                    summary, diag, refined = run_imh(
                         mode,
                         imh_proposals,
                         imh_batches,
@@ -1139,11 +1139,11 @@ def main() -> None:
                     # dataset lacks a valid cached warm fit
                     wn_mode = 'marginal' if lf == 0 else 'laplace'
 
-                    def wnSeed(mode=wn_mode):
+                    def wn_seed(mode=wn_mode):
                         refined = imh_refined.get(mode)
                         if refined is None:
                             print(f'  refining flow proposal with IMH (mode={mode})')
-                            refined, _, _ = refineIMH(
+                            refined, _, _ = refine_imh(
                                 mode,
                                 imh_proposals,
                                 imh_batches,
@@ -1154,8 +1154,8 @@ def main() -> None:
                             imh_refined[mode] = refined
                         return refined
 
-                    summary, diag = runWarmNutsLive(
-                        wnSeed,
+                    summary, diag = run_warm_nuts_live(
+                        wn_seed,
                         tensor_batch,
                         score,
                         ds_list,
@@ -1164,7 +1164,7 @@ def main() -> None:
                         f'warm_imh_{args.split}',
                         args.wn_refit,
                     )
-                saveAblSummary(cache_base, summary, diag)
+                save_abl_summary(cache_base, summary, diag)
                 print()
 
         # --only runs get their own file so partial passes never clobber a full-run md;
@@ -1175,7 +1175,7 @@ def main() -> None:
             tag += f'_s{args.n_samples}'
         md_path = RESULTS_DIR / f'{cfg["family"]}_{cfg["size"]}{tag}.md'
         md_path.write_text(
-            f'# {cfg["label"]} posthoc ablation\n\n```\n{_renderTerminal(buf.getvalue())}\n```\n'
+            f'# {cfg["label"]} posthoc ablation\n\n```\n{_render_terminal(buf.getvalue())}\n```\n'
         )
         print(f'[saved] {md_path}')
 

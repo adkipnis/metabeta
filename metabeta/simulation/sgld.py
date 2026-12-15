@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 import numpy as np
 import torch
-from metabeta.utils.preprocessing import Standardizer, checkContinuous
+from metabeta.utils.preprocessing import Standardizer, check_continuous
 
 
 @dataclass
@@ -51,7 +51,7 @@ class SGLD:
         X_synth = self.standardizer.backward(X_synth)
 
         # round previously discrete columns
-        discrete = ~checkContinuous(X_train)
+        discrete = ~check_continuous(X_train)
         X_synth[:, discrete] = X_synth[:, discrete].round()
 
         return X_synth

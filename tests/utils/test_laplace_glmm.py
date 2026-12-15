@@ -6,15 +6,15 @@ import math
 import torch
 
 from metabeta.posthoc.laplace_glmm import (
-    laplaceRfxModes,
-    logMarginalLikelihoodLaplace,
-    sampleRfxLaplace,
+    laplace_rfx_modes,
+    log_marginal_likelihood_laplace,
+    sample_rfx_laplace,
 )
-from metabeta.utils.families import logMarginalLikelihoodNormal
-from metabeta.utils.regularization import unconstrainedToCholesky
+from metabeta.utils.families import log_marginal_likelihood_normal
+from metabeta.utils.regularization import unconstrained_to_cholesky
 
 
-def _makeProblem(b=2, m=3, n=8, d=2, q=2, s=4, seed=0):
+def _make_problem(b=2, m=3, n=8, d=2, q=2, s=4, seed=0):
     g = torch.Generator().manual_seed(seed)
     X = torch.randn(b, m, n, d, generator=g)
     Z = torch.randn(b, m, n, q, generator=g)
@@ -27,27 +27,27 @@ def _makeProblem(b=2, m=3, n=8, d=2, q=2, s=4, seed=0):
 
 
 def test_laplace_marginal_exact_for_normal_diag():
-    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem()
+    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem()
     g = torch.Generator().manual_seed(1)
     y = torch.randn(*X.shape[:3], 1, generator=g)
-    want = logMarginalLikelihoodNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
-    got, _, _ = logMarginalLikelihoodLaplace(
+    want = log_marginal_likelihood_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+    got, _, _ = log_marginal_likelihood_laplace(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=0, n_newton=3
     )
     assert torch.allclose(got, want, atol=1e-2)
 
 
 def test_laplace_marginal_exact_for_normal_correlated():
-    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=2)
+    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=2)
     b, s, q = sigma_rfx.shape
     g = torch.Generator().manual_seed(3)
     y = torch.randn(*X.shape[:3], 1, generator=g)
     z_corr = torch.randn(b, s, q * (q - 1) // 2, generator=g)
-    L_corr = unconstrainedToCholesky(z_corr, q)
-    want = logMarginalLikelihoodNormal(
+    L_corr = unconstrained_to_cholesky(z_corr, q)
+    want = log_marginal_likelihood_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, L_corr=L_corr
     )
-    got, _, _ = logMarginalLikelihoodLaplace(
+    got, _, _ = log_marginal_likelihood_laplace(
         ffx,
         sigma_rfx,
         sigma_eps,
@@ -63,7 +63,7 @@ def test_laplace_marginal_exact_for_normal_correlated():
     assert torch.allclose(got, want, atol=1e-2)
 
 
-def _bruteForceMarginalGlmm(X, Z, y, ffx, sigma_rfx, likelihood_family):
+def _brute_force_marginal_glmm(X, Z, y, ffx, sigma_rfx, likelihood_family):
     """Numerical integration over a fine 1-d rfx grid (q=1 only)."""
     b, m, n, _ = X.shape
     s = ffx.shape[1]
@@ -100,10 +100,10 @@ def test_laplace_marginal_bernoulli_vs_quadrature():
     mask_n = torch.ones(b, m, n, 1)
     mask_m = torch.ones(b, m, 1)
 
-    got, _, _ = logMarginalLikelihoodLaplace(
+    got, _, _ = log_marginal_likelihood_laplace(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=1, n_newton=8
     )
-    want = _bruteForceMarginalGlmm(X, Z, y, ffx, sigma_rfx, likelihood_family=1)
+    want = _brute_force_marginal_glmm(X, Z, y, ffx, sigma_rfx, likelihood_family=1)
     # Laplace is approximate for Bernoulli - n=30 per group keeps the error small
     assert torch.allclose(got, want, atol=0.15 * m)
 
@@ -120,23 +120,23 @@ def test_laplace_marginal_poisson_vs_quadrature():
     mask_n = torch.ones(b, m, n, 1)
     mask_m = torch.ones(b, m, 1)
 
-    got, _, _ = logMarginalLikelihoodLaplace(
+    got, _, _ = log_marginal_likelihood_laplace(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=2, n_newton=8
     )
-    want = _bruteForceMarginalGlmm(X, Z, y, ffx, sigma_rfx, likelihood_family=2)
+    want = _brute_force_marginal_glmm(X, Z, y, ffx, sigma_rfx, likelihood_family=2)
     assert torch.allclose(got, want, atol=0.1 * m)
 
 
 def test_laplace_modes_masked_groups_zero():
-    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=6)
+    X, Z, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=6)
     y = torch.bernoulli(torch.sigmoid(X[..., 0])).unsqueeze(-1)
     mask_m = mask_m.clone()
     mask_m[:, -1] = 0.0
-    modes, chol_H, _, _, _ = laplaceRfxModes(
+    modes, chol_H, _, _, _ = laplace_rfx_modes(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=1
     )
     assert (modes[:, -1] == 0).all()
-    rfx = sampleRfxLaplace(modes, chol_H, mask_m)
+    rfx = sample_rfx_laplace(modes, chol_H, mask_m)
     assert (rfx[:, -1] == 0).all()
     assert (rfx[:, :-1] != 0).any()
 
@@ -154,12 +154,12 @@ def test_laplace_padded_qdim_invariance():
     mask_n = torch.ones(b, m, n, 1)
     mask_m = torch.ones(b, m, 1)
 
-    base, _, _ = logMarginalLikelihoodLaplace(
+    base, _, _ = log_marginal_likelihood_laplace(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=1, n_newton=6
     )
     Z_pad = torch.cat([Z, torch.zeros(b, m, n, 1)], dim=-1)
     sigma_pad = torch.cat([sigma_rfx, torch.zeros(b, s, 1)], dim=-1)
-    padded, _, _ = logMarginalLikelihoodLaplace(
+    padded, _, _ = log_marginal_likelihood_laplace(
         ffx, sigma_pad, sigma_eps, y, X, Z_pad, mask_n, mask_m, likelihood_family=1, n_newton=6
     )
     assert torch.allclose(base, padded, atol=1e-3)
@@ -189,7 +189,7 @@ def test_newton_backtracking_init_independence():
     mask_m = torch.ones(b, m, 1)
 
     far_init = torch.full((b, m, s, q), 8.0)
-    got_far, _, _ = logMarginalLikelihoodLaplace(
+    got_far, _, _ = log_marginal_likelihood_laplace(
         ffx,
         sigma_rfx,
         sigma_eps,
@@ -202,7 +202,7 @@ def test_newton_backtracking_init_independence():
         init=far_init,
         n_newton=12,
     )
-    got_cold, _, _ = logMarginalLikelihoodLaplace(
+    got_cold, _, _ = log_marginal_likelihood_laplace(
         ffx,
         sigma_rfx,
         sigma_eps,
@@ -239,7 +239,7 @@ def test_newton_hessian_singular_in_float32():
     mask_n = torch.ones(b, m, n, 1)
     mask_m = torch.ones(b, m, 1)
 
-    modes, chol_H, _, _, decrement = laplaceRfxModes(
+    modes, chol_H, _, _, decrement = laplace_rfx_modes(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, likelihood_family=2
     )
     assert torch.isfinite(modes).all() and torch.isfinite(decrement).all()

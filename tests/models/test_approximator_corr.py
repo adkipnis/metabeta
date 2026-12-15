@@ -12,8 +12,8 @@ import pytest
 
 from metabeta.models.approximator import Approximator
 from metabeta.utils.config import ApproximatorConfig, SummarizerConfig, PosteriorConfig
-from metabeta.utils.constants import hasSigmaEps
-from metabeta.utils.results import Proposal, joinProposals, concatProposalsBatch
+from metabeta.utils.constants import has_sigma_eps
+from metabeta.utils.results import Proposal, join_proposals, concat_proposals_batch
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +57,7 @@ def make_batch(
 ) -> dict[str, torch.Tensor]:
     """Construct a minimal valid batch dict (all groups/obs present, uniform ns)."""
     torch.manual_seed(seed)
-    has_eps = hasSigmaEps(likelihood_family)
+    has_eps = has_sigma_eps(likelihood_family)
 
     # core observations
     y = torch.randn(b, m, n)
@@ -209,20 +209,20 @@ def test_model_from_yaml_reads_analytical_context_flags(tmp_path):
         )
     )
 
-    from metabeta.utils.config import modelFromYaml
+    from metabeta.utils.config import model_from_yaml
 
-    cfg = modelFromYaml(cfg_path, d_ffx=2, d_rfx=1)
+    cfg = model_from_yaml(cfg_path, d_ffx=2, d_rfx=1)
     assert cfg.analytical_refinement == 'none'
     assert cfg.analytical_local_at_inference is False
 
 
 def test_model_from_yaml_reads_analytical_inference_flag():
-    from metabeta.utils.config import modelFromYaml
+    from metabeta.utils.config import model_from_yaml
 
     cfg_path = (
         Path(__file__).resolve().parents[2] / 'metabeta' / 'configs' / 'models' / 'large.yaml'
     )
-    cfg = modelFromYaml(cfg_path, d_ffx=2, d_rfx=2, likelihood_family=0)
+    cfg = model_from_yaml(cfg_path, d_ffx=2, d_rfx=2, likelihood_family=0)
 
     assert cfg.posterior_l.type == 'coupling'
     assert cfg.posterior_l.n_blocks == 3
@@ -278,8 +278,8 @@ def test_local_context_changes_with_globals_when_analytical_context_is_live():
     global_params_2 = global_params_1.clone()
     global_params_2[:, 0] = global_params_2[:, 0] + 0.5
 
-    context_1 = model._localContext(summary_l, global_params_1, batch)
-    context_2 = model._localContext(summary_l, global_params_2, batch)
+    context_1 = model._local_context(summary_l, global_params_1, batch)
+    context_2 = model._local_context(summary_l, global_params_2, batch)
 
     assert not torch.allclose(context_1, context_2)
 
@@ -292,15 +292,15 @@ def test_normal_local_context_uses_analytical_moments_even_without_analytical_in
     global_params_2 = global_params_1.clone()
     global_params_2[:, 0] = global_params_2[:, 0] + 0.5
 
-    context_1 = model._localContext(summary_l, global_params_1, batch)
-    context_2 = model._localContext(summary_l, global_params_2, batch)
+    context_1 = model._local_context(summary_l, global_params_1, batch)
+    context_2 = model._local_context(summary_l, global_params_2, batch)
 
     assert summary_l.shape[-1] == model.cfg.summarizer_l.d_output + 2
     expected_width = (
         model.cfg.summarizer_l.d_output
         + 2
         + model.posterior_g.d_target
-        + model._analyticsLocalDim()
+        + model._analytics_local_dim()
     )
     assert context_1.shape[-1] == expected_width
     assert not torch.allclose(context_1, context_2)
@@ -317,14 +317,14 @@ def test_normal_analytical_local_context_returns_blup_stats_and_respects_q_masks
 
     _, summary_l = model.summarize(batch)
     global_params = model._preprocess(model._targets(batch, local=False), local=False)
-    context = model._localContext(summary_l, global_params, batch)
+    context = model._local_context(summary_l, global_params, batch)
 
-    moments = context[..., -model._analyticsLocalDim() :]
+    moments = context[..., -model._analytics_local_dim() :]
     mean = moments[..., :q]
     std = moments[..., q : 2 * q]
     lambda_g = moments[..., 2 * q :]
 
-    assert model._analyticsLocalDim() == 3 * q
+    assert model._analytics_local_dim() == 3 * q
     assert torch.equal(mean[0, :, 2], torch.zeros_like(mean[0, :, 2]))
     assert torch.equal(std[0, :, 2], torch.zeros_like(std[0, :, 2]))
     assert torch.equal(lambda_g[0, :, 2], torch.zeros_like(lambda_g[0, :, 2]))
@@ -346,10 +346,10 @@ def test_non_gaussian_analytical_inference_flag_uses_glmm_stats_path():
     global_params_2 = global_params_1.clone()
     global_params_2[:, 0] = global_params_2[:, 0] + 0.5
 
-    context_1 = model._localContext(summary_l, global_params_1, batch)
-    context_2 = model._localContext(summary_l, global_params_2, batch)
+    context_1 = model._local_context(summary_l, global_params_1, batch)
+    context_2 = model._local_context(summary_l, global_params_2, batch)
 
-    blup_width = model._analyticsLocalDim()
+    blup_width = model._analytics_local_dim()
     assert blup_width > 0
     blup_start = model.cfg.summarizer_l.d_output + 2
     blup_end = blup_start + blup_width
@@ -588,7 +588,7 @@ def test_proposal_partition_excludes_corr_z():
 def test_join_proposals_preserves_d_corr():
     p1 = _make_fake_proposal(b=2, s=3, d=2, q=2, d_corr=1)
     p2 = _make_fake_proposal(b=2, s=4, d=2, q=2, d_corr=1)
-    joined = joinProposals([p1, p2])
+    joined = join_proposals([p1, p2])
     assert joined.d_corr == 1
     assert joined.samples_g.shape[-2] == 7  # 3+4 samples
 
@@ -596,7 +596,7 @@ def test_join_proposals_preserves_d_corr():
 def test_concat_proposals_batch_preserves_d_corr():
     p1 = _make_fake_proposal(b=2, s=5, d=2, q=2, d_corr=1)
     p2 = _make_fake_proposal(b=3, s=5, d=2, q=2, d_corr=1)
-    merged = concatProposalsBatch([p1, p2])
+    merged = concat_proposals_batch([p1, p2])
     assert merged.d_corr == 1
 
 
@@ -609,7 +609,7 @@ def test_join_proposals_preserves_cached_corr_rfx():
     p1 = _make_fake_proposal(b=2, s=3, q=q, d_corr=0, corr_rfx=corr1)
     p2 = _make_fake_proposal(b=2, s=4, q=q, d_corr=0, corr_rfx=corr2)
 
-    joined = joinProposals([p1, p2])
+    joined = join_proposals([p1, p2])
 
     assert joined.corr_rfx is not None
     assert torch.allclose(joined.corr_rfx, torch.cat([corr1, corr2], dim=1))
@@ -624,7 +624,7 @@ def test_concat_proposals_batch_preserves_cached_corr_rfx():
     p1 = _make_fake_proposal(b=2, s=5, q=q, d_corr=0, corr_rfx=corr1)
     p2 = _make_fake_proposal(b=3, s=5, q=q, d_corr=0, corr_rfx=corr2)
 
-    merged = concatProposalsBatch([p1, p2])
+    merged = concat_proposals_batch([p1, p2])
 
     assert merged.corr_rfx is not None
     assert torch.allclose(merged.corr_rfx, torch.cat([corr1, corr2], dim=0))

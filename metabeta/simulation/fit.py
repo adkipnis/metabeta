@@ -1,7 +1,7 @@
 """Reference fits for one dataset: NUTS at three budgets, ADVI, Pathfinder and Laplace.
 
-Every method runs on the PyMC model of ``metabeta.utils.pymc.buildPymc`` and is read back
-with ``extractAll``, so the references share priors, parameterisation and output layout.
+Every method runs on the PyMC model of ``metabeta.utils.pymc.build_pymc`` and is read back
+with ``extract_all``, so the references share priors, parameterisation and output layout.
 One process fits one dataset (``--idx``) with one method and writes
 ``fits/{stem}_{tag}_{idx:03d}.npz`` for each tag the method produces; ``--reintegrate``
 aggregates the per-dataset files of a tag into ``{partition}.{tag}.npz``
@@ -22,12 +22,12 @@ import pymc as pm
 import pytensor
 from pymc_extras import fit_laplace, fit_pathfinder
 
-from metabeta.utils.evaluation import nutsConverged
-from metabeta.utils.fits import saveFits
-from metabeta.utils.names import datasetFilename
+from metabeta.utils.evaluation import nuts_converged
+from metabeta.utils.fits import save_fits
+from metabeta.utils.names import dataset_filename
 from metabeta.utils.padding import unpad
-from metabeta.utils.pymc import buildPymc, extractAll
-from metabeta.utils.templates import generateSimulationConfig, setupConfigParser
+from metabeta.utils.pymc import build_pymc, extract_all
+from metabeta.utils.templates import generate_simulation_config, setup_config_parser
 
 # =============================================================================
 # Budgets
@@ -54,7 +54,7 @@ DRAW_MAX = 1e3  # |draw| bound in standardized units; beyond it a fit counts as 
 _DEFAULT_SRCDIR = Path(__file__).resolve().parent / '..' / 'outputs' / 'data'
 
 
-def methodTags(method: str, level: int) -> tuple[str, ...]:
+def method_tags(method: str, level: int) -> tuple[str, ...]:
     """Fit tags one run of ``method`` at ``level`` writes."""
     levels = {'nuts': len(NUTS_LEVELS), 'pathfinder': len(PATHFINDER_PATHS)}
     if method in levels:
@@ -68,15 +68,15 @@ def methodTags(method: str, level: int) -> tuple[str, ...]:
     raise ValueError(f'unknown method {method!r}; expected nuts, advi, pathfinder or laplace')
 
 
-def tagMethodLevel(tag: str) -> tuple[str, int]:
-    """Inverse of ``methodTags``: the (method, level) run that produces ``tag``."""
+def tag_method_level(tag: str) -> tuple[str, int]:
+    """Inverse of ``method_tags``: the (method, level) run that produces ``tag``."""
     method = tag.rstrip('0123456789')
     if method == 'advi':
         return method, 0  # both ADVI tags come from the same run
     return method, int(tag[len(method) :] or 0)
 
 
-def aggregateFits(fits: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+def aggregate_fits(fits: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     """Stack per-dataset fit dicts along a new leading axis.
 
     Arrays are zero-padded to the largest shape of their key (datasets differ in d, q, m and
@@ -101,7 +101,7 @@ def aggregateFits(fits: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     return out
 
 
-def markNonFinite(fits: dict[str, np.ndarray], tag: str) -> dict[str, np.ndarray]:
+def mark_non_finite(fits: dict[str, np.ndarray], tag: str) -> dict[str, np.ndarray]:
     """Count a fit with non-finite or absurd posterior draws as failed.
 
     ``pymc_extras.fit_laplace`` draws NaN without raising when the Hessian at the mode is
@@ -144,8 +144,8 @@ def _composite(fit: dict[str, np.ndarray], tag: str, converged: bool, elapsed: f
 class Fitter:
     def __init__(self, cfg: argparse.Namespace, srcdir: Path = _DEFAULT_SRCDIR) -> None:
         self.cfg = cfg
-        self.tags = methodTags(cfg.method, cfg.level)
-        fname = datasetFilename(partition=cfg.partition, epoch=getattr(cfg, 'epoch', None) or 1)
+        self.tags = method_tags(cfg.method, cfg.level)
+        fname = dataset_filename(partition=cfg.partition, epoch=getattr(cfg, 'epoch', None) or 1)
         self.batch_path = Path(srcdir, cfg.data_id, fname)
         assert self.batch_path.exists(), f'{self.batch_path} does not exist'
         self.outdir = self.batch_path.parent / 'fits'
@@ -160,7 +160,7 @@ class Fitter:
     def __len__(self) -> int:
         return len(self.batch['y'])
 
-    def outPath(self, tag: str, idx: int | None = None) -> Path:
+    def out_path(self, tag: str, idx: int | None = None) -> Path:
         idx = self.cfg.idx if idx is None else idx
         return self.outdir / f'{self.batch_path.stem}_{tag}_{idx:03d}.npz'
 
@@ -170,22 +170,22 @@ class Fitter:
     def go(self) -> None:
         print(f'Fitting dataset {self.cfg.idx} with {self.cfg.method.upper()} -> {self.tags}')
         fit = {
-            'nuts': self._fitNuts,
-            'advi': self._fitAdvi,
-            'pathfinder': self._fitPathfinder,
-            'laplace': self._fitLaplace,
+            'nuts': self._fit_nuts,
+            'advi': self._fit_advi,
+            'pathfinder': self._fit_pathfinder,
+            'laplace': self._fit_laplace,
         }[self.cfg.method]
         for tag, arrays in fit().items():
-            np.savez_compressed(self.outPath(tag), **arrays)
+            np.savez_compressed(self.out_path(tag), **arrays)
             state = 'FAILED' if bool(arrays[f'{tag}_failed']) else 'ok'
-            print(f'Saved {tag} ({state}) to {self.outPath(tag)}')
+            print(f'Saved {tag} ({state}) to {self.out_path(tag)}')
 
     def _model(self) -> pm.Model:
-        return buildPymc(self.ds, force_diagonal=self.cfg.diagonal)
+        return build_pymc(self.ds, force_diagonal=self.cfg.diagonal)
 
     def _extract(self, trace, tag: str, duration: float) -> dict[str, np.ndarray]:
         d, q = int(self.ds['d']), int(self.ds['q'])
-        out = extractAll(trace, self.ds, d, q, tag, force_diagonal=self.cfg.diagonal)
+        out = extract_all(trace, self.ds, d, q, tag, force_diagonal=self.cfg.diagonal)
         out[f'{tag}_duration'] = np.array(duration)
         out[f'{tag}_failed'] = np.array(False)
         out[f'{tag}_error'] = np.array('')
@@ -194,7 +194,7 @@ class Fitter:
     @staticmethod
     def _failure(tag: str, duration: float, exc: Exception) -> dict[str, np.ndarray]:
         # a fit that raises is a recorded outcome of the reference method, not a crash of the
-        # array job; aggregateFits fills the missing posterior arrays with NaN
+        # array job; aggregate_fits fills the missing posterior arrays with NaN
         print(f'{tag} failed: {exc!r}')
         return {
             f'{tag}_duration': np.array(duration),
@@ -202,7 +202,7 @@ class Fitter:
             f'{tag}_error': np.array(f'{type(exc).__name__}: {exc}'),
         }
 
-    def _fitNuts(self) -> dict[str, dict[str, np.ndarray]]:
+    def _fit_nuts(self) -> dict[str, dict[str, np.ndarray]]:
         (tag,) = self.tags
         level = NUTS_LEVELS[self.cfg.level]
         t0 = time.perf_counter()
@@ -245,7 +245,7 @@ class Fitter:
         )
         return {tag: out}
 
-    def _fitAdvi(self) -> dict[str, dict[str, np.ndarray]]:
+    def _fit_advi(self) -> dict[str, dict[str, np.ndarray]]:
         elbo: dict[int, float] = {}
         snapshots: dict[str, tuple] = {}  # tag -> (trace, duration)
         sampling = 0.0  # time spent drawing snapshots, excluded from later durations
@@ -289,7 +289,7 @@ class Fitter:
             out[tag] = arrays
         return out
 
-    def _fitPathfinder(self) -> dict[str, dict[str, np.ndarray]]:
+    def _fit_pathfinder(self) -> dict[str, dict[str, np.ndarray]]:
         (tag,) = self.tags
         paths = PATHFINDER_PATHS[self.cfg.level]
         t0 = time.perf_counter()
@@ -321,7 +321,7 @@ class Fitter:
         )
         return {tag: out}
 
-    def _fitLaplace(self) -> dict[str, dict[str, np.ndarray]]:
+    def _fit_laplace(self) -> dict[str, dict[str, np.ndarray]]:
         (tag,) = self.tags
         t0 = time.perf_counter()
         try:
@@ -347,7 +347,7 @@ class Fitter:
     # Reintegration
 
     def _aggregate(self, tag: str) -> dict[str, np.ndarray]:
-        paths = [self.outPath(tag, i) for i in range(len(self))]
+        paths = [self.out_path(tag, i) for i in range(len(self))]
         missing = [p for p in paths if not p.exists()]
         if missing:
             raise FileNotFoundError(
@@ -357,15 +357,15 @@ class Fitter:
         for p in paths:
             with np.load(p, allow_pickle=True) as f:
                 fits.append(dict(f))
-        return markNonFinite(aggregateFits(fits), tag)
+        return mark_non_finite(aggregate_fits(fits), tag)
 
     def reintegrate(self, tags: tuple[str, ...] | None = None) -> None:
         """Aggregate the per-dataset files of each tag into ``{partition}.{tag}.npz``."""
         for tag in self.tags if tags is None else tags:
-            path = saveFits(self.batch_path, tag, self._aggregate(tag), force=True)
+            path = save_fits(self.batch_path, tag, self._aggregate(tag), force=True)
             print(f'Reintegrated {tag} fits into {path}')
 
-    def composeNuts(self) -> None:
+    def compose_nuts(self) -> None:
         """Write the composite ``nuts`` tag: per dataset the cheapest converged NUTS level.
 
         The NUTS ladder is run on every dataset; the composite mimics a user who escalates
@@ -374,21 +374,21 @@ class Fitter:
         thinned to ``N_DRAWS`` so every competitor is evaluated on the same budget.
         """
         levels = [f'nuts{i}' for i in range(len(NUTS_LEVELS))]
-        levels = [t for t in levels if all(self.outPath(t, i).exists() for i in range(len(self)))]
+        levels = [t for t in levels if all(self.out_path(t, i).exists() for i in range(len(self)))]
         if not levels:
             raise FileNotFoundError(f'no complete NUTS level under {self.outdir}')
         fits = []
         for idx in range(len(self)):
             elapsed = 0.0
             for tag in levels:
-                with np.load(self.outPath(tag, idx), allow_pickle=True) as f:
+                with np.load(self.out_path(tag, idx), allow_pickle=True) as f:
                     fit = dict(f)
                 elapsed += float(fit[f'{tag}_duration'])
-                converged = bool(nutsConverged({k: v[None] for k, v in fit.items()}, tag)[0])
+                converged = bool(nuts_converged({k: v[None] for k, v in fit.items()}, tag)[0])
                 if converged or tag == levels[-1]:
                     break
             fits.append(_composite(fit, tag, converged, elapsed))
-        path = saveFits(self.batch_path, 'nuts', aggregateFits(fits), force=True)
+        path = save_fits(self.batch_path, 'nuts', aggregate_fits(fits), force=True)
         n_conv = sum(bool(fit['nuts_converged']) for fit in fits)
         print(f'Composed nuts from {levels} into {path} ({n_conv}/{len(fits)} converged)')
 
@@ -415,7 +415,7 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--mp_ctx', type=str, default='forkserver', help='Multiprocessing context for NUTS chains')
     parser.add_argument('--diagonal', action='store_true', help='Force a diagonal RFX covariance even when eta_rfx > 0')
 
-    cfg = setupConfigParser(parser, generateSimulationConfig, 'Fit one dataset with a PyMC reference method.')
+    cfg = setup_config_parser(parser, generate_simulation_config, 'Fit one dataset with a PyMC reference method.')
     # keys missing when the config comes from --config YAML
     for key, value in [('partition', 'test'), ('epoch', None), ('method', 'nuts'), ('level', 0), ('idx', 0),
                        ('reintegrate', False), ('seed', 42), ('mp_ctx', 'forkserver'), ('diagonal', False)]:

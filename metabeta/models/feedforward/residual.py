@@ -2,12 +2,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from metabeta.utils.activations import getActivation
+from metabeta.utils.activations import get_activation
 from metabeta.utils.initializers import (
-    getInitializer,
-    zeroInitializer,
-    lastZeroInitializer,
-    weightNormInitializer,
+    get_initializer,
+    zero_initializer,
+    last_zero_initializer,
+    weight_norm_initializer,
 )
 
 
@@ -46,7 +46,7 @@ class ResidualBlock(nn.Module):
         layers += [nn.Linear(d_hidden, d_hidden, bias=use_bias)]
         if layer_norm and not pre_norm:
             layers += [nn.LayerNorm(d_hidden, eps=eps, elementwise_affine=True)]
-        layers += [getActivation(activation)]
+        layers += [get_activation(activation)]
         if dropout:
             layers += [nn.Dropout(dropout)]
         layers += [nn.Linear(d_hidden, d_hidden, bias=use_bias)]
@@ -132,21 +132,21 @@ class ResidualNet(nn.Module):
 
         # optionally initialize weights
         if weight_init is not None:
-            initializer = getInitializer(*weight_init)
+            initializer = get_initializer(*weight_init)
             self.apply(initializer)
 
         # optionally zero-init final layer; also zero-init FiLM projections so they start as identity
         if zero_init:
-            zeroInitializer(self.proj_out[0])
+            zero_initializer(self.proj_out[0])
             for block in self.blocks:
-                lastZeroInitializer(block.layers)   # type: ignore
+                last_zero_initializer(block.layers)   # type: ignore
                 if block.film_proj is not None:
                     nn.init.zeros_(block.film_proj.weight)
                     nn.init.zeros_(block.film_proj.bias)
 
         # optionally apply weight norm to linear layers
         if weight_norm:
-            self.apply(weightNormInitializer)
+            self.apply(weight_norm_initializer)
 
     def forward(self, x: torch.Tensor, context: torch.Tensor | None = None) -> torch.Tensor:
         if context is not None:

@@ -13,8 +13,8 @@ Per dataset (standardized space - the space the flow density lives in):
                the ladder, test.nuts2.npz, thinned to N_REF_DRAWS), warped-Gaussian proposal
                fitted on one half of the draws and evaluated on the other, with the halves
                swapped as a noise floor. Each row records whether the reference converged
-               (utils/evaluation.nutsConverged); the tables keep the converged rows only.
-               The unnormalized target reuses ImportanceSampler.unnormalizedPosterior
+               (utils/evaluation.nuts_converged); the tables keep the converged rows only.
+               The unnormalized target reuses ImportanceSampler.unnormalized_posterior
                (marginal likelihood + priors) in unconstrained coordinates.
   bridgeImh  : the same bridge on MB-IMH draws (flow + independence MH, exact marginal
                target) - validates the IMH-bridge that served as the reference for the
@@ -29,7 +29,7 @@ GLMMs (--family bernoulli/poisson): no closed-form marginal exists, so
   IS         : the unbiased IS² evidence (LaplaceImportanceSampler(n_inner=K)), next to the
                biased Laplace evidence (n_inner=0) and sd(log p̂(y|θ)) from two IS² passes;
   bridge*    : the same bridges with the marginal likelihood from adaptive Gauss-Hermite
-               quadrature (logMarginalLikelihoodAGQ, nodes per dim from agqNodes), a
+               quadrature (log_marginal_likelihood_agq, nodes per dim from agq_nodes), a
                deterministic reference independent of the IS² draws;
   IMH        : pseudo-marginal IMH (IS² weights) for bridgeImh and the reduced model;
   fidelity   : posterior means/sds of β and σ_rfx under raw flow, Laplace-IMH and
@@ -39,12 +39,12 @@ GLMMs (--family bernoulli/poisson): no closed-form marginal exists, so
 --t-only adds the estimator of MetaBeta.sample(evidence=True) to an existing CSV without NUTS or
 bridges: flow + IMH draws as above plus the paper's random-walk moves where the IMH min bulk ESS
 is below 150 (posterior_eval.MOVES_RW, MetaBeta's ESS flag), on --device, then IS from a Student-t
-fitted to them (posthoc/evidence.tEvidence), per row and nested reduced fit. Its T_COLUMNS go to
+fitted to them (posthoc/evidence.t_evidence), per row and nested reduced fit. Its T_COLUMNS go to
 t/{stem}[_shard].csv; --summarize-only joins them onto {stem}.csv by idx.
 
 --ref-only adds the references the summaries use (REF_COLUMNS, ref/{stem}[_shard].csv, joined
 alike): the reduced model's bridge on its own NUTS draws (evidence_nuts.py) instead of MB-IMH
-draws; for GLMMs with q >= 3, the full-model bridge redone with agqNodes' resolved rule, and
+draws; for GLMMs with q >= 3, the full-model bridge redone with agq_nodes' resolved rule, and
 per GLMM row the quadrature's resolution; per Poisson row whether the simulator clipped η
 (those rows leave the tables: NUTS fits the unclipped likelihood the flow never saw).
 
@@ -80,33 +80,37 @@ import pandas as pd
 import torch
 from torch import distributions as D
 
-from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experimentResultsPath
+from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experiment_results_path
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
-from evidence_nuts import outPath as nutsRedPath  # noqa: E402
+from evidence_nuts import out_path as nuts_red_path  # noqa: E402
 
 from metabeta.models.approximator import Approximator  # noqa: E402
-from metabeta.posthoc.evidence import isSummary, tEvidence  # noqa: E402
+from metabeta.posthoc.evidence import is_summary, t_evidence  # noqa: E402
 from metabeta.posthoc.importance import ImportanceSampler  # noqa: E402
 from metabeta.posthoc.laplace_glmm import (  # noqa: E402
     LaplaceImportanceSampler,
-    logMarginalLikelihoodAGQ,
+    log_marginal_likelihood_agq,
 )
 from metabeta.posthoc.metropolis import IS2_N_INNER, LocalMoves, MetropolisSampler  # noqa: E402
 from metabeta.utils.config import ApproximatorConfig  # noqa: E402
-from metabeta.utils.constants import hasSigmaEps  # noqa: E402
+from metabeta.utils.constants import has_sigma_eps  # noqa: E402
 from metabeta.utils.psis import psislw  # noqa: E402
-from metabeta.utils.dataloader import Collection, collateGrouped, toDevice  # noqa: E402
-from metabeta.utils.evaluation import NUTS_DIAG_KEYS, nutsConverged, simulatorClipped  # noqa: E402
-from metabeta.utils.fits import REFERENCE_TAG, loadFits  # noqa: E402
-from metabeta.utils.families import logProbCorrRfx  # noqa: E402
+from metabeta.utils.dataloader import Collection, collate_grouped, to_device  # noqa: E402
+from metabeta.utils.evaluation import (
+    NUTS_DIAG_KEYS,
+    nuts_converged,
+    simulator_clipped,
+)  # noqa: E402
+from metabeta.utils.fits import REFERENCE_TAG, load_fits  # noqa: E402
+from metabeta.utils.families import log_prob_corr_rfx  # noqa: E402
 from metabeta.utils.posterior_eval import MOVES_RW  # noqa: E402
-from metabeta.utils.preprocessing import logJacobianStandardization  # noqa: E402
+from metabeta.utils.preprocessing import log_jacobian_standardization  # noqa: E402
 from metabeta.utils.regularization import (  # noqa: E402
-    corrToLower,
-    corrToUnconstrained,
-    unconstrainedToCholesky,
+    corr_to_lower,
+    corr_to_unconstrained,
+    unconstrained_to_cholesky,
 )
 from metabeta.utils.results import Proposal  # noqa: E402
 
@@ -118,7 +122,7 @@ SIZES = ('small', 'medium', 'large', 'huge')
 FAMILIES = {'normal': 0, 'bernoulli': 1, 'poisson': 2}
 TARGET_CHUNK = 1000  # bridge-target draws per AGQ pass (bounds the (m, n, s) intermediates)
 JEFFREYS_EDGES = np.log([3.0, 10.0, 30.0, 100.0])  # ln BF thresholds (Jeffreys, natural log)
-# test.npz keys that collateStats packs into batch['stats']
+# test.npz keys that collate_stats packs into batch['stats']
 ANALYTICAL_STATS = (
     'beta_est',
     'sigma_rfx_est',
@@ -131,7 +135,7 @@ ANALYTICAL_STATS = (
 COLOR = '#3B6FB6'
 # CSVs written while the legacy 'z' prior coordinates were still reported carry an `_r` infix
 LEGACY_COLUMNS = {'logev_is_r_': 'logev_is_', 'k_r_': 'k_', 'eff_r_': 'eff_', '_is_r': '_is'}
-# --t-only; ess/moved/kpool: runImh's min IMH bulk ESS, whether the moves ran, the pool's k̂
+# --t-only; ess/moved/kpool: run_imh's min IMH bulk ESS, whether the moves ran, the pool's k̂
 T_COLUMNS = ('logev_t', 'k_t', 'eff_t', 'logev_t_red', 'k_t_red', 'logbf_t')
 T_COLUMNS += ('ess_t', 'moved_t', 'kpool_t', 'ess_t_red', 'moved_t_red', 'kpool_t_red')
 # --ref-only; logev_ref equals logev_bridge_nuts where the bridge target is unchanged (Normal, q <= 2)
@@ -157,7 +161,7 @@ def setup() -> argparse.Namespace:
     p.add_argument('--n-shards', type=int, default=1, help='split the datasets over this many processes; --summarize-only merges the shard CSVs')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='cpu', help='device for flow sampling; everything else runs on cpu in float64 (--t-only: on this device)')
-    p.add_argument('--out-dir', type=Path, default=experimentResultsPath('evidence'))
+    p.add_argument('--out-dir', type=Path, default=experiment_results_path('evidence'))
     p.add_argument('--summarize-only', action='store_true', help='regenerate md/png/tex from existing CSVs without recomputing')
     p.add_argument('--t-only', action='store_true', help='add the t-proposal evidence to the rows of the existing CSV (no NUTS, no bridge)')
     p.add_argument('--ref-only', action='store_true', help='add REF_COLUMNS to the rows of the existing CSV (needs evidence_nuts.py fits)')
@@ -170,7 +174,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def loadModel(ckpt: Path) -> tuple[Approximator, int]:
+def load_model(ckpt: Path) -> tuple[Approximator, int]:
     payload = torch.load(ckpt, map_location='cpu', weights_only=False)
     model = Approximator(ApproximatorConfig(**payload['model_cfg']))
     model.load_state_dict(payload['model_state'])
@@ -178,8 +182,8 @@ def loadModel(ckpt: Path) -> tuple[Approximator, int]:
     return model, payload['epoch']
 
 
-def loadNuts(npz_path: Path, n_ds: int) -> dict[str, np.ndarray]:
-    """Global draws (standardized space, thinRef) and diagnostics of the NUTS reference
+def load_nuts(npz_path: Path, n_ds: int) -> dict[str, np.ndarray]:
+    """Global draws (standardized space, thin_ref) and diagnostics of the NUTS reference
     (REFERENCE_TAG) for the first n_ds datasets, under ``nuts_*`` keys.
 
     ``nuts_converged`` is the convergence criterion of the paper. Every key is read once;
@@ -187,22 +191,22 @@ def loadNuts(npz_path: Path, n_ds: int) -> dict[str, np.ndarray]:
     """
     tag = REFERENCE_TAG
     keys = [f'{tag}_{k}' for k in (*NUTS_DRAWS, *NUTS_DIAG_KEYS)]
-    fits = {k: v[:n_ds] for k, v in loadFits(npz_path, tag, keys=keys).items()}
-    out = {'nuts_converged': nutsConverged(fits, tag)}
+    fits = {k: v[:n_ds] for k, v in load_fits(npz_path, tag, keys=keys).items()}
+    out = {'nuts_converged': nuts_converged(fits, tag)}
     for k, v in fits.items():
         field = k[len(tag) + 1 :]
-        out[f'nuts_{field}'] = thinRef(v, field) if field in NUTS_DRAWS else v
+        out[f'nuts_{field}'] = thin_ref(v, field) if field in NUTS_DRAWS else v
     return out
 
 
-def thinRef(v: np.ndarray, field: str) -> np.ndarray:
+def thin_ref(v: np.ndarray, field: str) -> np.ndarray:
     """NUTS draws of one field thinned to N_REF_DRAWS with the composite fit's stride (fit.py,
     _composite), which keeps every chain, so the two bridge halves are still chains 0-1 and 2-3."""
     axis = 2 if field == 'corr_rfx' else -1  # corr: (b, 1, s, q, q), else (b, ..., s)
     return v.take(np.arange(0, v.shape[axis], v.shape[axis] // N_REF_DRAWS), axis=axis)
 
 
-def loadCsv(path: Path) -> pd.DataFrame:
+def load_csv(path: Path) -> pd.DataFrame:
     df = pd.read_csv(path)
     for old, new in LEGACY_COLUMNS.items():
         df.columns = [c.replace(old, new) for c in df.columns]
@@ -224,14 +228,14 @@ def loadCsv(path: Path) -> pd.DataFrame:
     return df
 
 
-def toDouble(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def to_double(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return {
         k: v.double() if torch.is_tensor(v) and v.is_floating_point() else v
         for k, v in batch.items()
     }
 
 
-def proposalDouble(p: Proposal, n_samples: int | None = None) -> Proposal:
+def proposal_double(p: Proposal, n_samples: int | None = None) -> Proposal:
     """float64 copy of a flow proposal, optionally trimmed to its first n_samples draws."""
     s = p.n_samples if n_samples is None else n_samples
 
@@ -245,7 +249,7 @@ def proposalDouble(p: Proposal, n_samples: int | None = None) -> Proposal:
     return Proposal(proposed, has_sigma_eps=p.has_sigma_eps, d_corr=p.d_corr)
 
 
-def reducedItem(item: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+def reduced_item(item: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """Same data without the random slope(s): random intercept only (q=1), slopes stay fixed."""
     out = dict(item)
     out['q'] = np.array(1, dtype=item['q'].dtype)
@@ -259,7 +263,7 @@ def reducedItem(item: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     out['eta_rfx'] = np.zeros_like(item['eta_rfx'])
     out['corr_rfx'] = np.eye(item['corr_rfx'].shape[-1], dtype=item['corr_rfx'].dtype)
     # the precomputed analytical stats belong to the full model; without them the flow
-    # computes them from the reduced data (Approximator._resolveStats)
+    # computes them from the reduced data (Approximator._resolve_stats)
     for key in ANALYTICAL_STATS:
         out.pop(key, None)
     return out
@@ -270,7 +274,7 @@ def reducedItem(item: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 # ---------------------------------------------------------------------------
 
 
-def agqNodes(q: int) -> int:
+def agq_nodes(q: int) -> int:
     """Gauss-Hermite nodes per rfx dim: at q = 2 the 12-node rule is exact to ~1e-7 nats per
     group (tests/utils/test_is2.py); at q >= 3 the rule with two nodes more agrees on the
     unclipped oracle rows checked (agq_err in --ref-only records the difference per row)."""
@@ -280,7 +284,7 @@ def agqNodes(q: int) -> int:
 class Target:
     """log p(y | θ_g) p(θ_g) |J| over u = (β, log σ_rfx[, log σ_eps][, z_corr]) for one dataset.
 
-    The marginal likelihood is exact for Normal (ImportanceSampler.unnormalizedPosterior) and
+    The marginal likelihood is exact for Normal (ImportanceSampler.unnormalized_posterior) and
     adaptive Gauss-Hermite quadrature for GLMMs; β/σ priors come from the same sampler on a
     padded constrained Proposal. The LKJ prior is added as a density over z in the dataset's
     own dimension q_i, so the target is independent of the flow's coordinate convention.
@@ -291,10 +295,10 @@ class Target:
         batch64: dict[str, torch.Tensor],
         d_corr_model: int,
         likelihood_family: int,
-        n_nodes: int | None = None,  # AGQ nodes per rfx dim; default agqNodes(q_i)
+        n_nodes: int | None = None,  # AGQ nodes per rfx dim; default agq_nodes(q_i)
     ) -> None:
         self.lf = likelihood_family
-        self.has_eps = hasSigmaEps(likelihood_family)
+        self.has_eps = has_sigma_eps(likelihood_family)
         self.is_ = ImportanceSampler(
             batch64, marginal=self.lf == 0, corr_prior=False, likelihood_family=self.lf
         )
@@ -304,7 +308,7 @@ class Target:
         self.d_corr_max = d_corr_model
         self.d_i = int(batch64['mask_d'].sum())
         self.q_i = int(batch64['mask_q'].sum())
-        self.n_nodes = agqNodes(self.q_i) if n_nodes is None else n_nodes
+        self.n_nodes = agq_nodes(self.q_i) if n_nodes is None else n_nodes
         self.eta = batch64['eta_rfx'].double()  # (1,)
         self.corr = bool(self.eta.item() > 0) and self.q_i >= 2
         self.d_corr_i = self.q_i * (self.q_i - 1) // 2 if self.corr else 0
@@ -315,7 +319,7 @@ class Target:
         self.dim = self.sl_corr.stop
         self.D_g = self.d_max + self.q_max + int(self.has_eps) + self.d_corr_max
 
-    def toProposal(self, u: torch.Tensor) -> Proposal:
+    def to_proposal(self, u: torch.Tensor) -> Proposal:
         s = u.shape[0]
         g = u.new_zeros(s, self.D_g)
         g[:, : self.d_i] = u[:, self.sl_ffx]
@@ -324,9 +328,9 @@ class Target:
         if self.has_eps:
             g[:, self.d_max + self.q_max] = sigmas[:, -1]
         if self.corr:
-            L = unconstrainedToCholesky(u[:, self.sl_corr], self.q_i)
+            L = unconstrained_to_cholesky(u[:, self.sl_corr], self.q_i)
             off = self.d_max + self.q_max + int(self.has_eps)
-            g[:, off : off + self.d_corr_i] = corrToLower(L @ L.mT)
+            g[:, off : off + self.d_corr_i] = corr_to_lower(L @ L.mT)
         proposed = {
             'global': {'samples': g.unsqueeze(0), 'log_prob': g.new_zeros(1, s)},
             'local': {
@@ -336,14 +340,14 @@ class Target:
         }
         return Proposal(proposed, has_sigma_eps=self.has_eps, d_corr=self.d_corr_max)
 
-    def _logJoint(self, p: Proposal) -> torch.Tensor:
+    def _log_joint(self, p: Proposal) -> torch.Tensor:
         """log p(y | θ_g) + log p(θ_g) without the LKJ term, (s,)."""
         if self.lf == 0:
-            ll, lp = self.is_.unnormalizedPosterior(p)
+            ll, lp = self.is_.unnormalized_posterior(p)
             return (ll + lp)[0]
         is_ = self.is_
-        lp, ffx, sigma_eps = is_._logPriorGlobals(p)
-        ll = logMarginalLikelihoodAGQ(
+        lp, ffx, sigma_eps = is_._log_prior_globals(p)
+        ll = log_marginal_likelihood_agq(
             ffx,
             p.sigma_rfx,
             sigma_eps,
@@ -354,21 +358,21 @@ class Target:
             is_.mask_m,
             self.lf,
             n_nodes=self.n_nodes,
-            L_corr=is_._getLCorr(p),
+            L_corr=is_._get_l_corr(p),
         )
         return (ll + lp)[0]
 
-    def logProb(self, u: torch.Tensor) -> torch.Tensor:
-        lj = torch.cat([self._logJoint(self.toProposal(c)) for c in u.split(TARGET_CHUNK)])
+    def log_prob(self, u: torch.Tensor) -> torch.Tensor:
+        lj = torch.cat([self._log_joint(self.to_proposal(c)) for c in u.split(TARGET_CHUNK)])
         out = lj + u[:, self.sl_sigma].sum(-1)  # |dσ/d log σ|
         if self.corr:
             z = u.new_zeros(1, u.shape[0], self.d_corr_max)
             z[0, :, : self.d_corr_i] = u[:, self.sl_corr]
             q_active = torch.tensor([self.q_i])
-            out = out + logProbCorrRfx(z, self.q_max, self.eta, q_active=q_active)[0]
+            out = out + log_prob_corr_rfx(z, self.q_max, self.eta, q_active=q_active)[0]
         return torch.nan_to_num(out, nan=-math.inf, posinf=-math.inf)
 
-    def fromConstrained(
+    def from_constrained(
         self,
         ffx: torch.Tensor,
         sigma_rfx: torch.Tensor,
@@ -383,23 +387,23 @@ class Target:
         if self.has_eps:
             parts.append(sigma_eps.double().clamp_min(1e-8).log().unsqueeze(-1))
         if self.corr:
-            parts.append(corrToUnconstrained(corr[:, : self.q_i, : self.q_i].double()))
+            parts.append(corr_to_unconstrained(corr[:, : self.q_i, : self.q_i].double()))
         return torch.cat(parts, -1)
 
-    def fromProposal(self, p: Proposal) -> torch.Tensor:
+    def from_proposal(self, p: Proposal) -> torch.Tensor:
         corr = p.corr_rfx[0] if self.corr else None
         sigma_eps = p.sigma_eps[0] if self.has_eps else None
-        return self.fromConstrained(p.ffx[0], p.sigma_rfx[0], sigma_eps, corr)
+        return self.from_constrained(p.ffx[0], p.sigma_rfx[0], sigma_eps, corr)
 
-    def fromNuts(self, nuts: dict[str, np.ndarray], i: int) -> torch.Tensor:
+    def from_nuts(self, nuts: dict[str, np.ndarray], i: int) -> torch.Tensor:
         ffx = torch.as_tensor(nuts['nuts_ffx'][i]).T  # (S, d_max)
         sigma_rfx = torch.as_tensor(nuts['nuts_sigma_rfx'][i]).T  # (S, q_max)
         sigma_eps = torch.as_tensor(nuts['nuts_sigma_eps'][i, 0]) if self.has_eps else None  # (S,)
         corr = torch.as_tensor(nuts['nuts_corr_rfx'][i, 0]) if self.corr else None  # (S, q, q)
-        return self.fromConstrained(ffx, sigma_rfx, sigma_eps, corr)
+        return self.from_constrained(ffx, sigma_rfx, sigma_eps, corr)
 
 
-def _bridgeOnce(
+def _bridge_once(
     log_target,
     u_fit: torch.Tensor,
     u_est: torch.Tensor,
@@ -434,8 +438,8 @@ def bridge(log_target, u_post: torch.Tensor, n_prop: int, gen: torch.Generator) 
     """Two-half bridge estimate: fit/estimate halves and their swap (noise floor)."""
     half = u_post.shape[0] // 2
     a, b = u_post[:half], u_post[half : 2 * half]
-    ev_ab, it_ab = _bridgeOnce(log_target, a, b, n_prop, gen)
-    ev_ba, it_ba = _bridgeOnce(log_target, b, a, n_prop, gen)
+    ev_ab, it_ab = _bridge_once(log_target, a, b, n_prop, gen)
+    ev_ba, it_ba = _bridge_once(log_target, b, a, n_prop, gen)
     return {'log_ev': ev_ab, 'log_ev_swap': ev_ba, 'n_iter': max(it_ab, it_ba)}
 
 
@@ -444,7 +448,7 @@ def bridge(log_target, u_post: torch.Tensor, n_prop: int, gen: torch.Generator) 
 # ---------------------------------------------------------------------------
 
 
-def isEvidence(
+def is_evidence(
     proposal: Proposal,
     batch64: dict[str, torch.Tensor],
     pool_sizes: list[int],
@@ -463,7 +467,7 @@ def isEvidence(
         sampler = LaplaceImportanceSampler(
             batch64, n_inner=n_inner, corr_prior=True, pareto=True, likelihood_family=lf
         )
-    out = sampler(proposalDouble(proposal))
+    out = sampler(proposal_double(proposal))
     lw = out.is_results['log_w_raw'][0]  # (S,)
     res = {'weights': out.is_results['weights'][0]}
     for s in pool_sizes:
@@ -478,31 +482,31 @@ def isEvidence(
         laplace = LaplaceImportanceSampler(
             batch64, corr_prior=True, pareto=False, constrain=False, likelihood_family=lf
         )
-        res[f'logev_laplace_s{s_max}'] = laplace(proposalDouble(proposal)).log_evidence.item()
-        ll_a, _ = sampler.unnormalizedPosterior(proposalDouble(proposal))
-        ll_b, _ = sampler.unnormalizedPosterior(proposalDouble(proposal))
+        res[f'logev_laplace_s{s_max}'] = laplace(proposal_double(proposal)).log_evidence.item()
+        ll_a, _ = sampler.unnormalized_posterior(proposal_double(proposal))
+        ll_b, _ = sampler.unnormalized_posterior(proposal_double(proposal))
         half_sq = (ll_a - ll_b)[0].square() / 2  # unbiased for Var(log p̂) per draw
         res['sd_loglik'] = float((res['weights'] * half_sq).sum().sqrt())
     return res
 
 
-def poolEvidence(
+def pool_evidence(
     batch64: dict[str, torch.Tensor], flow: Proposal, lf: int, n_inner: int
 ) -> dict[str, np.ndarray]:
-    """isEvidence batched over datasets on the batch's device, for the full pool only and without
+    """is_evidence batched over datasets on the batch's device, for the full pool only and without
     its Laplace extras: log-evidence, PSIS k and efficiency per dataset, (b,) each."""
-    flow = proposalDouble(flow)
+    flow = proposal_double(flow)
     if lf == 0:
         sampler = ImportanceSampler(batch64, marginal=True, corr_prior=True)
     else:
         sampler = LaplaceImportanceSampler(
             batch64, n_inner=n_inner, corr_prior=True, likelihood_family=lf
         )
-    ll, lp = sampler.unnormalizedPosterior(flow)
-    return isSummary((ll + lp - flow.log_prob_g).cpu())
+    ll, lp = sampler.unnormalized_posterior(flow)
+    return is_summary((ll + lp - flow.log_prob_g).cpu())
 
 
-def runImh(
+def run_imh(
     proposal: Proposal,
     batch64: dict[str, torch.Tensor],
     lf: int,
@@ -525,7 +529,7 @@ def runImh(
         n_inner=n_inner,
         moves=moves,
     )
-    p_imh, diag = sampler(proposalDouble(proposal, IMH_CHAINS * n_steps))
+    p_imh, diag = sampler(proposal_double(proposal, IMH_CHAINS * n_steps))
     return p_imh, {
         'accept': float(diag['accept_rate'].mean()),
         'ess': float(np.nanmin(diag['ess'].numpy())),
@@ -549,7 +553,7 @@ def fidelity(p: Proposal, nuts: dict[str, np.ndarray], i: int, target: Target) -
     return out
 
 
-def fitDataset(
+def fit_dataset(
     model: Approximator,
     item: dict[str, np.ndarray],
     args: argparse.Namespace,
@@ -567,48 +571,48 @@ def fitDataset(
     """
     lf = FAMILIES[args.family]
     n_inner = args.n_inner if lf != 0 else 0
-    batch = collateGrouped([item])
-    batch64 = toDouble(batch)
+    batch = collate_grouped([item])
+    batch64 = to_double(batch)
     target = Target(batch64, model.d_corr, lf)
     torch.manual_seed(seed)
     with torch.no_grad():
-        proposal = model.estimate(toDevice(dict(batch), args.device), n_samples=max(pool_sizes))
+        proposal = model.estimate(to_device(dict(batch), args.device), n_samples=max(pool_sizes))
     proposal.to('cpu')
-    p_imh, imh = runImh(proposal, batch64, lf, n_inner)
+    p_imh, imh = run_imh(proposal, batch64, lf, n_inner)
     fit = {
         'batch': batch,
         'target': target,
         'proposal': proposal,
-        'is': isEvidence(proposal, batch64, pool_sizes, lf, n_inner),
+        'is': is_evidence(proposal, batch64, pool_sizes, lf, n_inner),
         'p_imh': p_imh,
         'imh_accept': imh['accept'],
     }
     if imh_bridge:
-        fit['bridge_imh'] = bridge(target.logProb, target.fromProposal(p_imh), args.n_bridge, gen)
+        fit['bridge_imh'] = bridge(target.log_prob, target.from_proposal(p_imh), args.n_bridge, gen)
     if laplace_imh:
-        fit['p_imh_laplace'], imh_laplace = runImh(proposal, batch64, lf)
+        fit['p_imh_laplace'], imh_laplace = run_imh(proposal, batch64, lf)
         fit['imh_accept_laplace'] = imh_laplace['accept']
     return fit
 
 
-def tFit(
+def t_fit(
     model: Approximator, item: dict[str, np.ndarray], args: argparse.Namespace, seed: int
 ) -> dict[str, float]:
-    """tEvidence's log_ev, k and eff on fitDataset's flow + IMH draws and the paper's gated
+    """t_evidence's log_ev, k and eff on fit_dataset's flow + IMH draws and the paper's gated
     random-walk moves, run on --device, with as many t draws as the flow pool; log_ev on the
-    standardized scale of the bridges. Also runImh's ESS and moves flag."""
+    standardized scale of the bridges. Also run_imh's ESS and moves flag."""
     lf = FAMILIES[args.family]
     s_max = max(args.pool_sizes)
-    batch = toDevice(collateGrouped([item]), args.device)
-    batch64 = toDouble(batch)
+    batch = to_device(collate_grouped([item]), args.device)
+    batch64 = to_double(batch)
     torch.manual_seed(seed)
     with torch.no_grad():
         proposal = model.estimate(batch, n_samples=s_max)
-    p_imh, imh = runImh(proposal, batch64, lf, args.n_inner if lf != 0 else 0, MOVES_RW)
+    p_imh, imh = run_imh(proposal, batch64, lf, args.n_inner if lf != 0 else 0, MOVES_RW)
     gen = torch.Generator(device=args.device).manual_seed(seed)
-    res = tEvidence(batch64, p_imh, lf, s_max, gen)
-    if p_imh.has_sigma_eps:  # tEvidence moved it to the raw response scale
-        res['log_ev'] -= logJacobianStandardization(batch64).cpu().numpy()
+    res = t_evidence(batch64, p_imh, lf, s_max, gen)
+    if p_imh.has_sigma_eps:  # t_evidence moved it to the raw response scale
+        res['log_ev'] -= log_jacobian_standardization(batch64).cpu().numpy()
     out = {k: float(v[0]) for k, v in res.items()}
     return out | {k: imh[k] for k in ('ess', 'moved', 'pool_k')}
 
@@ -620,13 +624,13 @@ def jeffreys(log_bf: float) -> float:
     return float(np.sign(log_bf) * np.searchsorted(JEFFREYS_EDGES, abs(log_bf), side='right'))
 
 
-def categoryAgreement(a: pd.Series, b: pd.Series) -> float:
+def category_agreement(a: pd.Series, b: pd.Series) -> float:
     """Share of rows whose Jeffreys categories agree; a non-finite estimate never agrees."""
     ca, cb = a.map(jeffreys), b.map(jeffreys)
     return float(((ca == cb) & ca.notna() & cb.notna()).mean())
 
 
-def nestedRows(df: pd.DataFrame) -> pd.DataFrame:
+def nested_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df[df['logbf_ref'].notna()] if 'logbf_ref' in df else df.iloc[0:0]
 
 
@@ -635,7 +639,7 @@ def nestedRows(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def _absStats(delta: pd.Series) -> dict:
+def _abs_stats(delta: pd.Series) -> dict:
     a = delta.abs()
     return {
         'n': int(a.notna().sum()),
@@ -663,16 +667,16 @@ def summarize(df: pd.DataFrame, pool_sizes: list[int], label: str) -> str:
     lines.append(
         _table(
             {
-                'bridgeNuts vs swapped halves': _absStats(ref - df['logev_bridge_nuts_swap']),
-                'bridgeImh vs bridgeNuts': _absStats((df['logev_bridge_imh'] - ref).dropna()),
+                'bridgeNuts vs swapped halves': _abs_stats(ref - df['logev_bridge_nuts_swap']),
+                'bridgeImh vs bridgeNuts': _abs_stats((df['logev_bridge_imh'] - ref).dropna()),
             }
         )
     )
 
     lines += ['', '## IS − bridgeNuts by pool size', '']
-    rows = {f'S={s}': _absStats(df[f'logev_is_s{s}'] - ref) for s in pool_sizes}
+    rows = {f'S={s}': _abs_stats(df[f'logev_is_s{s}'] - ref) for s in pool_sizes}
     if f'logev_laplace_s{s_max}' in df:
-        rows[f'Laplace, S={s_max}'] = _absStats(df[f'logev_laplace_s{s_max}'] - ref)
+        rows[f'Laplace, S={s_max}'] = _abs_stats(df[f'logev_laplace_s{s_max}'] - ref)
     lines.append(_table(rows))
     if 'sd_loglik' in df:
         sd = df['sd_loglik']
@@ -688,7 +692,7 @@ def summarize(df: pd.DataFrame, pool_sizes: list[int], label: str) -> str:
         ('0.5 < k <= 0.7', (k_max > 0.5) & (k_max <= 0.7)),
         ('k > 0.7', k_max > 0.7),
     )
-    lines.append(_table({name: _absStats(d_max[sel]) for name, sel in bins}))
+    lines.append(_table({name: _abs_stats(d_max[sel]) for name, sel in bins}))
     rho_k = d_max.abs().corr(k_max, method='spearman')
     rho_a = d_max.abs().corr(df['imh_accept'], method='spearman')
     lines += ['', f'Spearman(|Δ|, k) = {rho_k:.2f}, Spearman(|Δ|, IMH acceptance) = {rho_a:.2f}']
@@ -696,7 +700,7 @@ def summarize(df: pd.DataFrame, pool_sizes: list[int], label: str) -> str:
     corr = df[df['corr_active']]
     if len(corr):
         lines += ['', f'## Correlated datasets (n={len(corr)}), S={s_max}', '']
-        lines.append(_table({'IS': _absStats(d_max[corr.index])}))
+        lines.append(_table({'IS': _abs_stats(d_max[corr.index])}))
         lines += ['', 'Posterior mean of the first rfx correlation vs NUTS:', '']
         rows = {
             name: {
@@ -729,13 +733,13 @@ def summarize(df: pd.DataFrame, pool_sizes: list[int], label: str) -> str:
             f'{(df["z_sig_imhPM"] < df["z_sig_imhLaplace"]).mean():.0%} of datasets.',
         ]
 
-    nested = nestedRows(df)
+    nested = nested_rows(df)
     if len(nested):
         lines += ['', f'## Nested comparison: random slope vs intercept-only (n={len(nested)})', '']
         rows = {}
         for name, col in (('IS', 'logbf_is'), ('bridgeImh (both)', 'logbf_ref_imh')):
-            rows[name] = _absStats(nested[col] - nested['logbf_ref'])
-            rows[name]['same Jeffreys cat.'] = categoryAgreement(nested[col], nested['logbf_ref'])
+            rows[name] = _abs_stats(nested[col] - nested['logbf_ref'])
+            rows[name]['same Jeffreys cat.'] = category_agreement(nested[col], nested['logbf_ref'])
         lines.append(_table(rows))
         cats = nested['logbf_ref'].map(jeffreys).dropna().astype(int).value_counts().sort_index()
         lines += [
@@ -755,7 +759,7 @@ def plot(df: pd.DataFrame, pool_sizes: list[int], path: Path, label: str) -> Non
 
     s_max = max(pool_sizes)
     ref = df['logev_bridge_nuts']
-    nested = nestedRows(df)
+    nested = nested_rows(df)
     n_ax = 3 if len(nested) else 2
     fig, axes = plt.subplots(1, n_ax, figsize=(4.2 * n_ax, 3.6))
     dots = dict(s=14, alpha=0.8, color=COLOR, edgecolor='none')
@@ -807,7 +811,7 @@ def plot(df: pd.DataFrame, pool_sizes: list[int], path: Path, label: str) -> Non
     plt.close(fig)
 
 
-def convergedRows(df: pd.DataFrame) -> pd.DataFrame:
+def converged_rows(df: pd.DataFrame) -> pd.DataFrame:
     """Rows whose NUTS reference converged (all rows for CSVs without the column), without the
     Poisson rows whose simulation clipped η (eta_clipped, --ref-only)."""
     keep = df['nuts_converged'].astype(bool) if 'nuts_converged' in df else df['idx'] >= 0
@@ -816,10 +820,10 @@ def convergedRows(df: pd.DataFrame) -> pd.DataFrame:
     return df[keep]
 
 
-def writeOutputs(df: pd.DataFrame, pool_sizes: list[int], out_dir: Path, stem: str, label: str):
+def write_outputs(df: pd.DataFrame, pool_sizes: list[int], out_dir: Path, stem: str, label: str):
     """md summary and figure over the datasets whose NUTS reference converged."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    conv = convergedRows(df)
+    conv = converged_rows(df)
     label += f', converged reference {len(conv)}/{len(df)}'
     md = summarize(conv.reset_index(drop=True), pool_sizes, label)
     (out_dir / f'{stem}.md').write_text(md)
@@ -827,7 +831,7 @@ def writeOutputs(df: pd.DataFrame, pool_sizes: list[int], out_dir: Path, stem: s
     print(md)
 
 
-def latestCsvs(out_dir: Path, family: str, split: str) -> dict[str, Path]:
+def latest_csvs(out_dir: Path, family: str, split: str) -> dict[str, Path]:
     """size -> the merged CSV with the most datasets of one family in out_dir (K = IS2_N_INNER
     for GLMMs), so a smaller smoke run next to it is never picked."""
     prefix = '' if family == 'normal' else f'{family}_k{IS2_N_INNER}_'
@@ -842,13 +846,13 @@ def latestCsvs(out_dir: Path, family: str, split: str) -> dict[str, Path]:
     }
 
 
-def _texRows(df: pd.DataFrame, pool_sizes: list[int], head: str, blank: str) -> list[str]:
+def _tex_rows(df: pd.DataFrame, pool_sizes: list[int], head: str, blank: str) -> list[str]:
     """Table rows of one family and size, converged rows only, by source: the flow pool's IMH
     weights at the largest S ('IMH') and the t proposal ('$t$', flagged by kflag_t) where the CSV
     carries it."""
-    df = convergedRows(df)
+    df = converged_rows(df)
     ref = df['logev_bridge_nuts']
-    nested = nestedRows(df)
+    nested = nested_rows(df)
     s_max = max(pool_sizes)
     rows = [('IMH', f'logev_is_s{s_max}', f'k_s{s_max}', 'logbf_is')]
     if 'logev_t' in df:
@@ -859,7 +863,7 @@ def _texRows(df: pd.DataFrame, pool_sizes: list[int], head: str, blank: str) -> 
         frac_k = (df[k] > 0.7).mean()
         nested_cells = ' & '
         if len(nested):
-            agree = categoryAgreement(nested[logbf], nested['logbf_ref'])
+            agree = category_agreement(nested[logbf], nested['logbf_ref'])
             bf = (nested[logbf] - nested['logbf_ref']).abs().median()
             nested_cells = f'${agree:.2f}$ & ${bf:.3f}$'
         lines.append(
@@ -879,9 +883,9 @@ _TEX_COLUMNS = (
 TEX_FAMILIES = {'normal': 'Gaussian', 'bernoulli': 'Bernoulli', 'poisson': 'Poisson'}
 
 
-def writeTex(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
+def write_tex(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
     """LaTeX table over all families and sizes with a CSV in out_dir."""
-    blocks = {f: latestCsvs(out_dir, f, split) for f in TEX_FAMILIES}
+    blocks = {f: latest_csvs(out_dir, f, split) for f in TEX_FAMILIES}
     if not any(blocks.values()):
         return None
     lines = [
@@ -895,9 +899,9 @@ def writeTex(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
             continue
         name = TEX_FAMILIES[family]
         for size, path in csvs.items():
-            df = convergedRows(loadCsv(path))
+            df = converged_rows(load_csv(path))
             head = f'    {name} & \\texttt{{{size}}}'
-            lines += _texRows(df, pool_sizes, head, '     & ')
+            lines += _tex_rows(df, pool_sizes, head, '     & ')
             lines.append(r'    \midrule')
             name = ''
         lines[-1] = r'    \midrule\midrule'
@@ -908,7 +912,7 @@ def writeTex(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
     return path
 
 
-def _nearEdge(log_bf: pd.Series, tol: float = 0.2) -> pd.Series:
+def _near_edge(log_bf: pd.Series, tol: float = 0.2) -> pd.Series:
     """Reference ln BF within tol nats of a Jeffreys category boundary."""
     edges = np.concatenate([-JEFFREYS_EDGES, JEFFREYS_EDGES])
     return pd.Series(
@@ -916,13 +920,13 @@ def _nearEdge(log_bf: pd.Series, tol: float = 0.2) -> pd.Series:
     )
 
 
-def _nestedStats(nested: pd.DataFrame, logbf: str, k: str, k_red: str, tag: str) -> dict:
+def _nested_stats(nested: pd.DataFrame, logbf: str, k: str, k_red: str, tag: str) -> dict:
     """Jeffreys agreement of one estimator's ln BF with the reference, and its disagreements
     flagged by k̂ > 0.7 in the full or the reduced fit (fullk: the full fit only) or with a
     reference ln BF near a category edge."""
     ca, cb = nested[logbf].map(jeffreys), nested['logbf_ref'].map(jeffreys)
     miss = ~((ca == cb) & ca.notna() & cb.notna())
-    full_k, edge = nested[k] > 0.7, _nearEdge(nested['logbf_ref'])
+    full_k, edge = nested[k] > 0.7, _near_edge(nested['logbf_ref'])
     flag = full_k | (nested[k_red] > 0.7)
     return {
         f'agree {tag}': 1 - miss.mean(),
@@ -933,33 +937,33 @@ def _nestedStats(nested: pd.DataFrame, logbf: str, k: str, k_red: str, tag: str)
     }
 
 
-def _pooledAgreement(frames: list[pd.DataFrame]) -> dict:
+def _pooled_agreement(frames: list[pd.DataFrame]) -> dict:
     """Nested Jeffreys agreement over the nested rows of several CSVs; t where all carry it."""
-    nested = pd.concat([nestedRows(df) for df in frames])
+    nested = pd.concat([nested_rows(df) for df in frames])
     out = {
         'nested': len(nested),
-        'agree IS': categoryAgreement(nested['logbf_is'], nested['logbf_ref']),
+        'agree IS': category_agreement(nested['logbf_is'], nested['logbf_ref']),
     }
     if all('logbf_t' in df for df in frames):
-        out['agree t'] = categoryAgreement(nested['logbf_t'], nested['logbf_ref'])
+        out['agree t'] = category_agreement(nested['logbf_t'], nested['logbf_ref'])
     return out
 
 
-def writePaperStats(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
+def write_paper_stats(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | None:
     """The numbers the paper quotes, per family and size over converged rows,
     plus pooled counts; evidence_paper.md."""
     s_min, s_max = min(pool_sizes), max(pool_sizes)
     rows, pooled, frames = {}, {}, {}
     for family in FAMILIES:
-        for size, path in latestCsvs(out_dir, family, split).items():
-            full = loadCsv(path)
-            df = convergedRows(full)
+        for size, path in latest_csvs(out_dir, family, split).items():
+            full = load_csv(path)
+            df = converged_rows(full)
             frames[(family, size)] = (full, df)
             ref = df['logev_bridge_nuts']
             d_min = (df[f'logev_is_s{s_min}'] - ref).abs()
             d = (df[f'logev_is_s{s_max}'] - ref).abs()
             k = df[f'k_s{s_max}']
-            nested = nestedRows(df)
+            nested = nested_rows(df)
             r = {
                 'converged': f'{len(df)}/{len(full)}',
                 'clipped': int(full['eta_clipped'].sum()) if 'eta_clipped' in full else 0,
@@ -996,29 +1000,29 @@ def writePaperStats(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | 
                 r['swap floor red med'] = swap.abs().median()
             if len(nested):
                 r['nested'] = len(nested)
-                r['agree bridgeImh'] = categoryAgreement(
+                r['agree bridgeImh'] = category_agreement(
                     nested['logbf_ref_imh'], nested['logbf_ref']
                 )
-                r |= _nestedStats(nested, 'logbf_is', f'k_s{s_max}', 'k_red', 'IS')
+                r |= _nested_stats(nested, 'logbf_is', f'k_s{s_max}', 'k_red', 'IS')
                 if 'logbf_t' in nested:
-                    r |= _nestedStats(nested, 'logbf_t', 'kflag_t', 'kflag_t_red', 't')
+                    r |= _nested_stats(nested, 'logbf_t', 'kflag_t', 'kflag_t_red', 't')
             rows[f'{family} {size}'] = r
         fam = [v for (f, _), v in frames.items() if f == family]
         if not fam:
             continue
         for tag, idx in (('converged', 1), ('all', 0)):
-            pooled[f'{family} ({tag})'] = _pooledAgreement([v[idx] for v in fam])
+            pooled[f'{family} ({tag})'] = _pooled_agreement([v[idx] for v in fam])
     if not rows:
         return None
     for tag, idx in (('converged', 1), ('all', 0)):
         glmm = [v[idx] for (f, _), v in frames.items() if f != 'normal']
         if glmm:
-            pooled[f'bernoulli+poisson ({tag})'] = _pooledAgreement(glmm)
+            pooled[f'bernoulli+poisson ({tag})'] = _pooled_agreement(glmm)
     lines = [
         '# Evidence check: numbers quoted in the paper',
         '',
         f'Reference: {REFERENCE_TAG} thinned to {N_REF_DRAWS} draws; rows restricted to '
-        'nutsConverged unless marked (all), without Poisson rows whose simulation clipped η. '
+        'nuts_converged unless marked (all), without Poisson rows whose simulation clipped η. '
         'Nested reference: bridges on NUTS draws of both models where --ref-only ran.',
         '',
         _table(rows),
@@ -1038,21 +1042,21 @@ def writePaperStats(out_dir: Path, split: str, pool_sizes: list[int]) -> Path | 
 # ---------------------------------------------------------------------------
 
 
-def stemPrefix(args: argparse.Namespace) -> str:
+def stem_prefix(args: argparse.Namespace) -> str:
     """'' for Normal (keeps the published CSV names), '{family}_k{K}_' for GLMMs."""
     return '' if args.family == 'normal' else f'{args.family}_k{args.n_inner}_'
 
 
-def sizePaths(size: str, args: argparse.Namespace) -> tuple[Path, Path]:
+def size_paths(size: str, args: argparse.Namespace) -> tuple[Path, Path]:
     """The size's checkpoint and npz split."""
     ckpt = _ckpt_dir(args.family, size, BEST_SEEDS[(args.family, size)]) / f'{args.prefix}.pt'
     return ckpt, DATA_DIR / f'{size}-{args.family[0]}-sampled' / f'{args.split}.npz'
 
 
-def saveShard(
+def save_shard(
     rows: list[dict], columns: tuple[str, ...], sub: str, stem: str, args: argparse.Namespace
 ) -> Path:
-    """This shard's rows to {sub}/{stem}[_shard].csv, for joinColumns."""
+    """This shard's rows to {sub}/{stem}[_shard].csv, for join_columns."""
     shard = '' if args.n_shards == 1 else f'_shard{args.shard}of{args.n_shards}'
     path = args.out_dir / sub / f'{stem}{shard}.csv'
     path.parent.mkdir(exist_ok=True)
@@ -1060,19 +1064,19 @@ def saveShard(
     return path
 
 
-def runSize(size: str, args: argparse.Namespace) -> None:
+def run_size(size: str, args: argparse.Namespace) -> None:
     lf = FAMILIES[args.family]
-    ckpt, npz_path = sizePaths(size, args)
+    ckpt, npz_path = size_paths(size, args)
     label = f'{args.family.capitalize()} ({size}), {args.split}, n={args.n_datasets}'
     if lf != 0:
         label += f', IS² K={args.n_inner}'
     print(f'\n{"#" * 70}\n#  {label}\n{"#" * 70}')
 
-    model, epoch = loadModel(ckpt)
+    model, epoch = load_model(ckpt)
     model.to(args.device)
     col = Collection(npz_path, permute=False)
     n_ds = min(args.n_datasets, len(col))
-    nuts = loadNuts(npz_path, n_ds)
+    nuts = load_nuts(npz_path, n_ds)
     print(f'model epoch={epoch}  d_ffx={model.d_ffx}  d_rfx={model.d_rfx}  datasets={n_ds}')
 
     pool_sizes = sorted(args.pool_sizes)
@@ -1086,7 +1090,7 @@ def runSize(size: str, args: argparse.Namespace) -> None:
         item = col[i]
         # per-dataset bridge RNG, so a sharded run reproduces the unsharded one
         gen = torch.Generator().manual_seed(args.seed * 100_003 + i)
-        fit = fitDataset(
+        fit = fit_dataset(
             model,
             item,
             args,
@@ -1108,7 +1112,7 @@ def runSize(size: str, args: argparse.Namespace) -> None:
             'eta': float(batch['eta_rfx']),
             'corr_active': target.corr,
             'sd_y': float(batch['sd_y']),
-            'log_jac_std': float(logJacobianStandardization(batch)[0]),
+            'log_jac_std': float(log_jacobian_standardization(batch)[0]),
             'nuts_max_rhat': float(np.nanmax(nuts['nuts_rhat'][i])),
             'nuts_min_ess': float(np.nanmin(np.where(ess > 0, ess, np.nan))),
             'nuts_div': int(nuts['nuts_divergences'][i].sum()),
@@ -1126,7 +1130,7 @@ def runSize(size: str, args: argparse.Namespace) -> None:
                 row.update({f'{k}_{tag}': v for k, v in fidelity(p, nuts, i, target).items()})
 
         # bridge references: NUTS draws (primary) and the IMH draws (validates the IMH bridge)
-        br = bridge(target.logProb, target.fromNuts(nuts, i), args.n_bridge, gen)
+        br = bridge(target.log_prob, target.from_nuts(nuts, i), args.n_bridge, gen)
         row['logev_bridge_nuts'] = br['log_ev']
         row['logev_bridge_nuts_swap'] = br['log_ev_swap']
         row['bridge_nuts_iter'] = br['n_iter']
@@ -1144,8 +1148,8 @@ def runSize(size: str, args: argparse.Namespace) -> None:
 
         # nested comparison: drop the random slope; the IMH bridge is the reduced model's reference
         if i in nested:
-            red = fitDataset(
-                model, reducedItem(item), args, [s_max], gen, seed=args.seed * 100_003 + i + 50_000
+            red = fit_dataset(
+                model, reduced_item(item), args, [s_max], gen, seed=args.seed * 100_003 + i + 50_000
             )
             row['logev_is_red'] = red['is'][f'logev_is_s{s_max}']
             row['k_red'] = red['is'][f'k_s{s_max}']
@@ -1173,7 +1177,7 @@ def runSize(size: str, args: argparse.Namespace) -> None:
         )
 
     df = pd.DataFrame(rows)
-    stem = f'{stemPrefix(args)}{size}_{args.split}_n{n_ds}'
+    stem = f'{stem_prefix(args)}{size}_{args.split}_n{n_ds}'
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.n_shards > 1:
         stem += f'_shard{args.shard}of{args.n_shards}'
@@ -1181,87 +1185,87 @@ def runSize(size: str, args: argparse.Namespace) -> None:
         print(f'[saved] {args.out_dir / stem}.csv  ({time.perf_counter() - t0:.0f}s)')
         return
     df.to_csv(args.out_dir / f'{stem}.csv', index=False)
-    writeOutputs(df, pool_sizes, args.out_dir, stem, label)
+    write_outputs(df, pool_sizes, args.out_dir, stem, label)
     print(f'[saved] {args.out_dir / stem}.{{csv,md,png}}  ({time.perf_counter() - t0:.0f}s)')
 
 
-def runSizeT(size: str, args: argparse.Namespace) -> None:
-    """--t-only: tFit on the rows of the size's CSV, and on the reduced model where the CSV has a
-    nested reference, with runSize's seeds; written to t/ for joinColumns."""
-    ckpt, npz_path = sizePaths(size, args)
+def run_size_t(size: str, args: argparse.Namespace) -> None:
+    """--t-only: t_fit on the rows of the size's CSV, and on the reduced model where the CSV has a
+    nested reference, with run_size's seeds; written to t/ for join_columns."""
+    ckpt, npz_path = size_paths(size, args)
     col = Collection(npz_path)
-    stem = f'{stemPrefix(args)}{size}_{args.split}_n{min(args.n_datasets, len(col))}'
+    stem = f'{stem_prefix(args)}{size}_{args.split}_n{min(args.n_datasets, len(col))}'
     ref = pd.read_csv(args.out_dir / f'{stem}.csv')
-    model, _ = loadModel(ckpt)
+    model, _ = load_model(ckpt)
     model.to(args.device)
     rows = []
     t0 = time.perf_counter()
     for r in ref[ref['idx'] % args.n_shards == args.shard].itertuples():
         i = int(r.idx)
-        fit = tFit(model, col[i], args, seed=args.seed * 100_003 + i)
+        fit = t_fit(model, col[i], args, seed=args.seed * 100_003 + i)
         row = {'idx': i, 'logev_t': fit['log_ev'], 'k_t': fit['k'], 'eff_t': fit['eff']}
         row |= {'ess_t': fit['ess'], 'moved_t': fit['moved'], 'kpool_t': fit['pool_k']}
         msg = f'ds={i:3d}  t Δ={fit["log_ev"] - r.logev_bridge_nuts:+.3f}  k={fit["k"]:.2f}'
         msg += f'  pool k={fit["pool_k"]:.2f}  ess={fit["ess"]:.0f}'
         if pd.notna(r.logbf_ref):
-            red = tFit(model, reducedItem(col[i]), args, seed=args.seed * 100_003 + i + 50_000)
+            red = t_fit(model, reduced_item(col[i]), args, seed=args.seed * 100_003 + i + 50_000)
             row |= {'logev_t_red': red['log_ev'], 'k_t_red': red['k'], 'ess_t_red': red['ess']}
             row |= {'moved_t_red': red['moved'], 'kpool_t_red': red['pool_k']}
             row['logbf_t'] = fit['log_ev'] - red['log_ev']
             msg += f'  lnBF ref={r.logbf_ref:+.2f} t={row["logbf_t"]:+.2f}'
         rows.append(row)
         print(msg, flush=True)
-    path = saveShard(rows, T_COLUMNS, 't', stem, args)
+    path = save_shard(rows, T_COLUMNS, 't', stem, args)
     print(f'[saved] {path}  ({time.perf_counter() - t0:.0f}s)')
 
 
-def runSizeRef(size: str, args: argparse.Namespace) -> None:
+def run_size_ref(size: str, args: argparse.Namespace) -> None:
     """--ref-only: REF_COLUMNS on the rows of the size's CSV, written to ref/ for the join. The
-    bridges get fresh generators with runSize's seeds (+50_000 for the reduced model)."""
+    bridges get fresh generators with run_size's seeds (+50_000 for the reduced model)."""
     lf = FAMILIES[args.family]
-    ckpt, npz_path = sizePaths(size, args)
+    ckpt, npz_path = size_paths(size, args)
     col = Collection(npz_path, permute=False)
     n_ds = min(args.n_datasets, len(col))
-    stem = f'{stemPrefix(args)}{size}_{args.split}_n{n_ds}'
+    stem = f'{stem_prefix(args)}{size}_{args.split}_n{n_ds}'
     ref = pd.read_csv(args.out_dir / f'{stem}.csv', float_precision='round_trip')
-    d_corr = loadModel(ckpt)[0].d_corr
-    nuts = loadNuts(npz_path, n_ds) if lf != 0 else None
-    clipped = simulatorClipped(npz_path)
+    d_corr = load_model(ckpt)[0].d_corr
+    nuts = load_nuts(npz_path, n_ds) if lf != 0 else None
+    clipped = simulator_clipped(npz_path)
     rows = []
     t0 = time.perf_counter()
     for r in ref[ref['idx'] % args.n_shards == args.shard].itertuples():
         i, item = int(r.idx), col[int(r.idx)]
         seed = args.seed * 100_003 + i
-        batch64 = toDouble(collateGrouped([item]))
+        batch64 = to_double(collate_grouped([item]))
         target = Target(batch64, d_corr, lf)
         row = {'idx': i, 'eta_clipped': bool(clipped[i])}
         row |= {'logev_ref': r.logev_bridge_nuts, 'logev_ref_swap': r.logev_bridge_nuts_swap}
         if lf != 0:
-            u = target.fromNuts(nuts, i)
-            # resolution: target at agqNodes vs two nodes more, at 64 reference draws
+            u = target.from_nuts(nuts, i)
+            # resolution: target at agq_nodes vs two nodes more, at 64 reference draws
             fine = Target(batch64, d_corr, lf, n_nodes=target.n_nodes + 2)
             u64 = u[:: len(u) // 64]
-            row['agq_err'] = float((fine.logProb(u64) - target.logProb(u64)).abs().median())
-            if target.q_i >= 3:  # agqNodes changed for these: redo the bridge
-                br = bridge(target.logProb, u, args.n_bridge, torch.Generator().manual_seed(seed))
+            row['agq_err'] = float((fine.log_prob(u64) - target.log_prob(u64)).abs().median())
+            if target.q_i >= 3:  # agq_nodes changed for these: redo the bridge
+                br = bridge(target.log_prob, u, args.n_bridge, torch.Generator().manual_seed(seed))
                 row['logev_ref'], row['logev_ref_swap'] = br['log_ev'], br['log_ev_swap']
-        path = nutsRedPath(args.family, size, i)
+        path = nuts_red_path(args.family, size, i)
         if path.exists():
             z = np.load(path)
-            red = Target(toDouble(collateGrouped([reducedItem(item)])), d_corr, lf)
+            red = Target(to_double(collate_grouped([reduced_item(item)])), d_corr, lf)
             draws = {
-                f'nuts_{f}': thinRef(z[f'nuts2_{f}'][None], f)
+                f'nuts_{f}': thin_ref(z[f'nuts2_{f}'][None], f)
                 for f in NUTS_DRAWS
                 if f'nuts2_{f}' in z
             }
             gen = torch.Generator().manual_seed(seed + 50_000)
-            br = bridge(red.logProb, red.fromNuts(draws, 0), args.n_bridge, gen)
+            br = bridge(red.log_prob, red.from_nuts(draws, 0), args.n_bridge, gen)
             diag = {f'nuts2_{k}': z[f'nuts2_{k}'][None] for k in NUTS_DIAG_KEYS}
             ess = z['nuts2_ess']
             row |= {
                 'logev_ref_red': br['log_ev'],
                 'logev_ref_red_swap': br['log_ev_swap'],
-                'nuts_red_converged': bool(nutsConverged(diag, 'nuts2')[0]),
+                'nuts_red_converged': bool(nuts_converged(diag, 'nuts2')[0]),
                 'nuts_red_max_rhat': float(np.nanmax(z['nuts2_rhat'])),
                 'nuts_red_min_ess': float(np.nanmin(np.where(ess > 0, ess, np.nan))),
                 'nuts_red_div': int(z['nuts2_divergences'].sum()),
@@ -1277,11 +1281,11 @@ def runSizeRef(size: str, args: argparse.Namespace) -> None:
             ),
             flush=True,
         )
-    path = saveShard(rows, REF_COLUMNS, 'ref', stem, args)
+    path = save_shard(rows, REF_COLUMNS, 'ref', stem, args)
     print(f'[saved] {path}  ({time.perf_counter() - t0:.0f}s)')
 
 
-def joinColumns(out_dir: Path, stem: str, sub: str, columns: tuple[str, ...]) -> None:
+def join_columns(out_dir: Path, stem: str, sub: str, columns: tuple[str, ...]) -> None:
     """Join {sub}/{stem}.csv onto {stem}.csv by idx, replacing earlier copies of its columns; the
     CSV's own columns are read and written at round-trip precision and checked to come back
     unchanged."""
@@ -1297,40 +1301,40 @@ def joinColumns(out_dir: Path, stem: str, sub: str, columns: tuple[str, ...]) ->
     print(f'[joined] {sub_path} -> {path.name}')
 
 
-def mergeShards(size: str, args: argparse.Namespace, directory: Path) -> None:
+def merge_shards(size: str, args: argparse.Namespace, directory: Path) -> None:
     """Concatenate complete sets of shard CSVs in directory into their unsharded CSV there
     (incomplete: skipped)."""
     shards: dict[tuple[str, int], list[Path]] = {}
-    for path in directory.glob(f'{stemPrefix(args)}{size}_{args.split}_n*_shard*of*.csv'):
+    for path in directory.glob(f'{stem_prefix(args)}{size}_{args.split}_n*_shard*of*.csv'):
         base, tag = path.stem.rsplit('_shard', 1)
         shards.setdefault((base, int(tag.split('of')[1])), []).append(path)
     for (base, n_shards), paths in shards.items():
         if len(paths) < n_shards:
             print(f'[skip] {base}: {len(paths)}/{n_shards} shards present')
             continue
-        # plain read_csv: loadCsv's legacy renames would also hit fresh columns (logev_is_red)
+        # plain read_csv: load_csv's legacy renames would also hit fresh columns (logev_is_red)
         df = pd.concat([pd.read_csv(p) for p in paths]).sort_values('idx').reset_index(drop=True)
         df.to_csv(directory / f'{base}.csv', index=False)
         print(f'[merged] {n_shards} shards -> {base}.csv')
 
 
 def resummarize(size: str, args: argparse.Namespace) -> None:
-    mergeShards(size, args, args.out_dir)
-    mergeShards(size, args, args.out_dir / 't')
-    mergeShards(size, args, args.out_dir / 'ref')
+    merge_shards(size, args, args.out_dir)
+    merge_shards(size, args, args.out_dir / 't')
+    merge_shards(size, args, args.out_dir / 'ref')
     paths = sorted(
         p
-        for p in args.out_dir.glob(f'{stemPrefix(args)}{size}_{args.split}_n*.csv')
+        for p in args.out_dir.glob(f'{stem_prefix(args)}{size}_{args.split}_n*.csv')
         if '_shard' not in p.stem
     )
     if not paths:
         print(f'[skip] no CSV for {size} in {args.out_dir}')
         return
-    joinColumns(args.out_dir, paths[-1].stem, 't', T_COLUMNS)
-    joinColumns(args.out_dir, paths[-1].stem, 'ref', REF_COLUMNS)
-    df = loadCsv(paths[-1])
+    join_columns(args.out_dir, paths[-1].stem, 't', T_COLUMNS)
+    join_columns(args.out_dir, paths[-1].stem, 'ref', REF_COLUMNS)
+    df = load_csv(paths[-1])
     label = f'{args.family.capitalize()} ({size}), {args.split}, n={len(df)}'
-    writeOutputs(df, sorted(args.pool_sizes), args.out_dir, paths[-1].stem, label)
+    write_outputs(df, sorted(args.pool_sizes), args.out_dir, paths[-1].stem, label)
 
 
 def main() -> None:
@@ -1339,12 +1343,12 @@ def main() -> None:
         if args.summarize_only:
             resummarize(size, args)
         else:
-            (runSizeT if args.t_only else runSizeRef if args.ref_only else runSize)(size, args)
+            (run_size_t if args.t_only else run_size_ref if args.ref_only else run_size)(size, args)
     # the combined tables span all sizes with a CSV in out_dir; assemble them only in the
     # summarize-only pass so parallel per-size runs do not race on the same file
     if args.summarize_only:
         pool_sizes = sorted(args.pool_sizes)
-        for write in (writeTex, writePaperStats):
+        for write in (write_tex, write_paper_stats):
             path = write(args.out_dir, args.split, pool_sizes)
             if path is not None:
                 print(f'[saved] {path}')

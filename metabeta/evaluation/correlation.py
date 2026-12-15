@@ -2,7 +2,7 @@ import torch
 import numpy as np
 
 
-def _batchCorrcoef(
+def _batch_corrcoef(
     x: np.ndarray,  # (n_sim, m, q)
 ) -> np.ndarray:
     a, b = x[..., 0], x[..., 1]  # (n_sim, m)
@@ -13,7 +13,7 @@ def _batchCorrcoef(
     return num / den  # (n_sim)
 
 
-def _corrSamplingDistribution(
+def _corr_sampling_distribution(
     m: int,
     rho: float,
     n_sim: int = 2000,
@@ -24,10 +24,10 @@ def _corrSamplingDistribution(
     rng = np.random.default_rng(seed)
     cov = np.array([[1.0, rho], [rho, 1.0]])
     z = rng.multivariate_normal(mean=np.zeros(2), cov=cov, size=(n_sim, m))
-    return _batchCorrcoef(z)
+    return _batch_corrcoef(z)
 
 
-def _empiricalBounds(
+def _empirical_bounds(
     m: int,
     rhos: np.ndarray,
     n_sim: int = 2000,
@@ -38,13 +38,13 @@ def _empiricalBounds(
     lowers = np.zeros_like(rhos, dtype=float)
     uppers = np.zeros_like(rhos, dtype=float)
     for i, rho in enumerate(rhos):
-        rs = _corrSamplingDistribution(m=m, rho=float(rho), n_sim=n_sim, seed=seed + i)
+        rs = _corr_sampling_distribution(m=m, rho=float(rho), n_sim=n_sim, seed=seed + i)
         lowers[i] = np.quantile(rs, alpha / 2)
         uppers[i] = np.quantile(rs, 1 - alpha / 2)
     return lowers, uppers
 
 
-def posteriorCorrelation(
+def posterior_correlation(
     rfx: torch.Tensor,  # (b, m, s, q)
     mask_m: torch.Tensor,  # (b, m)
 ) -> torch.Tensor:
@@ -58,7 +58,7 @@ def posteriorCorrelation(
     return cov / (std.unsqueeze(-1) * std.unsqueeze(-2))  # (b, s, q, q)
 
 
-def evaluateCorrelation(
+def evaluate_correlation(
     rfx: torch.Tensor,  # (b, m, s, q)
     data: dict[str, torch.Tensor],
     n_sim: int = 2000,
@@ -90,11 +90,11 @@ def evaluateCorrelation(
         }
 
     # posterior correlation
-    corr_samples = posteriorCorrelation(rfx, mask_m)  # (b, s, q, q)
+    corr_samples = posterior_correlation(rfx, mask_m)  # (b, s, q, q)
     corr_mean = corr_samples.mean(dim=1)  # (b, q, q)
 
     # sample correlation from true rfx (oracle baseline)
-    corr_sample = posteriorCorrelation(data['rfx'].unsqueeze(2), mask_m)[:, 0]  # (b, q, q)
+    corr_sample = posterior_correlation(data['rfx'].unsqueeze(2), mask_m)[:, 0]  # (b, q, q)
 
     # upper-triangular indices (unique pairs only)
     ri, ci = torch.triu_indices(q, q, offset=1)
@@ -116,10 +116,10 @@ def evaluateCorrelation(
     bounds_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for m_val in ms.unique().tolist():
         m_int = int(m_val)
-        null_dist = _corrSamplingDistribution(m_int, rho=0.0, n_sim=n_sim)
+        null_dist = _corr_sampling_distribution(m_int, rho=0.0, n_sim=n_sim)
         null_dist.sort()
         null_cache[m_int] = null_dist
-        bounds_cache[m_int] = _empiricalBounds(
+        bounds_cache[m_int] = _empirical_bounds(
             m=m_int,
             rhos=rho_grid,
             n_sim=n_sim,
@@ -172,7 +172,7 @@ def evaluateCorrelation(
     }
 
 
-def summarizeCorrelation(
+def summarize_correlation(
     results: dict[str, torch.Tensor],
     qs: torch.Tensor,
     threshold: float = 0.90,
@@ -202,8 +202,8 @@ def summarizeCorrelation(
     return out
 
 
-def mergeCorrelationResults(results_list: list[dict]) -> dict:
-    """Merge evaluateCorrelation outputs from multiple configs/batches.
+def merge_correlation_results(results_list: list[dict]) -> dict:
+    """Merge evaluate_correlation outputs from multiple configs/batches.
 
     All (b, n_pairs) tensors are flattened to 1D and concatenated, so configs
     with different max_q (and therefore different n_pairs) are handled correctly.

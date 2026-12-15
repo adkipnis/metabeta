@@ -1,16 +1,16 @@
 """Group budget: metabeta against NUTS and the truth in every cell of
 experiments/simulation/group_budget_sets.py (simulated, tags gb...) and against NUTS in every
 cell of group_budget_real_sets.py (real data, tags gbr..., which have no truth, so
-evaluateRegime and the oracle grid are skipped).
+evaluate_regime and the oracle grid are skipped).
 
 ``run`` evaluates one (family, cell) with the benchmark functions, unchanged and with their
-CLI defaults except 4000 draws and no latency cache: oracle_posterior.evaluateRegime scores
-every method against the generating parameters, real_posterior.evaluateReal scores MB, its
+CLI defaults except 4000 draws and no latency cache: oracle_posterior.evaluate_regime scores
+every method against the generating parameters, real_posterior.evaluate_real scores MB, its
 refinement, ADVI and PF against the nuts2 reference, pooled and per parameter block. Their
 tables are written as the two scripts write them, and both draw MB from one cache. Then the
 safeguards MetaBeta reports (IMH acceptance, min ESS, pool k-hat against its thresholds) are read
 per dataset from the default refinement of every dataset, which stores them (the cache
-evaluateRegime filled, keyed by its capacity mask).
+evaluate_regime filled, keyed by its capacity mask).
 
 ``collect`` lays the per-cell outputs out as grids per family and kind of data. Its only
 statistic is real_posterior's median ± MAD over datasets, applied to the per-block values it
@@ -32,17 +32,17 @@ from tabulate import tabulate
 
 from metabeta.models.api import PSIS_K_THRESHOLD
 from metabeta.posthoc.metropolis import IMH_ACCEPT_WARN, IMH_ESS_WARN
-from metabeta.utils.device import setDevice
+from metabeta.utils.device import set_device
 from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, RESULTS_DIR
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.posterior_eval import (
-    loadModel,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
+    load_model,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
 )
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 sys.path.insert(0, str(REPO_ROOT / 'experiments' / 'simulation'))
@@ -52,8 +52,8 @@ import real_posterior  # noqa: E402
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 from full_real_diagnostics import safeguards  # noqa: E402
 from group_budget_real_sets import SOURCES  # noqa: E402
-from group_budget_real_sets import cellTag as realTag  # noqa: E402
-from group_budget_sets import CELLS, EXT_CELLS, SIZE, cellTag  # noqa: E402
+from group_budget_real_sets import cell_tag as real_tag  # noqa: E402
+from group_budget_sets import CELLS, EXT_CELLS, SIZE, cell_tag  # noqa: E402
 
 OUT_DIR = RESULTS_DIR / 'group-budget'
 FAMILIES = {'n': ('normal', 0), 'b': ('bernoulli', 1), 'p': ('poisson', 2)}
@@ -61,7 +61,7 @@ PREFIX = 'latest'
 N_SAMPLES = 4000
 BUDGET = (200, 3000)
 BLOCKS = ('ffx', 'sigma_rfx', 'sigma_eps', 'rfx')
-TAGS = {'simulated': cellTag, 'real': realTag}
+TAGS = {'simulated': cell_tag, 'real': real_tag}
 ALL_CELLS = CELLS + EXT_CELLS
 
 
@@ -91,13 +91,13 @@ def run(cfg: argparse.Namespace) -> None:
     data_path = DATA_DIR / data_id / 'test.npz'
     out = paths(cfg.family, cfg.cell)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    device = setDevice('cpu')
-    model, mcfg = loadModel(ckpt, PREFIX, device)
-    methods = posthocDefaults(lf)
+    device = set_device('cpu')
+    model, mcfg = load_model(ckpt, PREFIX, device)
+    methods = posthoc_defaults(lf)
     stem = f'{ckpt.name}_{data_id}'
     if not cfg.cell.startswith('gbr'):  # real data has no truth
-        setSeed(cfg.seed)
-        rows, rows_conv = oracle_posterior.evaluateRegime(
+        set_seed(cfg.seed)
+        rows, rows_conv = oracle_posterior.evaluate_regime(
             model,
             data_path,
             mcfg.max_d,
@@ -112,13 +112,13 @@ def run(cfg: argparse.Namespace) -> None:
             seed=cfg.seed,
             methods=methods,
         )
-        oracle_posterior.saveTables({SIZE: rows}, OUT_DIR, stem)
+        oracle_posterior.save_tables({SIZE: rows}, OUT_DIR, stem)
         if rows_conv:
-            oracle_posterior.saveTables({SIZE: rows_conv}, OUT_DIR, f'{stem}_conv')
+            oracle_posterior.save_tables({SIZE: rows_conv}, OUT_DIR, f'{stem}_conv')
         out['oracle_rows'].write_text(json.dumps({'rows': rows, 'rows_conv': rows_conv}))
 
-    setSeed(cfg.seed)
-    real_rows = real_posterior.evaluateReal(
+    set_seed(cfg.seed)
+    real_rows = real_posterior.evaluate_real(
         model,
         data_path,
         mcfg.max_d,
@@ -134,20 +134,20 @@ def run(cfg: argparse.Namespace) -> None:
         methods=methods,
         latency=False,
     )
-    real_posterior.savePerDataset(real_rows, OUT_DIR, f'{ckpt.name}_{PREFIX}', data_id)
-    real_posterior.saveTables({SIZE: real_rows}, OUT_DIR, stem, PREFIX)
+    real_posterior.save_per_dataset(real_rows, OUT_DIR, f'{ckpt.name}_{PREFIX}', data_id)
+    real_posterior.save_tables({SIZE: real_rows}, OUT_DIR, stem, PREFIX)
 
-    setSeed(cfg.seed)
-    batch, _, _, cap_mask = oracle_posterior.loadRegimeBatch(data_path, mcfg.max_d, mcfg.max_q)
-    proposal, _ = loadOrSampleMB(
+    set_seed(cfg.seed)
+    batch, _, _, cap_mask = oracle_posterior.load_regime_batch(data_path, mcfg.max_d, mcfg.max_q)
+    proposal, _ = load_or_sample_mb(
         model, batch, data_path, ckpt, PREFIX, N_SAMPLES, cfg.batch_size, cfg.seed, device, cap_mask
     )
     proposal.rescale(batch['sd_y'])
     (method,) = methods
-    refined, _ = loadOrRefine(
+    refined, _ = load_or_refine(
         method,
         proposal,
-        rescaleData(batch),
+        rescale_data(batch),
         data_path,
         ckpt,
         PREFIX,
@@ -171,21 +171,21 @@ def run(cfg: argparse.Namespace) -> None:
 
 
 def fmt(values: np.ndarray, dp: int = 2) -> str:
-    return real_posterior._fmtMd(real_posterior._medianMad(values), dp)
+    return real_posterior._fmt_md(real_posterior._median_mad(values), dp)
 
 
-def cellLabel(m: int, n: int) -> list[str]:
+def cell_label(m: int, n: int) -> list[str]:
     inside = m <= BUDGET[0] and n <= BUDGET[1]
     return [str(m), str(n), 'in' if inside else 'beyond']
 
 
-def collectFamily(family: str, kind: str) -> str:
+def collect_family(family: str, kind: str) -> str:
     head = ['groups', 'rows', 'budget', 'method']
     blocks = [b for b in BLOCKS if family == 'n' or b != 'sigma_eps']
     agree, sigma, rank, oracle, diag = [], [], [], [], []
     for m, n in ALL_CELLS:
         out = paths(family, TAGS[kind](m, n))
-        label = cellLabel(m, n)
+        label = cell_label(m, n)
 
         npz = np.load(out['real'])
         for method in dict.fromkeys(k.split('/')[0] for k in npz.files):
@@ -204,7 +204,7 @@ def collectFamily(family: str, kind: str) -> str:
                 + [r['method']]
                 + ['NA' if v is None else f'{v:.2f}' for v in classes]
                 + [
-                    oracle_posterior._fmtMd(None if r[k] is None else tuple(r[k]), 2)
+                    oracle_posterior._fmt_md(None if r[k] is None else tuple(r[k]), 2)
                     for k in ('NRMSE', 'EACE', 'LOO-NLL')
                 ]
             )
@@ -259,7 +259,7 @@ def collect() -> None:
             if not all(paths(family, tag(m, n))['diagnostics'].exists() for m, n in ALL_CELLS):
                 print(f'{family} ({kind}): cells missing - skipped')
                 continue
-            report = collectFamily(family, kind)
+            report = collect_family(family, kind)
             suffix = '' if kind == 'simulated' else '_real'
             path = OUT_DIR / f'group_budget{suffix}_{family}.md'
             path.write_text(report)
@@ -282,7 +282,7 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     if cfg.stage == 'run':
         run(cfg)
     else:

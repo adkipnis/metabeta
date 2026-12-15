@@ -14,39 +14,39 @@ import torch
 import wandb
 import schedulefree
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice
-from metabeta.utils.names import datasetFilename, runName
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device
+from metabeta.utils.names import dataset_filename, run_name
 from metabeta.utils.constants import LIKELIHOOD_FAMILIES
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.config import (
-    modelFromYaml,
+    model_from_yaml,
     ApproximatorConfig,
-    assimilateConfig,
-    loadDataConfig,
+    assimilate_config,
+    load_data_config,
 )
 from metabeta.utils.templates import (
-    setupConfigParser,
-    generateTrainingConfig,
-    saveConfigToCheckpoint,
+    setup_config_parser,
+    generate_training_config,
+    save_config_to_checkpoint,
     CLI_ONLY_PARAMS,
 )
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.fits import fitPath
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.fits import fit_path
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.evaluation import (
     EvaluationSummary,
-    dictMean,
+    dict_mean,
 )
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.importance import ImportanceSampler
-from metabeta.evaluation.summary import getSummary, summaryTable
-from metabeta.evaluation.predictive import getPosteriorPredictive, posteriorPredictiveNLL
+from metabeta.evaluation.summary import get_summary, summary_table
+from metabeta.evaluation.predictive import get_posterior_predictive, posterior_predictive_nll
 from metabeta.plotting import (
-    plotRecovery,
-    plotCoverage,
-    plotSBC,
+    plot_recovery,
+    plot_coverage,
+    plot_sbc,
 )
 
 logger = logging.getLogger('train.py')
@@ -135,7 +135,7 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--r_tag', type=str, help='Run tag suffix appended to the checkpoint directory name')
     parser.add_argument('--load_latest', action=argparse.BooleanOptionalAction, help='Resume training from latest.pt in the checkpoint directory')
     parser.add_argument('--load_best', action=argparse.BooleanOptionalAction, help='Resume training from best.pt in the checkpoint directory')
-    return setupConfigParser(parser, generateTrainingConfig, 'Train neural approximators.')
+    return setup_config_parser(parser, generate_training_config, 'Train neural approximators.')
 # fmt: on
 
 
@@ -182,28 +182,28 @@ class Trainer:
         if cfg.reproducible:
             torch.use_deterministic_algorithms(True)
             torch.backends.cudnn.deterministic = True
-        setSeed(cfg.seed)
+        set_seed(cfg.seed)
 
         # misc setup
-        self.device = setDevice(self.cfg.device)
+        self.device = set_device(self.cfg.device)
         torch.set_num_threads(cfg.cores)
 
         # init data, model and optimizer
-        self._initData()
-        self._initModel()
+        self._init_data()
+        self._init_model()
         self.model.live_compute_fits = getattr(self.cfg, 'live_compute', False)
         self._valid_stats_cache: list[dict] = []
         if self.model.analytical_context:
-            self._precomputeValidStats()
+            self._precompute_valid_stats()
 
         # checkpoint dir
         self.timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-        self.run_name = runName(vars(self.cfg))
+        self.run_name = run_name(vars(self.cfg))
         self.ckpt_dir = Path(self.dir, '..', 'outputs', 'checkpoints', self.run_name)
         self.ckpt_dir.mkdir(parents=True, exist_ok=True)
 
         # Save resolved config to checkpoint dir for reproducibility
-        saveConfigToCheckpoint(vars(self.cfg), self.ckpt_dir)
+        save_config_to_checkpoint(vars(self.cfg), self.ckpt_dir)
 
         # plot dir
         self.plot_dir = None
@@ -223,20 +223,20 @@ class Trainer:
         if self.stopper is not None and not getattr(self.cfg, 'save_best', True):
             logger.warning('early stopping enabled without saving best checkpoints!')
 
-    def _initData(self) -> None:
-        self.data_cfg_train = loadDataConfig(self.cfg.data_id)
-        assimilateConfig(self.cfg, self.data_cfg_train)
+    def _init_data(self) -> None:
+        self.data_cfg_train = load_data_config(self.cfg.data_id)
+        assimilate_config(self.cfg, self.data_cfg_train)
 
         self.cfg.data_id_valid = getattr(self.cfg, 'data_id_valid', self.cfg.data_id)
-        self.data_cfg_valid = loadDataConfig(self.cfg.data_id_valid)
+        self.data_cfg_valid = load_data_config(self.cfg.data_id_valid)
 
-        self.dl_valid = self._getDataLoader('valid', batch_size=8)
+        self.dl_valid = self._get_data_loader('valid', batch_size=8)
 
-    def _getDataLoader(
+    def _get_data_loader(
         self, partition: str, epoch: int = 0, batch_size: int | None = None
     ) -> Dataloader:
         data_cfg = self.data_cfg_train if partition == 'train' else self.data_cfg_valid
-        data_fname = datasetFilename(partition, epoch)
+        data_fname = dataset_filename(partition, epoch)
         data_subdir = data_cfg['data_id']
         data_path = Path(self.dir, '..', 'outputs', 'data', data_subdir, data_fname)
         sortish = batch_size is not None
@@ -254,13 +254,13 @@ class Trainer:
             max_q=data_cfg.get('max_q'),
         )
 
-    def _initModel(self) -> None:
+    def _init_model(self) -> None:
         if hasattr(self.cfg, 'model_cfg'):
             assert isinstance(self.cfg.model_cfg, ApproximatorConfig), 'wrong model cfg class'
             self.model_cfg = self.cfg.model_cfg
         else:
             model_cfg_path = Path(self.dir, '..', 'configs', 'models', f'{self.cfg.model_id}.yaml')
-            self.model_cfg = modelFromYaml(
+            self.model_cfg = model_from_yaml(
                 model_cfg_path,
                 d_ffx=self.cfg.max_d,
                 d_rfx=self.cfg.max_q,
@@ -281,7 +281,7 @@ class Trainer:
         self.optimizer = schedulefree.AdamWScheduleFree(self.model.parameters(), lr=self.cfg.lr)
 
     @torch.no_grad()
-    def _precomputeValidStats(self) -> None:
+    def _precompute_valid_stats(self) -> None:
         """Precompute GLMM statistics for all validation batches.
 
         GLMM outputs depend only on the data, not on model parameters, so they
@@ -290,13 +290,13 @@ class Trainer:
         on the training device so injection into each batch is copy-free.
         """
         for batch in self.dl_valid:
-            batch = toDevice(batch, self.device)
+            batch = to_device(batch, self.device)
             if 'stats' in batch and not self.model.live_compute_fits:
                 self._valid_stats_cache.append(batch['stats'])
             else:
-                self._valid_stats_cache.append(self.model._dataStatistics(batch))
+                self._valid_stats_cache.append(self.model._data_statistics(batch))
 
-    def _initWandb(self) -> None:
+    def _init_wandb(self) -> None:
         output_dir = Path(self.dir, '..', 'outputs')
         output_dir.mkdir(parents=True, exist_ok=True)
         project = 'metabeta'
@@ -333,10 +333,10 @@ class Trainer:
         if self.wandb_run is not None:
             wandb.finish()
 
-    def _logFitReference(self) -> None:
+    def _log_fit_reference(self) -> None:
         """Load NUTS valid summary from cache; print it and optionally log to WandB."""
         data_dir = Path(self.dir, '..', 'outputs', 'data', self.cfg.data_id_valid)
-        fit_path = fitPath(data_dir / 'valid.npz', 'nuts')
+        fit_file = fit_path(data_dir / 'valid.npz', 'nuts')
         cache_path = data_dir / 'summary_valid_nuts.pt'
         cache_cmd = f'uv run python metabeta/evaluation/cache.py --data_id {self.cfg.data_id_valid} --partition valid'
 
@@ -348,11 +348,11 @@ class Trainer:
             )
             return
 
-        ref_mtime = fit_path.stat().st_mtime if fit_path.exists() else 0.0
+        ref_mtime = fit_file.stat().st_mtime if fit_file.exists() else 0.0
         if cache_path.stat().st_mtime < ref_mtime:
             logger.warning(
                 'NUTS reference cache is stale (older than %s).\n  Refresh it with: %s',
-                fit_path.name,
+                fit_file.name,
                 cache_cmd,
             )
             return
@@ -367,14 +367,14 @@ class Trainer:
             )
             return
 
-        summary_table = summaryTable(ref_summary, self.cfg.likelihood_family)
-        print(f'\nNUTS reference (validation):\n{summary_table}')
+        table = summary_table(ref_summary, self.cfg.likelihood_family)
+        print(f'\nNUTS reference (validation):\n{table}')
 
         if self.wandb_run is not None:
-            mean_nrmse, mean_eace, median_nll = self.getTrackingMetrics(ref_summary)
+            mean_nrmse, mean_eace, median_nll = self.get_tracking_metrics(ref_summary)
             wandb.log(
                 {
-                    'ref/nuts/table': wandb.Html(f'<pre>{summary_table}</pre>'),
+                    'ref/nuts/table': wandb.Html(f'<pre>{table}</pre>'),
                     'ref/nuts/mean_nrmse': float(mean_nrmse),
                     'ref/nuts/mean_eace': float(mean_eace),
                     'ref/nuts/median_nll': float(median_nll),
@@ -442,9 +442,9 @@ class Trainer:
 
         return int(payload.get('epoch', 0))  # last completed epoch
 
-    def getTrackingMetrics(self, eval_summary: EvaluationSummary) -> tuple[float, float, float]:
-        mean_nrmse = dictMean(eval_summary.aggregated.nrmse)
-        mean_eace = dictMean(eval_summary.aggregated.eace)
+    def get_tracking_metrics(self, eval_summary: EvaluationSummary) -> tuple[float, float, float]:
+        mean_nrmse = dict_mean(eval_summary.aggregated.nrmse)
+        mean_eace = dict_mean(eval_summary.aggregated.eace)
         median_nll = eval_summary.per_dataset.mloonll or 0.0
         return mean_nrmse, mean_eace, median_nll
 
@@ -513,13 +513,13 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
                 lq_g, _ = proposal.log_probs
                 ll, lp = ImportanceSampler(
                     batch, marginal=True, likelihood_family=lf
-                ).unnormalizedPosterior(proposal)
+                ).unnormalized_posterior(proposal)
                 return (lq_g - lp - ll).mean()
             else:
                 lq_g, lq_l = proposal.log_probs
                 lq_l = lq_l * mask
                 lq = lq_g + lq_l.sum(1) / m
-                ll, lp = ImportanceSampler(batch, likelihood_family=lf).unnormalizedPosterior(
+                ll, lp = ImportanceSampler(batch, likelihood_family=lf).unnormalized_posterior(
                     proposal
                 )
                 return (lq - lp - ll).mean()
@@ -543,8 +543,8 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
                 n_samples=getattr(self.cfg, 'n_loss_samples', 64),
                 detach_global=True,
             )
-            pp = getPosteriorPredictive(proposal, batch, self.cfg.likelihood_family)
-            L_pred = posteriorPredictiveNLL(pp, batch, w=proposal.weights).mean()
+            pp = get_posterior_predictive(proposal, batch, self.cfg.likelihood_family)
+            L_pred = posterior_predictive_nll(pp, batch, w=proposal.weights).mean()
             pred_nll_weight = getattr(self.cfg, 'pred_nll_weight', 0.1)
             return fkl + pred_nll_weight * L_pred
 
@@ -552,7 +552,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
             raise ValueError(f'unknown loss type: {mode}')
 
     def train(self) -> float:
-        dl_train = self._getDataLoader('train', self.current_epoch, batch_size=self.cfg.bs)
+        dl_train = self._get_data_loader('train', self.current_epoch, batch_size=self.cfg.bs)
         n_batches = len(dl_train)
         accum_steps = self.cfg.accum_steps
         iterator = tqdm(
@@ -566,7 +566,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
         # size of the final (possibly partial) accumulation window
         trailing = n_batches % accum_steps or accum_steps  # accum_steps when evenly divisible
         for i, batch in enumerate(iterator):
-            batch = toDevice(batch, self.device)
+            batch = to_device(batch, self.device)
             is_step = (i + 1) % accum_steps == 0 or i == n_batches - 1
             # trailing window: correct divisor so its effective lr matches full windows
             in_trailing = i >= n_batches - trailing
@@ -611,7 +611,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
         self.model.eval()
         self.optimizer.eval()
         for i, batch in enumerate(iterator):
-            batch = toDevice(batch, self.device)
+            batch = to_device(batch, self.device)
             cached = self._valid_stats_cache[i] if self._valid_stats_cache else None
             summaries = self.model.summarize(batch, stats=cached)
             loss = self.loss(batch, summaries=summaries)
@@ -634,7 +634,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
         n_datasets = 0
         t0 = time.perf_counter()
         for i, batch in enumerate(iterator):
-            batch = toDevice(batch, self.device)
+            batch = to_device(batch, self.device)
             cached = self._valid_stats_cache[i] if self._valid_stats_cache else None
             summaries = self.model.summarize(batch, stats=cached)
             proposal = self.model.estimate(batch, summaries=summaries, n_samples=self.cfg.n_samples)
@@ -645,24 +645,24 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
             n_datasets += batch['X'].shape[0]
         t1 = time.perf_counter()
 
-        proposal = concatProposalsBatch(proposals)
-        batch = self.dl_valid.fullBatch()
-        batch = toDevice(batch, 'cpu')
+        proposal = concat_proposals_batch(proposals)
+        batch = self.dl_valid.full_batch()
+        batch = to_device(batch, 'cpu')
         if self.cfg.rescale and self.cfg.likelihood_family == 0:
-            batch = rescaleData(batch)
+            batch = rescale_data(batch)
 
         proposal.tpd = (t1 - t0) / max(n_datasets, 1)
-        eval_summary = getSummary(
+        eval_summary = get_summary(
             proposal,
             batch,
             likelihood_family=self.cfg.likelihood_family,
         )
-        summary_table = summaryTable(eval_summary, self.cfg.likelihood_family)
-        logger.info(summary_table)
+        table = summary_table(eval_summary, self.cfg.likelihood_family)
+        logger.info(table)
         if self.cfg.wandb:
             wandb.log(
                 {
-                    'summary/table': wandb.Html(f'<pre>{summary_table}</pre>'),
+                    'summary/table': wandb.Html(f'<pre>{table}</pre>'),
                     'step/epoch': self.current_epoch,
                 }
             )
@@ -680,7 +680,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
     ) -> None:
         show = not self.cfg.wandb
         show_corr_rfx = self.model.d_corr > 0
-        path_r = plotRecovery(
+        path_r = plot_recovery(
             eval_summary,
             batch,
             plot_dir=self.plot_dir,
@@ -688,7 +688,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
             show=show,
             show_corr_rfx=show_corr_rfx,
         )
-        path_c = plotCoverage(
+        path_c = plot_coverage(
             eval_summary,
             proposal,
             plot_dir=self.plot_dir,
@@ -696,7 +696,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
             show=show,
             show_corr_rfx=show_corr_rfx,
         )
-        path_s = plotSBC(
+        path_s = plot_sbc(
             proposal,
             batch,
             plot_dir=self.plot_dir,
@@ -725,10 +725,10 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
 
         # optionally init wandb (after potential loading and reference run)
         if self.cfg.wandb:
-            self._initWandb()
+            self._init_wandb()
 
         # print NUTS reference baseline; also logs to wandb if enabled
-        self._logFitReference()
+        self._log_fit_reference()
 
         # optionally get performance before (resumed) training
         if not self.cfg.skip_ref:
@@ -745,7 +745,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
 
             if epoch % self.cfg.sample_interval == 0:
                 eval_summary = self.sample()
-                mean_nrmse, mean_eace, median_nll = self.getTrackingMetrics(eval_summary)
+                mean_nrmse, mean_eace, median_nll = self.get_tracking_metrics(eval_summary)
 
             if self.wandb_run is not None:
                 logs = {
@@ -787,7 +787,7 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
 # =============================================================================
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     trainer = Trainer(cfg)
     logger.info(trainer.info)
     trainer.go()

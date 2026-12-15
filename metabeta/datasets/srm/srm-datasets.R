@@ -44,7 +44,7 @@ if (length(fnames) == 0){
 # 1. Binary factors coded as "0"/"1" (e.g. news data_channel_is_*, laborsupply
 #    disab).  These come through as categorical dtype in Python and get
 #    one-hot encoded instead of being kept as binary numerics.  Casting to
-#    integer lets the Python preprocessor's checkBinary() recognise them and
+#    integer lets the Python preprocessor's check_binary() recognise them and
 #    leave them untransformed (exclude_binary=True).
 #
 # 2. schooling$mar76 has mixed NLS numeric codes and the string "yes" as factor

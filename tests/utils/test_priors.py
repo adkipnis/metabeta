@@ -5,9 +5,9 @@ import pytest
 
 from metabeta.utils.priors import (
     TRAINED_RANGE,
-    apiDefaultPriors,
-    bambiDefaultPriors,
-    outsideTrainedRange,
+    api_default_priors,
+    bambi_default_priors,
+    outside_trained_range,
 )
 
 
@@ -32,21 +32,21 @@ def _batch(priors: list[dict[str, np.ndarray]], max_d: int, max_q: int) -> dict[
 
 @pytest.mark.parametrize('family', [0, 1, 2])
 def test_api_defaults_lie_inside_the_trained_range(family: int):
-    priors = [apiDefaultPriors(d, q, family) for d, q in ((1, 1), (3, 2), (5, 3))]
-    assert (outsideTrainedRange(_batch(priors, 6, 3), family) == '').all()
+    priors = [api_default_priors(d, q, family) for d, q in ((1, 1), (3, 2), (5, 3))]
+    assert (outside_trained_range(_batch(priors, 6, 3), family) == '').all()
 
 
 def test_bambi_scales_are_named_where_they_leave_the_range():
-    priors = [bambiDefaultPriors(3, 2, 2), apiDefaultPriors(3, 2, 2)]
-    outside = outsideTrainedRange(_batch(priors, 4, 2), 2)
+    priors = [bambi_default_priors(3, 2, 2), api_default_priors(3, 2, 2)]
+    outside = outside_trained_range(_batch(priors, 4, 2), 2)
     lo, hi = TRAINED_RANGE[2]['tau_rfx']
     assert outside[0] == f'tau_ffx 2.5 outside [0.0074, 1.42]; tau_rfx 2.5 outside [{lo:g}, {hi:g}]'
     assert outside[1] == ''
 
 
 def test_padding_and_uncorrelated_rfx_are_ignored():
-    prior = apiDefaultPriors(2, 1, 0)
+    prior = api_default_priors(2, 1, 0)
     assert prior['eta_rfx'] == 0
-    assert outsideTrainedRange(_batch([prior], 8, 3), 0)[0] == ''
+    assert outside_trained_range(_batch([prior], 8, 3), 0)[0] == ''
     wide = prior | {'eta_rfx': np.array(4.0)}
-    assert outsideTrainedRange(_batch([wide], 8, 3), 0)[0] == 'eta_rfx 4 outside [1, 2]'
+    assert outside_trained_range(_batch([wide], 8, 3), 0)[0] == 'eta_rfx 4 outside [1, 2]'

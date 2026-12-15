@@ -2,8 +2,8 @@ import torch
 from torch import nn
 
 from metabeta.models.transformers import MAB, ISAB, PMA
-from metabeta.utils.initializers import getInitializer
-from metabeta.utils.activations import getActivation
+from metabeta.utils.initializers import get_initializer
+from metabeta.utils.activations import get_activation
 
 
 class SetTransformer(nn.Module):
@@ -48,7 +48,7 @@ class SetTransformer(nn.Module):
         proj_activation = 'GELU' if activation == 'GeGLU' else activation
         proj_in_layers: list[nn.Module] = [nn.Linear(d_input, d_model)]
         if proj_nonlinear:
-            proj_in_layers.append(getActivation(proj_activation))
+            proj_in_layers.append(get_activation(proj_activation))
         proj_in_layers.append(nn.Dropout(dropout))
         self.proj_in = nn.Sequential(*proj_in_layers)
 
@@ -93,7 +93,7 @@ class SetTransformer(nn.Module):
 
         # optional weight initialization for the projectors
         if weight_init is not None:
-            initializer = getInitializer(*weight_init)
+            initializer = get_initializer(*weight_init)
             initializer(self.proj_in[0])
             if self.proj_out is not None:
                 initializer(self.proj_out[1])
@@ -110,7 +110,7 @@ class SetTransformer(nn.Module):
                 mask = mask.reshape(-1, *mask.shape[-1:])
         return x, mask
 
-    def _insertToken(
+    def _insert_token(
         self,
         x: torch.Tensor,
         mask: torch.Tensor | None = None,
@@ -147,7 +147,7 @@ class SetTransformer(nn.Module):
 
         # insert pool token before MAB blocks (cls only)
         if self.pooling == 'cls':
-            x, mask = self._insertToken(x, mask)
+            x, mask = self._insert_token(x, mask)
             inv_mask = ~mask if mask is not None else None
 
         # MAB blocks

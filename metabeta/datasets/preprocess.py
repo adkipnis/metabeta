@@ -14,9 +14,9 @@ from matplotlib import pyplot as plt
 
 from metabeta.datasets.preprocessor import (
     preprocess,
-    preprocessAllGroups,
+    preprocess_all_groups,
 )
-from metabeta.plotting import plotDataset
+from metabeta.plotting import plot_dataset
 from metabeta.utils.plot import DPI
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ TEST_GROUP_WHITELIST: set[tuple[str, str, str]] = {
 # ---------------------------------------------------------------------------
 
 
-def processDataset(
+def process_dataset(
     ds_name: str,
     root: str,
     group_name: str = '',
@@ -98,7 +98,7 @@ def processDataset(
             return
     else:
         try:
-            variants = preprocessAllGroups(df)
+            variants = preprocess_all_groups(df)
         except ValueError as e:
             logger.error(f'Dataset "{ds_name}" skipped: {e}')
             return
@@ -149,7 +149,7 @@ def processDataset(
         if plot and data['n'] * data['d'] < 1e6:
             dat = np.concatenate([data['y'][:, None], data['X']], axis=-1)
             names = ['y'] + data['columns'].tolist()
-            fig = plotDataset(dat, names, kde=len(dat) < 10_000)
+            fig = plot_dataset(dat, names, kde=len(dat) < 10_000)
             if save:
                 fn_plot = DATASETS_DIR / 'preprocessed' / 'plots' / f'{stem}.pdf'
                 fig.savefig(fn_plot, dpi=DPI)
@@ -160,12 +160,12 @@ def processDataset(
     return out
 
 
-def batchProcess(root: str, group_name: str = '', partition: str = 'auto'):
+def batch_process(root: str, group_name: str = '', partition: str = 'auto'):
     paths = Path(DATASETS_DIR, root, 'parquet').glob('*.parquet')
     names = sorted([p.stem for p in paths])
     logger.info(f'\nProcessing {len(names)} datasets from {root}...')
     for name in names:
-        processDataset(name, root, group_name=group_name, partition=partition)
+        process_dataset(name, root, group_name=group_name, partition=partition)
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +174,7 @@ if __name__ == '__main__':
     (DATASETS_DIR / 'preprocessed' / 'test').mkdir(parents=True, exist_ok=True)
     (DATASETS_DIR / 'preprocessed' / 'plots').mkdir(parents=True, exist_ok=True)
 
-    batchProcess('from-r', partition='test', group_name='group')
-    batchProcess('srm', partition='auto')
-    batchProcess('pmlb', partition='auto')
-    batchProcess('ucimlr', partition='auto')
+    batch_process('from-r', partition='test', group_name='group')
+    batch_process('srm', partition='auto')
+    batch_process('pmlb', partition='auto')
+    batch_process('ucimlr', partition='auto')

@@ -1,8 +1,8 @@
 import torch
 import pytest
 
-from metabeta.plotting.coverage import plotCoverage
-from metabeta.utils.evaluation import AggregatedMetrics, dictMean
+from metabeta.plotting.coverage import plot_coverage
+from metabeta.utils.evaluation import AggregatedMetrics, dict_mean
 from metabeta.utils.results import Proposal
 
 
@@ -43,7 +43,7 @@ def test_dict_mean_includes_corr_rfx() -> None:
         'rfx': torch.tensor([0.3]),
     }
 
-    assert dictMean(values) == pytest.approx(0.375)
+    assert dict_mean(values) == pytest.approx(0.375)
 
 
 def test_plot_coverage_stats_include_corr_rfx(monkeypatch) -> None:
@@ -79,7 +79,7 @@ def test_plot_coverage_stats_include_corr_rfx(monkeypatch) -> None:
 
     monkeypatch.setattr('metabeta.plotting.coverage.niceify', fake_niceify)
 
-    plotCoverage(summary, proposal, show=False, show_corr_rfx=False)
+    plot_coverage(summary, proposal, show=False, show_corr_rfx=False)
 
     # mean over all 6 parameter values (ffx, sigma_rfx×2, corr_rfx, rfx×2)
     assert captured['ECE'] == pytest.approx(100 * (0.10 + 0.20 + 0.20 + 0.90 + 0.30 + 0.30) / 6)

@@ -18,7 +18,7 @@ likelihood_misspec.py and prior_misspec.py:
      lies more than SHIFT_MAX NUTS posterior SDs away or a stressed SD is off by more than a
      factor SD_RATIO_MAX; the off datasets are counted with and without a flag.
 
-The flags are MetaBeta's warnings (metabeta.posthoc.metropolis.imhFlagged), stored by each
+The flags are MetaBeta's warnings (metabeta.posthoc.metropolis.imh_flagged), stored by each
 method's own IMH run: acceptance below IMH_ACCEPT_WARN or min ESS below IMH_ESS_WARN. The
 random-walk moves run exactly where that ESS falls below IMH_ESS_WARN, so with the moves a
 dataset is flagged where they ran or where its IMH acceptance is low. The per-dataset arrays go
@@ -41,24 +41,24 @@ import yaml
 from tabulate import tabulate
 
 from metabeta.posthoc.metropolis import IMH_ACCEPT_WARN, IMH_ESS_WARN
-from metabeta.utils.device import setDevice
+from metabeta.utils.device import set_device
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.posterior_eval import IMH_METHODS, IMH_MOVES, posthocDefaults, validMethods
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.posterior_eval import IMH_METHODS, IMH_MOVES, posthoc_defaults, valid_methods
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
 from condition_number import LF_FROM_FAM, METHOD_LABELS
 from likelihood_misspec import (
     FAMILY_NAMES,
-    agreementRows,
-    collectCondition,
-    renderAgreementMd,
-    renderAgreementTex,
+    agreement_rows,
+    collect_condition,
+    render_agreement_md,
+    render_agreement_tex,
 )
-from prior_misspec import renderDiagnosticsMd
-from real_posterior import _masks, _weightedMean, _weightedStd
+from prior_misspec import render_diagnostics_md
+from real_posterior import _masks, _weighted_mean, _weighted_std
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +84,8 @@ SHIFT_MAX = 1.0  # |Δmean| in NUTS posterior SDs
 SD_RATIO_MAX = 1.5
 
 
-def stressedShift(stress_col: np.ndarray | None) -> Callable:
-    """collectCondition hook: how far each method's stressed parameters sit from NUTS.
+def stressed_shift(stress_col: np.ndarray | None) -> Callable:
+    """collect_condition hook: how far each method's stressed parameters sit from NUTS.
 
     Per dataset, over the stressed parameters (the fixed effect of column ``stress_col``, or
     every active global parameter when it is None): the largest |Δmean| in NUTS posterior
@@ -95,7 +95,7 @@ def stressedShift(stress_col: np.ndarray | None) -> Callable:
     def hook(
         proposals: dict[str, Proposal], proposal_nuts: Proposal, batch: dict
     ) -> dict[str, np.ndarray]:
-        mean_n, std_n = _weightedMean(proposal_nuts), _weightedStd(proposal_nuts)
+        mean_n, std_n = _weighted_mean(proposal_nuts), _weighted_std(proposal_nuts)
         keys = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if 'sigma_eps' in mean_n else [])
         B = mean_n['ffx'].shape[0]
 
@@ -114,7 +114,7 @@ def stressedShift(stress_col: np.ndarray | None) -> Callable:
         d_pad, q_pad = mean_n['ffx'].shape[1], mean_n['sigma_rfx'].shape[1]
         out = {'idx': np.arange(B), 'd_pad': np.full(B, d_pad), 'q_pad': np.full(B, q_pad)}
         for m, p in proposals.items():
-            mu_m, sd_m = flat(_weightedMean(p)), flat(_weightedStd(p))
+            mu_m, sd_m = flat(_weighted_mean(p)), flat(_weighted_std(p))
             with np.errstate(divide='ignore', invalid='ignore'):
                 shift = np.where(sel, np.abs(mu_m - mu_n) / sd_n, np.nan)
                 log_ratio = np.where(sel, np.log(sd_m / sd_n), np.nan)
@@ -129,7 +129,7 @@ def stressedShift(stress_col: np.ndarray | None) -> Callable:
     return hook
 
 
-def apiFlags(agree: dict[str, np.ndarray], imh: str | None) -> dict[str, np.ndarray]:
+def api_flags(agree: dict[str, np.ndarray], imh: str | None) -> dict[str, np.ndarray]:
     """The datasets MetaBeta warns about, for the IMH run ``imh`` and ``{imh}+moves``, as each
     run stored them."""
     if imh is None:
@@ -137,7 +137,7 @@ def apiFlags(agree: dict[str, np.ndarray], imh: str | None) -> dict[str, np.ndar
     return {m: agree[f'{m}:flag'] for m in (imh, f'{imh}+moves') if f'{m}:flag' in agree}
 
 
-def renderShiftMd(
+def render_shift_md(
     pooled: dict[str, dict[str, np.ndarray]],
     labels: dict[str, str],
     methods: list[str],
@@ -146,7 +146,7 @@ def renderShiftMd(
     rows = []
     for tag, agree in pooled.items():
         conv = agree['conv'].astype(bool)
-        flags = apiFlags(agree, imh)
+        flags = api_flags(agree, imh)
         for j, m in enumerate(methods):
             shift, ratio = agree[f'{m}:shift'][conv], agree[f'{m}:sd_ratio'][conv]
             off = (shift > SHIFT_MAX) | (np.abs(np.log(ratio)) > np.log(SD_RATIO_MAX))
@@ -196,15 +196,15 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     lf = LF_FROM_FAM[family]
-    posthoc = cfg.methods if cfg.methods is not None else posthocDefaults(lf)
-    methods = ['mb'] + validMethods(posthoc, lf)
+    posthoc = cfg.methods if cfg.methods is not None else posthoc_defaults(lf)
+    methods = ['mb'] + valid_methods(posthoc, lf)
     imh = next((m for m in methods if m in IMH_METHODS and m not in IMH_MOVES), None)
     # every level of a dataset stresses the same column, and the baseline holds the same datasets
     with open(DATA_DIR / f'{SIZE}-{family}-lev2' / 'config.yaml') as f:
@@ -216,17 +216,17 @@ def main() -> None:
             logger.info('%s: no %s axis', family, axis)
             continue
         labels = dict(conditions)
-        hook = stressedShift(stress_col if axis == 'leverage' else None)
+        hook = stressed_shift(stress_col if axis == 'leverage' else None)
         pooled = {}
         for tag, _ in conditions:
-            collected = collectCondition(cfg, family, SIZE, tag, device, methods, extra=hook)
+            collected = collect_condition(cfg, family, SIZE, tag, device, methods, extra=hook)
             if collected is not None:
                 pooled[tag] = collected['agree']
 
-        rows_agree = agreementRows(pooled, labels, methods)
-        agree_md = renderAgreementMd(rows_agree, dp=cfg.decimals)
-        diag_md = renderDiagnosticsMd(pooled, labels, methods)
-        shift_md = renderShiftMd(pooled, labels, methods, imh)
+        rows_agree = agreement_rows(pooled, labels, methods)
+        agree_md = render_agreement_md(rows_agree, dp=cfg.decimals)
+        diag_md = render_diagnostics_md(pooled, labels, methods)
+        shift_md = render_shift_md(pooled, labels, methods, imh)
         stressed = (
             'the coefficient of the stressed predictor'
             if axis == 'leverage'
@@ -256,7 +256,7 @@ def main() -> None:
 
         stem = f'stress_{family}_{axis}'
         (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
-        (outdir / f'{stem}.tex').write_text(renderAgreementTex(rows_agree, dp=cfg.decimals))
+        (outdir / f'{stem}.tex').write_text(render_agreement_tex(rows_agree, dp=cfg.decimals))
         np.savez(
             outdir / f'{stem}.npz',
             **{

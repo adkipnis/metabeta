@@ -21,7 +21,7 @@ whose stored scales stay below the drawn bound. Gaussian scales are stored divid
 their stored range reaches far beyond the drawn bound (tau_ffx up to 44): the two Gaussian
 conditions are rare scales in the tail of the trained range, not unseen ones.
 
-Because metabeta reads those fields as posterior context and ``utils/pymc.buildPymc`` reads
+Because metabeta reads those fields as posterior context and ``utils/pymc.build_pymc`` reads
 them to construct the PyMC model, writing them into a data dir is enough to make *both*
 inference paths fit the same misspecified prior - no changes to fit.py or fit-ref.sh.  That
 is the whole point of doing this at generation time rather than perturbing in memory: without
@@ -65,9 +65,9 @@ import numpy as np
 import yaml
 
 from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.experiments import DATA_DIR
-from metabeta.utils.fits import REFERENCE_TAG, availableFits, fitPath
+from metabeta.utils.fits import REFERENCE_TAG, available_fits, fit_path
 
 # sibling experiment script (this directory is sys.path[0] at run time); the npz slicing,
 # index selection and stale-key lists are identical for both misspecification studies.
@@ -76,8 +76,8 @@ from likelihood_misspec import (
     DEFAULT_SIZES,
     FIT_PREFIXES,
     STAT_KEYS,
-    copyReferenceFit,
-    selectIndices,
+    copy_reference_fit,
+    select_indices,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ class Condition(NamedTuple):
     Scales are multiplied by ``scale``, unless ``pin`` names a reference: then every scale is
     set to ``scale`` times it, the same for all datasets.  'drawn' is the upper bound of the
     scale's draw (DRAWN_MAX), 'min' the smallest stored value of the training sets
-    (trainedRange).
+    (trained_range).
     """
 
     scale: float = 1.0
@@ -153,7 +153,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def trainedRange(family: str) -> dict[str, tuple[float, float]]:
+def trained_range(family: str) -> dict[str, tuple[float, float]]:
     """Smallest and largest stored value of each scale hyperparameter over the family's sampled
     test and validation sets of every size, a proxy for the scales the network was trained on.
 
@@ -179,7 +179,7 @@ def trainedRange(family: str) -> dict[str, tuple[float, float]]:
     return {key: (lo[key], hi[key]) for key in hi}
 
 
-def pinnedScales(
+def pinned_scales(
     cond: Condition,
     family: str,
     trained: dict[str, tuple[float, float]] | None,
@@ -192,7 +192,7 @@ def pinnedScales(
     return {key: cond.scale * ref for key, ref in refs.items()}
 
 
-def perturbPrior(
+def perturb_prior(
     batch: dict[str, np.ndarray],
     cond: Condition,
     pinned: dict[str, float] | None = None,
@@ -223,7 +223,7 @@ def perturbPrior(
 # ---------------------------------------------------------------------------
 
 
-def writeConfig(
+def write_config(
     src_dir,
     out_dir,
     data_id: str,
@@ -252,7 +252,7 @@ def writeConfig(
         yaml.safe_dump(cfg, f, sort_keys=False)
 
 
-def _dropStaleKeys(source: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, np.ndarray]:
+def _drop_stale_keys(source: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, np.ndarray]:
     """Sliced copy without the prior-dependent analytical stats and any fit arrays."""
     return {
         k: v[idx].copy()
@@ -261,7 +261,7 @@ def _dropStaleKeys(source: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, 
     }
 
 
-def generateCombo(
+def generate_combo(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -271,14 +271,14 @@ def generateCombo(
     src_id = f'{size}-{family}-sampled'
     src_dir = DATA_DIR / src_id
     test_path = src_dir / 'test.npz'
-    if not test_path.exists() or not fitPath(test_path, REFERENCE_TAG).exists():
+    if not test_path.exists() or not fit_path(test_path, REFERENCE_TAG).exists():
         logger.warning('%s: test.npz or its %s fit missing - skipping', src_id, REFERENCE_TAG)
         return []
 
     with np.load(test_path, allow_pickle=True) as z:
         source = {k: z[k] for k in z.files}
     B = source['y'].shape[0]
-    idx = selectIndices(B, cfg.n_datasets, cfg.seed)
+    idx = select_indices(B, cfg.n_datasets, cfg.seed)
     created = []
 
     # --- baseline: correct prior, slice of the original data + its NUTS fits (no refits)
@@ -288,9 +288,9 @@ def generateCombo(
         logger.info('%s: exists - skipping (use --overwrite)', base_id)
     else:
         base_dir.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(base_dir / 'test.npz', **_dropStaleKeys(source, idx))
-        copyReferenceFit(test_path, base_dir / 'test.npz', idx)
-        writeConfig(
+        np.savez_compressed(base_dir / 'test.npz', **_drop_stale_keys(source, idx))
+        copy_reference_fit(test_path, base_dir / 'test.npz', idx)
+        write_config(
             src_dir,
             base_dir,
             base_id,
@@ -307,7 +307,7 @@ def generateCombo(
     # --- perturbed conditions: rewritten prior, fresh NUTS fits required
     for tag in cfg.conditions:
         cond = CONDITIONS[tag]
-        pinned = pinnedScales(cond, family, trained) if cond.pin is not None else None
+        pinned = pinned_scales(cond, family, trained) if cond.pin is not None else None
         data_id = f'{size}-{family}-{tag}'
         out_dir = DATA_DIR / data_id
         created.append(data_id)
@@ -317,17 +317,19 @@ def generateCombo(
         if out_dir.exists():
             # a rewritten prior invalidates any fits of the previous data - remove them so
             # stale per-index fit files cannot be reintegrated against the new prior
-            stale = [fitPath(out_dir / 'test.npz', t) for t in availableFits(out_dir / 'test.npz')]
+            stale = [
+                fit_path(out_dir / 'test.npz', t) for t in available_fits(out_dir / 'test.npz')
+            ]
             stale += sorted((out_dir / 'fits').glob('*.npz'))
             for p in stale:
                 p.unlink()
             if stale:
                 logger.warning('%s: removed %d stale fit file(s)', data_id, len(stale))
-        batch = _dropStaleKeys(source, idx)
-        perturbPrior(batch, cond, pinned)
+        batch = _drop_stale_keys(source, idx)
+        perturb_prior(batch, cond, pinned)
         out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_dir / 'test.npz', **batch)
-        writeConfig(src_dir, out_dir, data_id, cfg.n_datasets, tag, cond, pinned, idx, cfg.seed)
+        write_config(src_dir, out_dir, data_id, cfg.n_datasets, tag, cond, pinned, idx, cfg.seed)
         logger.info(
             '%s: written (%s, pinned=%s, %d datasets)', data_id, cond, pinned, cfg.n_datasets
         )
@@ -339,7 +341,7 @@ def generateCombo(
 # ---------------------------------------------------------------------------
 
 
-def printCommands(
+def print_commands(
     families: list[str],
     sizes: list[str],
     conditions: list[str],
@@ -365,19 +367,19 @@ def printCommands(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     if cfg.print_commands:
-        printCommands(cfg.families, cfg.sizes, cfg.conditions, cfg.n_datasets)
+        print_commands(cfg.families, cfg.sizes, cfg.conditions, cfg.n_datasets)
         return
 
     created = []
     for family in cfg.families:
         pins_min = any(CONDITIONS[tag].pin == 'min' for tag in cfg.conditions)
-        trained = trainedRange(family) if pins_min else None
+        trained = trained_range(family) if pins_min else None
         if trained is not None:
             logger.info('%s: trained scale range %s', family, trained)
         for size in cfg.sizes:
-            created += generateCombo(cfg, family, size, trained)
+            created += generate_combo(cfg, family, size, trained)
     if not created:
         logger.error('No data dirs generated.')
         return
@@ -386,7 +388,7 @@ def main() -> None:
     for data_id in created:
         print(f'  {data_id}')
     print('\nNUTS fit campaign (baseline dirs reuse existing fits):')
-    printCommands(cfg.families, cfg.sizes, cfg.conditions, cfg.n_datasets)
+    print_commands(cfg.families, cfg.sizes, cfg.conditions, cfg.n_datasets)
 
 
 if __name__ == '__main__':

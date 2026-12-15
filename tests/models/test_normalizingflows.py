@@ -234,7 +234,7 @@ def test_coupling_flow(batch, context, subnet_kwargs, transform_cfg, n_blocks):
 
 
 def test_sample_logprob_consistency(batch, context, subnet_kwargs, transform_cfg):
-    """sample()'s reported log-prob must equal logProb() re-evaluated at the samples.
+    """sample()'s reported log-prob must equal log_prob() re-evaluated at the samples.
 
     Regression test for the log-det sign bug fixed 2026-07-28: sample() assembled the
     density with the inverse-direction log-det un-negated, so its log-prob differed from
@@ -264,7 +264,7 @@ def test_sample_logprob_consistency(batch, context, subnet_kwargs, transform_cfg
         x_samp, log_prob = model.sample(n_samples, context=context, mask=mask)
         ctx = context.unsqueeze(-2).expand(*context.shape[:-1], n_samples, context.shape[-1])
         m = mask.unsqueeze(-2).expand(*x_samp.shape)
-        log_prob_re = model.logProb(x_samp, context=ctx, mask=m)
+        log_prob_re = model.log_prob(x_samp, context=ctx, mask=m)
 
     assert torch.isfinite(x_samp).all(), 'anomaly in samples'
     # rows whose mask is fully empty are skipped by sample() (log_prob 0); compare the rest
@@ -277,7 +277,7 @@ def test_sample_logprob_consistency(batch, context, subnet_kwargs, transform_cfg
     if not adaptive_tails or subnet_kwargs.get('zero_init', False):
         assert torch.allclose(
             lp, lp_re, atol=1e-3
-        ), f'sample() log-prob disagrees with logProb() recompute: max diff {(lp - lp_re).abs().max()}'
+        ), f'sample() log-prob disagrees with log_prob() recompute: max diff {(lp - lp_re).abs().max()}'
 
 
 # -----------------------

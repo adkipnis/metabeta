@@ -8,27 +8,27 @@ from torch.nn import functional as F
 
 from metabeta.analytical.constants import _BERNOULLI_PSI_EIG_CAP
 from metabeta.analytical.linalg import (
-    _adaptiveRidge,
-    _adaptiveRidgeBm,
-    _clipRowGradNorm_,
-    _keepRows,
-    _psdClampEigenvalues,
-    _psdProject,
-    _pseudoInverse,
-    _safeSolve,
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _clip_row_grad_norm_,
+    _keep_rows,
+    _psd_clamp_eigenvalues,
+    _psd_project,
+    _pseudo_inverse,
+    _safe_solve,
 )
-from metabeta.utils.families import logProbFfx, logProbSigma
-from metabeta.utils.linalg import choleskySolve
+from metabeta.utils.families import log_prob_ffx, log_prob_sigma
+from metabeta.utils.linalg import chol_solve
 
 __all__ = [
-    'refineBernoulliLaplaceEb',
-    'refineBernoulliMapBeta',
-    'refineBernoulliNagqSrfx',
-    'refineBernoulliNestedBeta',
+    'refine_bernoulli_laplace_eb',
+    'refine_bernoulli_map_beta',
+    'refine_bernoulli_nagq_srfx',
+    'refine_bernoulli_nested_beta',
 ]
 
 
-def refineBernoulliMapBeta(
+def refine_bernoulli_map_beta(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -62,7 +62,7 @@ def refineBernoulliMapBeta(
     has_rfx = q > 0 and n_newton > 0 and 'Psi_lap' in stats
     if has_rfx:
         Psi_lap = stats['Psi_lap']
-        Psi_inv = _pseudoInverse(Psi_lap)
+        Psi_inv = _pseudo_inverse(Psi_lap)
         eye_q = torch.eye(q, device=device, dtype=dtype)
         eye_q_bm = eye_q.expand(B, m, q, q)
         active = mask_m.bool()
@@ -98,7 +98,7 @@ def refineBernoulliMapBeta(
                 XtWX = XtWX + torch.diag_embed(prior_prec)
                 score = score + prior_prec * (nu_ffx - beta)
 
-            delta = _safeSolve(XtWX + _adaptiveRidge(XtWX), score)
+            delta = _safe_solve(XtWX + _adaptive_ridge(XtWX), score)
             beta = (
                 (beta + damping * delta)
                 .nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
@@ -120,7 +120,7 @@ def refineBernoulliMapBeta(
             ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_b, Zm)
             ZWZ_safe = torch.where(active[:, :, None, None], ZWZ, eye_q_bm)
             Hg = ZWZ_safe + Psi_inv[:, None]
-            delta_b = _safeSolve(Hg + _adaptiveRidgeBm(Hg), score_g)
+            delta_b = _safe_solve(Hg + _adaptive_ridge_bm(Hg), score_g)
             blups = (blups + damping * delta_b) * mask_m[:, :, None]
             blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
 
@@ -137,7 +137,7 @@ def refineBernoulliMapBeta(
     ZWZ_f = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_f, Zm)
     ZWZ_f_safe = torch.where(active[:, :, None, None], ZWZ_f, eye_q_bm)
     Hg_f = ZWZ_f_safe + Psi_inv[:, None]
-    Hg_inv_f = _safeSolve(Hg_f + _adaptiveRidgeBm(Hg_f), eye_q_bm) * mask4
+    Hg_inv_f = _safe_solve(Hg_f + _adaptive_ridge_bm(Hg_f), eye_q_bm) * mask4
     bg_outer_mat = torch.einsum('bmq,bmr->bmqr', blups, blups)
     Psi_lap_raw = (bg_outer_mat + Hg_inv_f).sum(dim=1) / G[:, None, None]
 
@@ -147,8 +147,8 @@ def refineBernoulliMapBeta(
     bc1_diag = (blups * T3_g * hg_inv_diag.square() * mask_m[:, :, None]).sum(dim=1) / G[:, None]
     bc1_diag = bc1_diag.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
 
-    Psi_lap_new = _psdProject(Psi_lap_raw + torch.diag_embed(bc1_diag))
-    Psi_lap_new = _psdClampEigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
+    Psi_lap_new = _psd_project(Psi_lap_raw + torch.diag_embed(bc1_diag))
+    Psi_lap_new = _psd_clamp_eigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
     sigma_rfx_new = Psi_lap_new.diagonal(dim1=-2, dim2=-1).clamp(min=0.0).sqrt().nan_to_num()
 
     out['blup_est'] = blups
@@ -157,7 +157,7 @@ def refineBernoulliMapBeta(
     return out
 
 
-def refineBernoulliNestedBeta(
+def refine_bernoulli_nested_beta(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -190,7 +190,7 @@ def refineBernoulliNestedBeta(
 
     has_rfx = q > 0 and 'Psi_lap' in stats
     if has_rfx:
-        Psi_inv = _pseudoInverse(stats['Psi_lap'])
+        Psi_inv = _pseudo_inverse(stats['Psi_lap'])
         eye_q = torch.eye(q, device=device, dtype=dtype)
         eye_q_bm = eye_q.expand(B, m, q, q)
         active = mask_m.bool()
@@ -214,7 +214,7 @@ def refineBernoulliNestedBeta(
                 ZWZ_in = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_in, Zm)
                 ZWZ_in_safe = torch.where(active[:, :, None, None], ZWZ_in, eye_q_bm)
                 Hg_in = ZWZ_in_safe + Psi_inv[:, None]
-                delta_b = _safeSolve(Hg_in + _adaptiveRidgeBm(Hg_in), score_g)
+                delta_b = _safe_solve(Hg_in + _adaptive_ridge_bm(Hg_in), score_g)
                 blups = (blups + damping * delta_b) * mask_m[:, :, None]
                 blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
 
@@ -244,7 +244,7 @@ def refineBernoulliNestedBeta(
             XtWX = XtWX + torch.diag_embed(prior_prec)
             score = score + prior_prec * (nu_ffx - beta)
 
-        delta = _safeSolve(XtWX + _adaptiveRidge(XtWX), score)
+        delta = _safe_solve(XtWX + _adaptive_ridge(XtWX), score)
         beta = (
             (beta + damping * delta).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-50.0, 50.0)
         )
@@ -262,7 +262,7 @@ def refineBernoulliNestedBeta(
             ZWZ_f = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_f, Zm)
             ZWZ_f_safe = torch.where(active[:, :, None, None], ZWZ_f, eye_q_bm)
             Hg_f = ZWZ_f_safe + Psi_inv[:, None]
-            delta_b = _safeSolve(Hg_f + _adaptiveRidgeBm(Hg_f), score_g)
+            delta_b = _safe_solve(Hg_f + _adaptive_ridge_bm(Hg_f), score_g)
             blups = (blups + damping * delta_b) * mask_m[:, :, None]
             blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
         eta_f = torch.einsum('bmnd,bd->bmn', Xm, beta) + torch.einsum('bmnq,bmq->bmn', Zm, blups)
@@ -284,7 +284,7 @@ def refineBernoulliNestedBeta(
     ZWZ_mstep = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_f, Zm)
     ZWZ_mstep_safe = torch.where(active[:, :, None, None], ZWZ_mstep, eye_q_bm)
     Hg_mstep = ZWZ_mstep_safe + Psi_inv[:, None]
-    Hg_inv_mstep = _safeSolve(Hg_mstep + _adaptiveRidgeBm(Hg_mstep), eye_q_bm) * mask4
+    Hg_inv_mstep = _safe_solve(Hg_mstep + _adaptive_ridge_bm(Hg_mstep), eye_q_bm) * mask4
     bg_outer = torch.einsum('bmq,bmr->bmqr', blups, blups)
     Psi_lap_raw = (bg_outer + Hg_inv_mstep).sum(dim=1) / G[:, None, None]
 
@@ -294,8 +294,8 @@ def refineBernoulliNestedBeta(
     bc1_diag = (blups * T3_g * hg_inv_diag.square() * mask_m[:, :, None]).sum(dim=1) / G[:, None]
     bc1_diag = bc1_diag.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
 
-    Psi_lap_new = _psdProject(Psi_lap_raw + torch.diag_embed(bc1_diag))
-    Psi_lap_new = _psdClampEigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
+    Psi_lap_new = _psd_project(Psi_lap_raw + torch.diag_embed(bc1_diag))
+    Psi_lap_new = _psd_clamp_eigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
     sigma_rfx_new = Psi_lap_new.diagonal(dim1=-2, dim2=-1).clamp(min=0.0).sqrt().nan_to_num()
 
     out['blup_est'] = blups
@@ -304,7 +304,7 @@ def refineBernoulliNestedBeta(
     return out
 
 
-def _bernoulliLaplaceModeDiag(
+def _bernoulli_laplace_mode_diag(
     beta: torch.Tensor,
     log_sigma_rfx: torch.Tensor,
     Xm: torch.Tensor,
@@ -348,7 +348,7 @@ def _bernoulliLaplaceModeDiag(
         ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Z_eff, w, Z_eff)
         H = ZWZ + torch.diag_embed(prec)[:, None]
         H_safe = torch.where(active_bmqq, H, eye_q_bm)
-        delta = _safeSolve(H_safe + _adaptiveRidgeBm(H_safe), score_g)
+        delta = _safe_solve(H_safe + _adaptive_ridge_bm(H_safe), score_g)
         blups = (blups + damping * delta) * mask_m_bm1 * active_q_bm1
         blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
 
@@ -361,7 +361,7 @@ def _bernoulliLaplaceModeDiag(
     return blups, H, active_q
 
 
-def _bernoulliLaplaceEbTargetDiag(
+def _bernoulli_laplace_eb_target_diag(
     beta: torch.Tensor,
     log_sigma_rfx: torch.Tensor,
     blups: torch.Tensor,
@@ -410,7 +410,7 @@ def _bernoulliLaplaceEbTargetDiag(
             mask_d_lp = torch.ones(B, 1, d, device=beta.device, dtype=dtype)
         else:
             mask_d_lp = mask_d[:, :d].to(device=beta.device, dtype=dtype).unsqueeze(1)
-        target = target + logProbFfx(
+        target = target + log_prob_ffx(
             beta.unsqueeze(1),
             nu_ffx[:, :d].unsqueeze(1),
             tau_ffx[:, :d].clamp(min=1e-8).unsqueeze(1),
@@ -419,7 +419,7 @@ def _bernoulliLaplaceEbTargetDiag(
         ).squeeze(1)
 
     if tau_rfx is not None and family_sigma_rfx is not None:
-        target = target + logProbSigma(
+        target = target + log_prob_sigma(
             sigma.unsqueeze(1),
             tau_rfx[:, :q].clamp(min=1e-8).unsqueeze(1),
             family_sigma_rfx,
@@ -431,7 +431,7 @@ def _bernoulliLaplaceEbTargetDiag(
     return target
 
 
-def refineBernoulliLaplaceEb(
+def refine_bernoulli_laplace_eb(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -511,7 +511,7 @@ def refineBernoulliLaplaceEb(
             log_cap = start_log_cap + frac * (final_log_cap - start_log_cap)
             optimizer.zero_grad(set_to_none=True)
             log_sigma_step = log_sigma.clamp(min=min_log_sigma, max=log_cap)
-            blups, H, active_q_step = _bernoulliLaplaceModeDiag(
+            blups, H, active_q_step = _bernoulli_laplace_mode_diag(
                 beta,
                 log_sigma_step,
                 Xm,
@@ -523,7 +523,7 @@ def refineBernoulliLaplaceEb(
                 n_inner=n_inner,
                 damping=damping,
             )
-            target = _bernoulliLaplaceEbTargetDiag(
+            target = _bernoulli_laplace_eb_target_diag(
                 beta,
                 log_sigma_step,
                 blups,
@@ -550,7 +550,7 @@ def refineBernoulliLaplaceEb(
                 beta_prev, log_sigma_prev = beta.detach().clone(), log_sigma.detach().clone()
             loss = -torch.where(active, target, 0.0).sum()
             loss.backward()
-            _clipRowGradNorm_([beta, log_sigma], max_norm=10.0)
+            _clip_row_grad_norm_([beta, log_sigma], max_norm=10.0)
             optimizer.step()
             steps_run = steps_run + active.to(dtype)
             if early_stop:
@@ -566,8 +566,8 @@ def refineBernoulliLaplaceEb(
                 log_sigma.clamp_(min_log_sigma, final_log_cap)
                 log_sigma.masked_fill_(~active_q, min_log_sigma)
                 if n_active < B:
-                    beta.copy_(_keepRows(~active, beta_prev, beta))
-                    log_sigma.copy_(_keepRows(~active, log_sigma_prev, log_sigma))
+                    beta.copy_(_keep_rows(~active, beta_prev, beta))
+                    log_sigma.copy_(_keep_rows(~active, log_sigma_prev, log_sigma))
             if (
                 early_stop
                 and step >= max(n_steps // 2, 1)
@@ -579,7 +579,7 @@ def refineBernoulliLaplaceEb(
     with torch.no_grad():
         beta_final = beta.detach()
         log_sigma_final = log_sigma.detach().clamp(min=min_log_sigma, max=final_log_cap)
-        blups, H, _ = _bernoulliLaplaceModeDiag(
+        blups, H, _ = _bernoulli_laplace_mode_diag(
             beta_final,
             log_sigma_final,
             Xm,
@@ -592,7 +592,7 @@ def refineBernoulliLaplaceEb(
             damping=damping,
         )
         eye_q = torch.eye(q, device=device, dtype=dtype).expand(H.shape[0], H.shape[1], q, q)
-        H_inv = _safeSolve(H + _adaptiveRidgeBm(H), eye_q) * mask_m[:, :, None, None]
+        H_inv = _safe_solve(H + _adaptive_ridge_bm(H), eye_q) * mask_m[:, :, None, None]
         sigma = log_sigma_final.exp()
         if 'sigma_rfx_est' in stats:
             sigma = torch.where(active_q, sigma, stats['sigma_rfx_est'][:, :q])
@@ -612,7 +612,7 @@ def refineBernoulliLaplaceEb(
             base_log_sigma = (
                 stats['sigma_rfx_est'][:, :q].detach().clamp(min=1e-4, max=sigma_max).log()
             )
-            base_blups, base_H, base_active_q = _bernoulliLaplaceModeDiag(
+            base_blups, base_H, base_active_q = _bernoulli_laplace_mode_diag(
                 base_beta,
                 base_log_sigma,
                 Xm,
@@ -624,7 +624,7 @@ def refineBernoulliLaplaceEb(
                 n_inner=n_final,
                 damping=damping,
             )
-            final_target = _bernoulliLaplaceEbTargetDiag(
+            final_target = _bernoulli_laplace_eb_target_diag(
                 beta_final,
                 log_sigma_final,
                 blups,
@@ -643,7 +643,7 @@ def refineBernoulliLaplaceEb(
                 mask_d,
                 sigma_log_jacobian,
             )
-            base_target = _bernoulliLaplaceEbTargetDiag(
+            base_target = _bernoulli_laplace_eb_target_diag(
                 base_beta,
                 base_log_sigma,
                 base_blups,
@@ -714,7 +714,7 @@ def refineBernoulliLaplaceEb(
             sigma = torch.where(cap_active, sigma_capped, sigma)
             Psi_lap = torch.diag_embed(sigma.square())
             if recompute_blup_after_calibration and sigma_prior_capped.any():
-                blups_new, H_new, _ = _bernoulliLaplaceModeDiag(
+                blups_new, H_new, _ = _bernoulli_laplace_mode_diag(
                     beta_final,
                     sigma.clamp(min=1e-4, max=sigma_max).log(),
                     Xm,
@@ -727,7 +727,7 @@ def refineBernoulliLaplaceEb(
                     damping=damping,
                 )
                 H_inv_new = (
-                    _safeSolve(H_new + _adaptiveRidgeBm(H_new), eye_q) * mask_m[:, :, None, None]
+                    _safe_solve(H_new + _adaptive_ridge_bm(H_new), eye_q) * mask_m[:, :, None, None]
                 )
                 blup_var_new = H_inv_new.diagonal(dim1=-2, dim2=-1).clamp(min=0.0, max=25.0)
                 blup_var_new = blup_var_new * mask_m[:, :, None] * active_q[:, None, :].to(dtype)
@@ -739,7 +739,7 @@ def refineBernoulliLaplaceEb(
     out['sigma_rfx_est'] = sigma
     out['blup_est'] = blups.detach()
     out['blup_var'] = blup_var.detach()
-    out['Psi_lap'] = _psdClampEigenvalues(Psi_lap, _BERNOULLI_PSI_EIG_CAP)
+    out['Psi_lap'] = _psd_clamp_eigenvalues(Psi_lap, _BERNOULLI_PSI_EIG_CAP)
     if return_diagnostics:
         out['laplace_eb_accept'] = accept.to(dtype)
         out['laplace_eb_steps'] = steps_run
@@ -752,7 +752,7 @@ def refineBernoulliLaplaceEb(
     return out
 
 
-def _ghProductGrid(
+def _gh_product_grid(
     k_vals: list[int], dtype: torch.dtype, device: torch.device
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Cartesian-product Gauss-Hermite grid; returns z_nodes (K, q) and log_w (K,)."""
@@ -770,7 +770,7 @@ def _ghProductGrid(
     return z_nodes, log_w
 
 
-def refineBernoulliNagqSrfx(
+def refine_bernoulli_nagq_srfx(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -865,12 +865,12 @@ def refineBernoulliNagqSrfx(
                 if n_active < B:
                     log_s2_prev = log_s2.detach().clone()
                 (-torch.where(active, lml_b, 0.0).sum()).backward()
-                _clipRowGradNorm_([log_s2], max_norm=5.0)
+                _clip_row_grad_norm_([log_s2], max_norm=5.0)
                 optimizer1.step()
                 with torch.no_grad():
                     log_s2.clamp_(math.log(1e-4), math.log(20.0))
                     if n_active < B:
-                        log_s2.copy_(_keepRows(~active, log_s2_prev, log_s2))
+                        log_s2.copy_(_keep_rows(~active, log_s2_prev, log_s2))
 
         s2_final = log_s2.detach().exp()
         for b in nagq1_eligible.nonzero(as_tuple=True)[0].tolist():
@@ -885,7 +885,7 @@ def refineBernoulliNagqSrfx(
         n_elig = len(elig_bs)
 
         k_mv = _K_MV[q_act]
-        z_grid, log_w_grid = _ghProductGrid([k_mv] * q_act, dtype, device)
+        z_grid, log_w_grid = _gh_product_grid([k_mv] * q_act, dtype, device)
         lz2 = z_grid.pow(2).sum(dim=-1)  # ‖z_j‖² correction
 
         act_idx = []
@@ -938,7 +938,7 @@ def refineBernoulliNagqSrfx(
                 log_det_Hg = 2.0 * chol_Hg.diagonal(dim1=-2, dim2=-1).log().sum(-1)
 
                 H_g_inv = (
-                    choleskySolve(eye_q_act[None, None].expand(n_elig, m, q_act, q_act), chol_Hg)
+                    chol_solve(eye_q_act[None, None].expand(n_elig, m, q_act, q_act), chol_Hg)
                     + 1e-6 * eye_q_act[None, None]
                 )
                 L_g = torch.linalg.cholesky(H_g_inv)
@@ -980,12 +980,12 @@ def refineBernoulliNagqSrfx(
                     break
                 if n_active < n_elig:
                     log_s2_e_prev = log_s2_e.detach().clone()
-                _clipRowGradNorm_([log_s2_e], max_norm=5.0)
+                _clip_row_grad_norm_([log_s2_e], max_norm=5.0)
                 optimizer_mv.step()
                 with torch.no_grad():
                     log_s2_e.clamp_(math.log(1e-4), math.log(20.0))
                     if n_active < n_elig:
-                        log_s2_e.copy_(_keepRows(~active_e, log_s2_e_prev, log_s2_e))
+                        log_s2_e.copy_(_keep_rows(~active_e, log_s2_e_prev, log_s2_e))
 
         # Fall back to initial values wherever optimization diverged
         log_s2_safe = torch.where(log_s2_e.detach().isfinite(), log_s2_e.detach(), log_s2_e_init)
@@ -994,11 +994,11 @@ def refineBernoulliNagqSrfx(
             for qi_loc, qi_glob in enumerate(act_idx[i].tolist()):
                 Psi_lap_new[b, qi_glob, qi_glob] = s2_final_e[i, qi_loc]
 
-    Psi_lap_new = _psdClampEigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
+    Psi_lap_new = _psd_clamp_eigenvalues(Psi_lap_new, _BERNOULLI_PSI_EIG_CAP)
 
     # Newton BLUP refresh under refined Ψ (ineligible rows are restored below)
     blups = stats['blup_est'].detach().clone()
-    Psi_inv_new = _pseudoInverse(Psi_lap_new)
+    Psi_inv_new = _pseudo_inverse(Psi_lap_new)
     eye_q = torch.eye(q, device=device, dtype=dtype)
     eye_q_bm = eye_q.expand(B, m, q, q)
     active = mask_m.bool()
@@ -1012,7 +1012,7 @@ def refineBernoulliNagqSrfx(
         )
         ZWZ = torch.einsum('bmnq,bmn,bmnr->bmqr', Zm, w_b, Zm)
         Hg = torch.where(active[:, :, None, None], ZWZ, eye_q_bm) + Psi_inv_new[:, None]
-        blups = (blups + _safeSolve(Hg + _adaptiveRidgeBm(Hg), score_g)) * mask_m[:, :, None]
+        blups = (blups + _safe_solve(Hg + _adaptive_ridge_bm(Hg), score_g)) * mask_m[:, :, None]
         blups = blups.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0).clamp(-20.0, 20.0)
 
     for b in (~any_eligible).nonzero(as_tuple=True)[0].tolist():

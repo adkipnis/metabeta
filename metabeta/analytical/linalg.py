@@ -10,19 +10,19 @@ from metabeta.analytical.constants import (
 )
 
 
-def _expandBatchMask(mask: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+def _expand_batch_mask(mask: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """Expand a batch-shaped mask across the matrix/vector solve dimensions."""
     while mask.dim() < target.dim():
         mask = mask.unsqueeze(-1)
     return mask
 
 
-def _keepRows(keep: torch.Tensor, old: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
+def _keep_rows(keep: torch.Tensor, old: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
     """Rows of the batch (leading dim) with keep=True take old, the others new."""
-    return torch.where(_expandBatchMask(keep, old), old, new)
+    return torch.where(_expand_batch_mask(keep, old), old, new)
 
 
-def _clipRowGradNorm_(params: list[torch.Tensor], max_norm: float) -> None:
+def _clip_row_grad_norm_(params: list[torch.Tensor], max_norm: float) -> None:
     """torch.nn.utils.clip_grad_norm_ per row of the batch (leading dim of every param), so a
     dataset's optimizer step does not depend on its batch-mates' gradients."""
     grads = [p.grad for p in params]
@@ -31,10 +31,10 @@ def _clipRowGradNorm_(params: list[torch.Tensor], max_norm: float) -> None:
     total = torch.linalg.vector_norm(norms, dim=0)  # (B,)
     coef = torch.clamp(max_norm / (total + 1e-6), max=1.0)
     for g in grads:
-        g.mul_(_expandBatchMask(coef, g))
+        g.mul_(_expand_batch_mask(coef, g))
 
 
-def _safeSolve(A: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def _safe_solve(A: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """torch.linalg.solve with escalating ridge fallback for singular batches.
 
     torch.linalg.solve raises LinAlgError if *any* batch element is singular,
@@ -84,27 +84,27 @@ def _safeSolve(A: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         )
         candidate_ok = candidate_ok & candidate_finite
         take = candidate_ok & ~ok
-        solution = torch.where(_expandBatchMask(take, solution), candidate, solution)
+        solution = torch.where(_expand_batch_mask(take, solution), candidate, solution)
         ok = ok | take
 
-    return torch.where(_expandBatchMask(ok, solution), solution, torch.zeros_like(solution))
+    return torch.where(_expand_batch_mask(ok, solution), solution, torch.zeros_like(solution))
 
 
-def _adaptiveRidge(A: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+def _adaptive_ridge(A: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """Scale-adaptive ridge for batched square systems."""
     d = A.shape[-1]
     scale = A.diagonal(dim1=-2, dim2=-1).amax(dim=-1).clamp(min=1.0)
     return eps * scale[..., None, None] * torch.eye(d, device=A.device, dtype=A.dtype)
 
 
-def _adaptiveRidgeBm(A: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+def _adaptive_ridge_bm(A: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """Scale-adaptive ridge for (B, m, q, q) block matrices."""
     scale = A.diagonal(dim1=-2, dim2=-1).amax(dim=-1).clamp(min=1.0)  # (B, m)
     q = A.shape[-1]
     return eps * scale[..., None, None] * torch.eye(q, device=A.device, dtype=A.dtype)
 
 
-def _rankFromEigenvalues(
+def _rank_from_eigenvalues(
     vals: torch.Tensor,
     rel_tol: float = _NORMAL_RANK_REL_TOL,
     abs_tol: float = _NORMAL_RANK_ABS_TOL,
@@ -116,7 +116,7 @@ def _rankFromEigenvalues(
     return (vals > tol).sum(dim=-1)
 
 
-def _groupZDiagnostics(
+def _group_z_diagnostics(
     ZtZ: torch.Tensor,
     mask_m: torch.Tensor,
     ns: torch.Tensor,
@@ -125,9 +125,9 @@ def _groupZDiagnostics(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Identify groups whose random-effect design can estimate all q components."""
     B, m, _, _ = ZtZ.shape
-    vals, _ = _eighWithJitter(ZtZ.reshape(B * m, q, q))
+    vals, _ = _eigh_with_jitter(ZtZ.reshape(B * m, q, q))
     vals = vals.clamp(min=0.0).reshape(B, m, q)
-    ranks = _rankFromEigenvalues(vals).to(ZtZ.dtype)
+    ranks = _rank_from_eigenvalues(vals).to(ZtZ.dtype)
 
     max_eig = vals.amax(dim=-1)
     rank_tol = torch.maximum(
@@ -157,18 +157,18 @@ def _groupZDiagnostics(
     return informative.to(ZtZ.dtype), ranks * mask_m, cond, active_components, active_count
 
 
-def _gramRank(A: torch.Tensor) -> torch.Tensor:
+def _gram_rank(A: torch.Tensor) -> torch.Tensor:
     """Numerical rank of a batched Gram matrix."""
-    vals, _ = _eighWithJitter(0.5 * (A + A.mT))
-    return _rankFromEigenvalues(vals).to(A.dtype)
+    vals, _ = _eigh_with_jitter(0.5 * (A + A.mT))
+    return _rank_from_eigenvalues(vals).to(A.dtype)
 
 
-def _maskedMean(values: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
+def _masked_mean(values: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
     count = mask.sum(dim=dim).clamp(min=1.0)
     return (values * mask).sum(dim=dim) / count
 
 
-def _maskedMedian(values: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
+def _masked_median(values: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:
     masked = torch.where(mask.bool(), values, values.new_full((), float('inf')))
     sorted_vals = masked.sort(dim=dim).values
     count = mask.sum(dim=dim).long()
@@ -178,7 +178,7 @@ def _maskedMedian(values: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.T
     return torch.where(count > 0, median, torch.zeros_like(median))
 
 
-def _eighWithJitter(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _eigh_with_jitter(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Batch eigh with fallback to element-wise jitter for ill-conditioned matrices.
 
     Fast path: full-batch eigh with no overhead.
@@ -209,20 +209,20 @@ def _eighWithJitter(M: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return torch.stack(all_vals), torch.stack(all_vecs)
 
 
-def _psdProject(M: torch.Tensor) -> torch.Tensor:
+def _psd_project(M: torch.Tensor) -> torch.Tensor:
     """Project a symmetric (B, q, q) matrix onto the PSD cone."""
     M = 0.5 * (M + M.mT)
-    vals, vecs = _eighWithJitter(M)
+    vals, vecs = _eigh_with_jitter(M)
     return vecs @ torch.diag_embed(vals.clamp(min=0.0)) @ vecs.mT
 
 
-def _psdClampEigenvalues(M: torch.Tensor, max_eig: torch.Tensor | float) -> torch.Tensor:
+def _psd_clamp_eigenvalues(M: torch.Tensor, max_eig: torch.Tensor | float) -> torch.Tensor:
     """Project to PSD and cap eigenvalues for arbitrary leading batch dimensions."""
     M = 0.5 * (M + M.mT)
     leading_shape = M.shape[:-2]
     q = M.shape[-1]
     flat_M = M.reshape(-1, q, q)
-    vals, vecs = _eighWithJitter(flat_M)
+    vals, vecs = _eigh_with_jitter(flat_M)
     vals = vals.clamp(min=0.0)
 
     if isinstance(max_eig, torch.Tensor):
@@ -233,27 +233,27 @@ def _psdClampEigenvalues(M: torch.Tensor, max_eig: torch.Tensor | float) -> torc
     return (vecs @ torch.diag_embed(vals) @ vecs.mT).reshape(*leading_shape, q, q)
 
 
-def _shrinkOffDiagonal(M: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
+def _shrink_off_diagonal(M: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
     """Shrink covariance off-diagonals toward zero while preserving the diagonal."""
     diag = torch.diag_embed(M.diagonal(dim1=-2, dim2=-1))
     return alpha[:, None, None] * M + (1.0 - alpha[:, None, None]) * diag
 
 
-def _pseudoInverse(M: torch.Tensor) -> torch.Tensor:
+def _pseudo_inverse(M: torch.Tensor) -> torch.Tensor:
     """Pseudo-inverse of a PSD (B, q, q) matrix via eigendecomposition."""
-    vals, vecs = _eighWithJitter(M)
+    vals, vecs = _eigh_with_jitter(M)
     tol = vals.amax(dim=-1, keepdim=True).clamp(min=1e-8) * 1e-6
     inv_vals = torch.where(vals > tol, 1.0 / vals.clamp(min=1e-30), torch.zeros_like(vals))
     return vecs @ torch.diag_embed(inv_vals) @ vecs.mT
 
 
-def _ridgeInv(M: torch.Tensor, floor: torch.Tensor) -> torch.Tensor:
+def _ridge_inv(M: torch.Tensor, floor: torch.Tensor) -> torch.Tensor:
     """Ridge-regularized inverse of a PSD (B, q, q) matrix.
 
     floor: (B,) per-batch scalar added to all eigenvalues before inversion.
     Unlike pseudoinverse, never zeros any eigenvalue - ensures strong shrinkage
     when M eigenvalues are near or below floor.
     """
-    vals, vecs = _eighWithJitter(M)
+    vals, vecs = _eigh_with_jitter(M)
     inv_vals = 1.0 / (vals + floor[:, None]).clamp(min=1e-30)
     return vecs @ torch.diag_embed(inv_vals) @ vecs.mT

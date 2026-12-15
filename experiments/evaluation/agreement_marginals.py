@@ -9,7 +9,7 @@ sigma, one random-effect correlation, and one random effect per dataset (one row
 Within each dataset, the displayed parameter of each type is the one with the smallest
 normalized 1D Wasserstein distance to the NUTS marginal (quantile-matched, scaled by the NUTS
 marginal sd), unless overridden via --ffx_override. Proposals are read from the sample caches
-written by posterior_eval (loadOrSampleMB / loadOrRefine), so reruns are cheap; on a cache
+written by posterior_eval (load_or_sample_mb / load_or_refine), so reruns are cheap; on a cache
 miss, MB sampling and IMH refinement run live.
 
 The default datasets are the strongest-agreement examples found on the small-*-real test sets
@@ -32,20 +32,20 @@ import seaborn as sns
 from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 
-from metabeta.utils.dataloader import Collection, collateGrouped, subsetBatch
-from metabeta.utils.evaluation import nutsConverged
+from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
+from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.fits import REFERENCE_TAG
 from metabeta.utils.posterior_eval import (
     fit2proposal,
-    loadModel,
-    loadOrRefine,
-    loadOrSampleMB,
-    posthocDefaults,
+    load_model,
+    load_or_refine,
+    load_or_sample_mb,
+    posthoc_defaults,
 )
-from metabeta.utils.preprocessing import rescaleData
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.device import setDevice
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.preprocessing import rescale_data
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.device import set_device
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.plot import DPI, niceify
 from metabeta.utils.results import Proposal
 from metabeta.utils.experiments import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR
@@ -111,7 +111,7 @@ def setup() -> argparse.Namespace:
 # Proposal loading (cached) and panel selection
 
 
-def w1Normalized(a: np.ndarray, b: np.ndarray) -> float:
+def w1_normalized(a: np.ndarray, b: np.ndarray) -> float:
     """Quantile-matched Wasserstein-1 between sample sets, scaled by the sd of b (NUTS)."""
     s = b.std()
     if s < 1e-12:
@@ -119,7 +119,7 @@ def w1Normalized(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.mean(np.abs(np.quantile(a, QS) - np.quantile(b, QS))) / s)
 
 
-def loadProposals(
+def load_proposals(
     data_id: str,
     prefix: str,
     n_samples: int,
@@ -138,8 +138,8 @@ def loadProposals(
         raise KeyError(f'no reference checkpoint known for {data_id}')
     data_path = DATA_DIR / data_id / 'test.npz'
     ckpt_dir = CHECKPOINT_DIR / CKPTS[data_id]
-    device = setDevice(device_name)
-    model, model_cfg = loadModel(ckpt_dir, prefix, device)
+    device = set_device(device_name)
+    model, model_cfg = load_model(ckpt_dir, prefix, device)
 
     col = Collection(
         data_path,
@@ -149,13 +149,13 @@ def loadProposals(
         fits=(REFERENCE_TAG,),
     )
     B_total = len(col)
-    batch = collateGrouped([col[i] for i in range(B_total)])
+    batch = collate_grouped([col[i] for i in range(B_total)])
 
-    conv_mask = nutsConverged(batch, REFERENCE_TAG)
-    batch = subsetBatch(batch, conv_mask)
+    conv_mask = nuts_converged(batch, REFERENCE_TAG)
+    batch = subset_batch(batch, conv_mask)
     idx_full = np.arange(B_total)[conv_mask]
 
-    p_mb, _ = loadOrSampleMB(
+    p_mb, _ = load_or_sample_mb(
         model,
         batch,
         data_path,
@@ -171,14 +171,14 @@ def loadProposals(
     p_nuts = fit2proposal(batch, REFERENCE_TAG)
     p_mb.rescale(batch['sd_y'])
     p_nuts.rescale(batch['sd_y'])
-    batch = rescaleData(batch)
+    batch = rescale_data(batch)
 
     if not refine:
         return batch, p_mb, p_nuts, idx_full
 
     lf = model_cfg.likelihood_family
-    method = posthocDefaults(lf)[0]
-    p_ref, _ = loadOrRefine(
+    method = posthoc_defaults(lf)[0]
+    p_ref, _ = load_or_refine(
         method,
         p_mb,
         batch,
@@ -196,14 +196,14 @@ def loadProposals(
     return batch, p_ref, p_nuts, idx_full
 
 
-def corrSamples(p: Proposal, b: int) -> np.ndarray:
+def corr_samples(p: Proposal, b: int) -> np.ndarray:
     """Off-diagonal correlation samples for dataset b, shape (S,)."""
     c = p.corr_rfx[b]
     c = c.reshape(-1, c.shape[-2], c.shape[-1])
     return c[:, 1, 0].numpy()
 
 
-def pickPanels(
+def pick_panels(
     p_mb: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
@@ -221,7 +221,7 @@ def pickPanels(
         raise ValueError(f'dataset {b} has q={q_act}; the correlation panel needs q=2')
 
     def panel(name: str, mb_s: np.ndarray, nuts_s: np.ndarray) -> tuple:
-        return (name, mb_s, nuts_s, w1Normalized(mb_s, nuts_s))
+        return (name, mb_s, nuts_s, w1_normalized(mb_s, nuts_s))
 
     # fixed effect
     ffx = [
@@ -246,7 +246,7 @@ def pickPanels(
     best_sigma = min(sigmas, key=lambda p: p[3])
 
     # correlation
-    corr = panel(r'$\rho_{10}$', corrSamples(p_mb, b), corrSamples(p_nuts, b))
+    corr = panel(r'$\rho_{10}$', corr_samples(p_mb, b), corr_samples(p_nuts, b))
 
     # random effect
     group_mask = batch['mask_n'][b].any(-1).numpy().astype(bool)
@@ -268,7 +268,7 @@ def pickPanels(
 # Plot
 
 
-def plotAgreement(
+def plot_agreement(
     chosen: list[tuple[str, int]],
     ffx_overrides: dict[tuple[str, int], int],
     cfg: argparse.Namespace,
@@ -283,7 +283,7 @@ def plotAgreement(
     cache: dict[str, tuple] = {}
     for i, (data_id, idx) in enumerate(chosen):
         if data_id not in cache:
-            cache[data_id] = loadProposals(
+            cache[data_id] = load_proposals(
                 data_id,
                 cfg.prefix,
                 cfg.n_samples,
@@ -297,7 +297,7 @@ def plotAgreement(
             raise ValueError(f'{data_id} #{idx} is not in the NUTS-converged subset')
         b = int(conv_pos[0])
 
-        panels = pickPanels(p_mb, p_nuts, batch, b, ffx_overrides.get((data_id, idx)))
+        panels = pick_panels(p_mb, p_nuts, batch, b, ffx_overrides.get((data_id, idx)))
         with np.load(DATA_DIR / data_id / 'test.npz', allow_pickle=True) as raw:
             src = str(np.asarray(raw['source'][idx]).item()).split('__')[0]
         family = FAMILY[data_id.split('-')[1]]
@@ -347,7 +347,7 @@ def plotAgreement(
             ax.set_yticks([])
             ax.spines['left'].set_visible(False)
 
-    # same right-legend styling as plotComparison (used by evaluate.py): opaque dot proxies
+    # same right-legend styling as plot_comparison (used by evaluate.py): opaque dot proxies
     handles = [
         Line2D([], [], marker='o', linestyle='', markersize=10, color=COL_MB, label='MB'),
         Line2D([], [], marker='o', linestyle='', markersize=10, color=COL_NUTS, label='NUTS'),
@@ -373,8 +373,8 @@ def plotAgreement(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
     chosen: list[tuple[str, int]] = []
     for spec in cfg.datasets:
@@ -388,7 +388,7 @@ def main() -> None:
 
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    plotAgreement(chosen, ffx_overrides, cfg, outdir)
+    plot_agreement(chosen, ffx_overrides, cfg, outdir)
 
 
 if __name__ == '__main__':

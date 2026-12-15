@@ -21,11 +21,11 @@ FAMILY_NAMES = {0: 'n', 1: 'b', 2: 'p'}  # normal, bernoulli, poisson
 FAMILY_NAMES_REVERSE = {'n': 0, 'b': 1, 'p': 2}
 
 
-def hasSigmaEps(likelihood: int) -> bool:
+def has_sigma_eps(likelihood: int) -> bool:
     """Whether the likelihood family has a residual variance parameter."""
     return LIKELIHOOD_HAS_SIGMA_EPS[likelihood]
 
 
-def bambiFamilyName(likelihood: int) -> str:
+def bambi_family_name(likelihood: int) -> str:
     """Bambi family string for the given likelihood index."""
     return LIKELIHOOD_BAMBI_FAMILY[likelihood]

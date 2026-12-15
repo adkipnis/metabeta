@@ -23,16 +23,16 @@ import torch
 from tabulate import tabulate
 from tqdm import tqdm
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.config import assimilateConfig, loadDataConfig
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.utils.evaluation import nutsConverged
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.config import assimilate_config, load_data_config
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.utils.evaluation import nuts_converged
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.utils.experiments import dataFilePath, loadApproximator
+from metabeta.utils.experiments import data_file_path, load_approximator
 
 logger = logging.getLogger('posterior_disagreement')
 
@@ -61,7 +61,7 @@ def setup() -> argparse.Namespace:
     args = parser.parse_args()
 
     checkpoint_path = Path(args.checkpoint)
-    cfg_dict = loadConfigFromCheckpoint(checkpoint_path)
+    cfg_dict = load_config_from_checkpoint(checkpoint_path)
     cfg_dict['_checkpoint_dir'] = str(checkpoint_path)
     cfg_dict['_checkpoint_prefix'] = getattr(args, 'prefix', 'best')
     cfg_dict.setdefault('rescale', True)
@@ -73,38 +73,38 @@ def setup() -> argparse.Namespace:
     return argparse.Namespace(**cfg_dict)
 
 
-def _dataPath(cfg) -> Path:
-    data_cfg_train = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg_train)
-    data_id = loadDataConfig(cfg.data_id_valid)['data_id']
-    return dataFilePath(data_id, 'test')
+def _data_path(cfg) -> Path:
+    data_cfg_train = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg_train)
+    data_id = load_data_config(cfg.data_id_valid)['data_id']
+    return data_file_path(data_id, 'test')
 
 
-def _loadTestData(path: Path, batch_size: int) -> Dataloader:
+def _load_test_data(path: Path, batch_size: int) -> Dataloader:
     # sortish=False to preserve npz order (needed to align with raw npz fields)
     return Dataloader(path, batch_size=batch_size, sortish=False, fits=('nuts2',))
 
 
-def _loadModel(cfg, device) -> Approximator:
-    model = loadApproximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
+def _load_model(cfg, device) -> Approximator:
+    model = load_approximator(cfg, device, cfg._checkpoint_dir, cfg._checkpoint_prefix)
     logger.info('Loaded checkpoint: %s/%s.pt', cfg._checkpoint_dir, cfg._checkpoint_prefix)
     return model
 
 
 @torch.inference_mode()
-def _sampleMB(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
+def _sample_mb(model, dl: Dataloader, n_samples: int, device, rescale: bool) -> Proposal:
     proposals = []
     for batch in tqdm(dl, desc='  MB sampling'):
-        batch = toDevice(batch, device)
+        batch = to_device(batch, device)
         p = model.estimate(batch, n_samples=n_samples)
         if rescale:
             p.rescale(batch['sd_y'])
         p.to('cpu')
         proposals.append(p)
-    return concatProposalsBatch(proposals)
+    return concat_proposals_batch(proposals)
 
 
-def _nutsProposal(batch: dict, rescale: bool) -> Proposal:
+def _nuts_proposal(batch: dict, rescale: bool) -> Proposal:
     ffx, sigma_rfx = batch['nuts2_ffx'], batch['nuts2_sigma_rfx']
     has_se = 'nuts2_sigma_eps' in batch
     parts_g = [ffx, sigma_rfx] + ([batch['nuts2_sigma_eps'].unsqueeze(-1)] if has_se else [])
@@ -138,7 +138,7 @@ def _spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(np.dot(rx, ry) / denom) if denom > 0 else float('nan')
 
 
-def perDatasetStats(
+def per_dataset_stats(
     p_mb: Proposal,
     p_nuts: Proposal,
     batch: dict,
@@ -164,7 +164,7 @@ def perDatasetStats(
     min_ess = _param_stat('nuts2_ess', np.nanmin)
     td_sat = batch['nuts2_max_treedepth'].numpy().mean(-1)
 
-    conv_mask = nutsConverged(batch, 'nuts2')
+    conv_mask = nuts_converged(batch, 'nuts2')
 
     rows = []
     for b in range(B):
@@ -237,7 +237,7 @@ def perDatasetStats(
 # ---------------------------------------------------------------------------
 
 
-def printTopDisagreements(rows: list[dict], n: int) -> None:
+def print_top_disagreements(rows: list[dict], n: int) -> None:
     top = sorted(rows, key=lambda r: r['mean_diff_g'], reverse=True)[:n]
     headers = [
         'idx',
@@ -280,7 +280,7 @@ def printTopDisagreements(rows: list[dict], n: int) -> None:
     print('  lw_g = median log(σ_MB/σ_NUTS); positive = MB wider\n')
 
 
-def printCorrelations(rows: list[dict]) -> None:
+def print_correlations(rows: list[dict]) -> None:
     predictors = [
         ('div_rate', 'NUTS divergence rate'),
         ('max_rhat', 'NUTS max R-hat'),
@@ -309,7 +309,7 @@ def printCorrelations(rows: list[dict]) -> None:
     print()
 
 
-def printBinnedSummary(rows: list[dict]) -> None:
+def print_binned_summary(rows: list[dict]) -> None:
     def _med(vals):
         v = [x for x in vals if np.isfinite(x)]
         return f'{np.median(v):.4f}' if v else 'nan'
@@ -371,13 +371,13 @@ def printBinnedSummary(rows: list[dict]) -> None:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
 
-    device = setDevice(cfg.device)
-    data_path = _dataPath(cfg)
-    dl = _loadTestData(data_path, cfg.batch_size)
-    model = _loadModel(cfg, device)
+    device = set_device(cfg.device)
+    data_path = _data_path(cfg)
+    dl = _load_test_data(data_path, cfg.batch_size)
+    model = _load_model(cfg, device)
 
     # Extra fields not loaded by Dataloader - read directly in npz order (sortish=False)
     raw = np.load(data_path, allow_pickle=True)
@@ -385,15 +385,15 @@ def main() -> None:
     q_arr = raw['q'].astype(int)
     r2_arr = raw['r_squared'].astype(float) if 'r_squared' in raw else np.full(len(d_arr), np.nan)
 
-    full_batch = dl.fullBatch()
-    proposal_mb = _sampleMB(model, dl, cfg.n_samples, device, cfg.rescale)
-    proposal_nuts = _nutsProposal(full_batch, cfg.rescale)
+    full_batch = dl.full_batch()
+    proposal_mb = _sample_mb(model, dl, cfg.n_samples, device, cfg.rescale)
+    proposal_nuts = _nuts_proposal(full_batch, cfg.rescale)
 
-    rows = perDatasetStats(proposal_mb, proposal_nuts, full_batch, d_arr, q_arr, r2_arr)
+    rows = per_dataset_stats(proposal_mb, proposal_nuts, full_batch, d_arr, q_arr, r2_arr)
 
-    printTopDisagreements(rows, cfg.top_n)
-    printCorrelations(rows)
-    printBinnedSummary(rows)
+    print_top_disagreements(rows, cfg.top_n)
+    print_correlations(rows)
+    print_binned_summary(rows)
 
 
 if __name__ == '__main__':

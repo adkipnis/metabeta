@@ -7,10 +7,10 @@ import pytest
 import torch
 from torch import distributions as D
 
-from metabeta.posthoc.evidence import tEvidence
+from metabeta.posthoc.evidence import t_evidence
 from metabeta.posthoc.importance import ImportanceSampler
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
-from metabeta.utils.dataloader import sliceBatch
+from metabeta.utils.dataloader import slice_batch
 from metabeta.utils.results import Proposal
 
 
@@ -86,7 +86,7 @@ def _posterior(data, lf, n_pool, n_post=4000):
         sampler = ImportanceSampler(data64, marginal=True)
     else:
         sampler = LaplaceImportanceSampler(data64, likelihood_family=lf)
-    ll, _ = sampler.unnormalizedPosterior(pool)
+    ll, _ = sampler.unnormalized_posterior(pool)
     pool.subset(torch.multinomial(torch.softmax(ll, -1), n_post, replacement=True))
     pool.data['global']['samples'] = pool.samples_g.float()
     return pool
@@ -97,7 +97,7 @@ def _mcse(res):
     return np.sqrt((1 / res['eff'] - 1) / res['S'])
 
 
-def _logEvidenceQuadrature(data) -> float:
+def _log_evidence_quadrature(data) -> float:
     """log p(y) of one Normal dataset with q = 1: β and the random intercepts integrate out in
     closed form, y | σ ~ N(Xν, X diag(τ²) Xᵀ + σ_rfx² Z Zᵀ + σ_eps² I); the two SDs on a
     log-scale grid (trapezoid; the integrand vanishes at both ends)."""
@@ -118,9 +118,9 @@ def _logEvidenceQuadrature(data) -> float:
     return (torch.logsumexp(torch.cat(log_terms), 0) + 2 * math.log(h)).item()
 
 
-def _tEvidence(data, post, lf, n_draws, seed):
+def _t_evidence(data, post, lf, n_draws, seed):
     torch.manual_seed(seed)  # the IS² inner draws
-    res = tEvidence(data, post, lf, n_draws, torch.Generator().manual_seed(seed))
+    res = t_evidence(data, post, lf, n_draws, torch.Generator().manual_seed(seed))
     return res | {'S': n_draws}
 
 
@@ -128,8 +128,8 @@ def test_t_evidence_matches_closed_form_gaussian():
     torch.manual_seed(0)
     data = _batch([(2, 1, 0.0)], m=4, n=5)
     post = _posterior(data, lf=0, n_pool=200_000)
-    res = _tEvidence(data, post, 0, 20_000, seed=1)
-    ref = _logEvidenceQuadrature(data)
+    res = _t_evidence(data, post, 0, 20_000, seed=1)
+    ref = _log_evidence_quadrature(data)
     assert res['k'][0] < 0.5
     assert abs(res['log_ev'][0] - ref) < 4 * _mcse(res)[0] + 1e-3, (res['log_ev'][0], ref)
 
@@ -147,9 +147,9 @@ def test_mixed_batch_matches_single_dataset_calls(lf, structures, m, n, n_pool):
     torch.manual_seed(0)
     data = _batch(structures, m, n, lf)
     post = _posterior(data, lf, n_pool)
-    mixed = _tEvidence(data, post, lf, 8000, seed=1)
+    mixed = _t_evidence(data, post, lf, 8000, seed=1)
     for j in range(len(structures)):
-        single = _tEvidence(sliceBatch(data, j, j + 1), post.slice_b(j, j + 1), lf, 8000, seed=2)
+        single = _t_evidence(slice_batch(data, j, j + 1), post.slice_b(j, j + 1), lf, 8000, seed=2)
         assert max(mixed['k'][j], single['k'][0]) < 0.7
         tol = 5 * math.hypot(_mcse(mixed)[j], _mcse(single)[0])
         assert abs(mixed['log_ev'][j] - single['log_ev'][0]) < tol, (j, mixed, single)
@@ -165,7 +165,7 @@ def test_raw_scale_jacobian(lf):
     res = {}
     for sd_y in (1.0, 2.5):
         data['sd_y'] = torch.full((1,), sd_y)
-        res[sd_y] = _tEvidence(data, post, lf, 2000, seed=1)
+        res[sd_y] = _t_evidence(data, post, lf, 2000, seed=1)
     shift = -30 * math.log(2.5) if lf == 0 else 0.0
     assert res[2.5]['log_ev'][0] - res[1.0]['log_ev'][0] == pytest.approx(shift, abs=1e-9)
     assert np.array_equal(res[2.5]['k'], res[1.0]['k'])

@@ -5,13 +5,13 @@ from matplotlib.axes import Axes
 
 from metabeta.utils.evaluation import (
     EvaluationSummary,
-    dictMean,
+    dict_mean,
 )
-from metabeta.utils.plot import DPI, paramColors, savePlot, niceify
-from metabeta.utils.results import getNames, getCorrRfxNames, Proposal
+from metabeta.utils.plot import DPI, param_colors, save_plot, niceify
+from metabeta.utils.results import get_names, get_corr_rfx_names, Proposal
 
 
-def _plotCoverage(
+def _plot_coverage(
     ax: Axes,
     cvrg: dict[float, dict[str, torch.Tensor]],
     names: list[str],
@@ -36,7 +36,7 @@ def _plotCoverage(
     nominal = [int(100.0 * (1.0 - alpha)) for alpha in cvrg]
 
     # plot coverage per parameter
-    colors = paramColors(names)
+    colors = param_colors(names)
     for i, values in enumerate(matrix):
         coverage_i = 100.0 * values
         ax.plot(
@@ -77,7 +77,7 @@ def _plotCoverage(
     niceify(ax, info)
 
 
-def plotCoverage(
+def plot_coverage(
     summaries: EvaluationSummary | list[EvaluationSummary],
     proposals: Proposal | list[Proposal],
     labels: list[str] | None = None,
@@ -98,16 +98,16 @@ def plotCoverage(
 
     for i, (summary, proposal, label) in enumerate(zip(summaries, proposals, labels)):
         names = (
-            getNames('ffx', proposal.d)
-            + getNames('sigmas', proposal.q, has_sigma_eps=proposal.has_sigma_eps)
-            + (getCorrRfxNames(proposal.q) if show_corr_rfx and proposal.d_corr > 0 else [])
-            + getNames('rfx', proposal.q)
+            get_names('ffx', proposal.d)
+            + get_names('sigmas', proposal.q, has_sigma_eps=proposal.has_sigma_eps)
+            + (get_corr_rfx_names(proposal.q) if show_corr_rfx and proposal.d_corr > 0 else [])
+            + get_names('rfx', proposal.q)
         )
         stats = {
-            'ECE': 100 * dictMean(summary.aggregated.ece),
-            'EACE': 100 * dictMean(summary.aggregated.eace),
+            'ECE': 100 * dict_mean(summary.aggregated.ece),
+            'EACE': 100 * dict_mean(summary.aggregated.eace),
         }
-        _plotCoverage(
+        _plot_coverage(
             axs[i],
             summary.aggregated.coverage,
             names,
@@ -124,7 +124,7 @@ def plotCoverage(
     # store
     saved_path = None
     if plot_dir is not None:
-        saved_path = savePlot(plot_dir, 'coverage', epoch=epoch)
+        saved_path = save_plot(plot_dir, 'coverage', epoch=epoch)
     if show:
         plt.show()
     plt.close(fig)

@@ -5,14 +5,14 @@ Step 1 (--stages mcse): for every NUTS-converged Normal-slope prior of the slope
 and the MCSE of the key-effect median on both sides (arviz ess / mcse(method='median')), from the
 4 IMH chains x 1000 draws of the cached MB run (at points where the IMH ESS gate ran the local
 moves: their 500 chains x 8 records) and the 4 chains x 2000 draws of the NUTS reference (level 2
-of the ladder, REFERENCE_TAG).  All store their draws chain-major: MetropolisSampler._runChains
-reshapes (b, C, T_post) -> (b, C*T_post), _localMoves flattens (b, C, n_rec),
-utils/pymc.extractSingle flattens (chains, draws).  z = |med_MB - med_NUTS| / sqrt(mcse_MB^2 +
+of the ladder, REFERENCE_TAG).  All store their draws chain-major: MetropolisSampler._run_chains
+reshapes (b, C, T_post) -> (b, C*T_post), _local_moves flattens (b, C, n_rec),
+utils/pymc.extract_single flattens (chains, draws).  z = |med_MB - med_NUTS| / sqrt(mcse_MB^2 +
 mcse_NUTS^2).
 
 Step 2 (--stages rerun --seed S): MB (flow + IMH) again on the Mac CPU for the Normal-slope blocks,
 the same batched MetaBeta.sample calls as prior_sensitivity.py's mb stage (one call per (ffx family,
-SD family) block, setSeed before each call, so dropping the Student-t blocks changes nothing); keeps
+SD family) block, set_seed before each call, so dropping the Student-t blocks changes nothing); keeps
 the key-effect draws in mcse_cpu_seed{S}_key.pt.  --stages spread compares the GPU run (seed 0) with
 the reruns.
 
@@ -31,11 +31,11 @@ import numpy as np
 import pandas as pd
 import torch
 
-from metabeta.utils.api import parseFormula
+from metabeta.utils.api import parse_formula
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
 from metabeta.utils.fits import REFERENCE_TAG
 from metabeta.utils.posterior_eval import MOVES_RW
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 
 # sibling experiment script (this directory is sys.path[0] at run time)
 from prior_sensitivity import (
@@ -66,17 +66,17 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def dataDir(name: str) -> Path:
+def data_dir(name: str) -> Path:
     return DATA_DIR / f'e2-{name}-{RFX}'
 
 
-def nutsKey(name: str, point: int, ki: int) -> np.ndarray:
+def nuts_key(name: str, point: int, ki: int) -> np.ndarray:
     """Key-effect draws (chain-major) of the NUTS reference at one grid point."""
-    with np.load(dataDir(name) / 'fits' / f'test_{REFERENCE_TAG}_{point:03d}.npz') as f:
+    with np.load(data_dir(name) / 'fits' / f'test_{REFERENCE_TAG}_{point:03d}.npz') as f:
         return f[f'{REFERENCE_TAG}_ffx'][ki]
 
 
-def chainStats(x: np.ndarray, chains: int = CHAINS) -> tuple[float, float, float]:
+def chain_stats(x: np.ndarray, chains: int = CHAINS) -> tuple[float, float, float]:
     """(median, ESS, MCSE of the median) of chain-major draws (chains*T,)."""
     ch = x.reshape(chains, -1)
     return (
@@ -95,20 +95,20 @@ class McseCheck:
     def __init__(self, cfg: argparse.Namespace) -> None:
         self.cfg = cfg
 
-    def keyIndex(self, name: str) -> int:
-        terms = list(parseFormula(DATASETS[name]['formula'][RFX]).fixed_terms)
+    def key_index(self, name: str) -> int:
+        terms = list(parse_formula(DATASETS[name]['formula'][RFX]).fixed_terms)
         return 1 + terms.index(DATASETS[name]['key'])
 
     def mcse(self) -> pd.DataFrame:
         rows = []
         for name in NAMES:
-            ki = self.keyIndex(name)
+            ki = self.key_index(name)
             df = pd.read_csv(RESULTS_DIR / f'prior_sensitivity_{RFX}_{name}.csv')
             df = df[df.ffx_family == 'normal']
             nuts = df[df.method == 'NUTS'].set_index('point')
             mbrow = df[df.method == 'MB'].set_index('point')
             conv = nuts.index[nuts.nuts_converged.astype(bool)]
-            mb = torch.load(dataDir(name) / 'mb_cuda.pt', weights_only=False)
+            mb = torch.load(data_dir(name) / 'mb_cuda.pt', weights_only=False)
             for block in mb['blocks']:
                 g = block['MB']['data']['global']['samples']  # (B, 4000, D_g)
                 moved = block['MB']['moved']
@@ -116,10 +116,10 @@ class McseCheck:
                     if point not in conv:
                         continue
                     x_mb = g[j, :, ki].numpy()
-                    x_nuts = nutsKey(name, point, ki)
-                    n_ch = MOVES_RW.chainCount(len(x_mb)) if moved[j] else CHAINS
-                    med_m, ess_m, mcse_m = chainStats(x_mb, n_ch)
-                    med_n, ess_n, mcse_n = chainStats(x_nuts)
+                    x_nuts = nuts_key(name, point, ki)
+                    n_ch = MOVES_RW.chain_count(len(x_mb)) if moved[j] else CHAINS
+                    med_m, ess_m, mcse_m = chain_stats(x_mb, n_ch)
+                    med_n, ess_n, mcse_n = chain_stats(x_nuts)
                     r = mbrow.loc[point]
                     sd_n = x_nuts.std()
                     rows.append({
@@ -146,7 +146,7 @@ class McseCheck:
 
         ps = PriorSensitivity(argparse.Namespace(datasets=list(NAMES), rfx=RFX))
         for name in NAMES:
-            ki, meta = self.keyIndex(name), ps.meta[name]
+            ki, meta = self.key_index(name), ps.meta[name]
             api = MetaBeta.from_pretrained(
                 LIKELIHOOD_FAMILIES[meta['lf']], device='cpu', batch_size=None
             )
@@ -155,7 +155,7 @@ class McseCheck:
                 if block.ffx_family.iloc[0] != 'normal':
                     continue
                 priors = {f'p{i:03d}': ps.prior(name, point) for i, point in block.iterrows()}
-                setSeed(self.cfg.seed)
+                set_seed(self.cfg.seed)
                 t0 = time.perf_counter()
                 res = api.sample(
                     ps.data[name],
@@ -174,15 +174,15 @@ class McseCheck:
                     f'{name} {block.sigma_family.iloc[0]} seed {self.cfg.seed}: {blocks[-1]["wall_s"]:.1f} s',
                     flush=True,
                 )
-            torch.save(blocks, dataDir(name) / f'mcse_cpu_seed{self.cfg.seed}_key.pt')
+            torch.save(blocks, data_dir(name) / f'mcse_cpu_seed{self.cfg.seed}_key.pt')
 
     def spread(self) -> pd.DataFrame:
         """Key-effect median, E2 flag and IMH acceptance of the GPU run (seed 0) and the CPU reruns."""
         base = pd.read_csv(RESULTS_DIR / 'prior_sensitivity_mcse.csv')
         rows = []
         for name in NAMES:
-            ki = self.keyIndex(name)
-            mb = torch.load(dataDir(name) / 'mb_cuda.pt', weights_only=False)
+            ki = self.key_index(name)
+            mb = torch.load(data_dir(name) / 'mb_cuda.pt', weights_only=False)
             runs = {0: {}}  # seed -> point -> (key draws, acceptance)
             for block in mb['blocks']:
                 for j, p in enumerate(block['points']):
@@ -193,12 +193,12 @@ class McseCheck:
             for seed in self.cfg.reruns:
                 runs[seed] = {}
                 for block in torch.load(
-                    dataDir(name) / f'mcse_cpu_seed{seed}_key.pt', weights_only=False
+                    data_dir(name) / f'mcse_cpu_seed{seed}_key.pt', weights_only=False
                 ):
                     for j, p in enumerate(block['points']):
                         runs[seed][int(p)] = (block['key'][j].numpy(), block['accept_rate'][j])
             for point in base.point[base.dataset == name]:
-                x_n = nutsKey(name, point, ki)
+                x_n = nuts_key(name, point, ki)
                 width = lambda x: np.quantile(x, 0.95) - np.quantile(x, 0.05)
                 row = {'dataset': name, 'point': int(point)}
                 meds = []

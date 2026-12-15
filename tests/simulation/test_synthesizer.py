@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from metabeta.simulation import Synthesizer, Scammer
-from metabeta.utils.sampling import sampleCounts
+from metabeta.utils.sampling import sample_counts
 
 
 def test_sample_shapes_and_intercept_and_groups():
@@ -50,11 +50,11 @@ def test_no_correlation_when_disabled():
 
 
 def test_induce_correlation_preserves_marginals():
-    """_induceCorrelation should preserve per-column mean/std of continuous columns.
+    """_induce_correlation should preserve per-column mean/std of continuous columns.
 
     We monkeypatch:
-    - checkContinuous: treat all columns as continuous
-    - wishartCorrelation: return a fixed correlation matrix
+    - check_continuous: treat all columns as continuous
+    - wishart_correlation: return a fixed correlation matrix
     This makes the test deterministic and focused on the transform logic.
     """
     rng = np.random.default_rng(42)
@@ -64,7 +64,7 @@ def test_induce_correlation_preserves_marginals():
     x = rng.normal(size=(n, d))
     x_copy = x.copy()
 
-    out = s._induceCorrelation(x)
+    out = s._induce_correlation(x)
     assert out.shape == x.shape
 
     # Should not modify the input array in-place (implementation uses copy)
@@ -99,19 +99,19 @@ def test_sample_returns_float_matrix_and_int_groups():
 
 
 # ---------------------------------------------------------------------------
-# sampleCounts
+# sample_counts
 # ---------------------------------------------------------------------------
 
 
 def test_sample_counts_rejects_n_less_than_m():
     rng = np.random.default_rng(0)
     with pytest.raises(AssertionError, match='n .* must be >= m'):
-        sampleCounts(rng, n=3, m=10)
+        sample_counts(rng, n=3, m=10)
 
 
 def test_sample_counts_basic():
     rng = np.random.default_rng(42)
-    ns = sampleCounts(rng, n=100, m=5)
+    ns = sample_counts(rng, n=100, m=5)
     assert ns.sum() == 100
     assert len(ns) == 5
     assert (ns >= 1).all()

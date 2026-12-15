@@ -22,17 +22,17 @@ import torch
 from scipy.stats import spearmanr
 
 from metabeta.evaluation.evaluate import Evaluator
-from metabeta.evaluation.evaluate import setup as evaluatorSetup
-from metabeta.evaluation.intervals import ALPHAS, getCredibleInterval
-from metabeta.evaluation.point import getPointEstimates
+from metabeta.evaluation.evaluate import setup as evaluator_setup
+from metabeta.evaluation.intervals import ALPHAS, get_credible_interval
+from metabeta.evaluation.point import get_point_estimates
 from metabeta.evaluation.predictive import (
-    getPosteriorPredictive,
-    psisLooNLL,
+    get_posterior_predictive,
+    psis_loo_nll,
 )
-from metabeta.utils.dataloader import toDevice
-from metabeta.utils.evaluation import Proposal, getMasks
+from metabeta.utils.dataloader import to_device
+from metabeta.utils.evaluation import Proposal, get_masks
 from metabeta.analytical.fit import glmm
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.preprocessing import rescale_data
 
 SEP = '=' * 80
 THIN = '-' * 60
@@ -82,8 +82,8 @@ def _section(title: str) -> None:
 # ─── Per-dataset NRMSE ───────────────────────────────────────────────────────
 
 
-def _maskedStd(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    """Per-last-dim std across all other dims, matching maskedStd in point.py."""
+def _masked_std(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Per-last-dim std across all other dims, matching masked_std in point.py."""
     dims = tuple(range(x.dim() - 1))
     n = mask.float().sum(dims).clamp_min(1.0)
     mean = (x * mask.float()).sum(dims) / n
@@ -91,13 +91,13 @@ def _maskedStd(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return (sq_diff.sum(dims) / n).clamp_min(0.0).sqrt()
 
 
-def perDatasetNRMSE(
+def per_dataset_nrmse(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
 ) -> dict[str, np.ndarray]:
     """Per-dataset NRMSE for each parameter group.
 
-    Uses the same per-last-dimension normalization as getRMSE in point.py:
+    Uses the same per-last-dimension normalization as get_rmse in point.py:
     std_d is computed across all B datasets for each parameter dimension d
     separately.  Avoids division-by-zero for scalar parameters (q=1, d=1)
     because the std is across datasets, not within a single dataset.
@@ -111,8 +111,8 @@ def perDatasetNRMSE(
 
     Returns {param_key: (B,) float32 array}.
     """
-    est = getPointEstimates(proposal, 'mean')
-    masks = getMasks(data, proposal.has_sigma_eps)
+    est = get_point_estimates(proposal, 'mean')
+    masks = get_masks(data, proposal.has_sigma_eps)
     out: dict[str, np.ndarray] = {}
 
     for key, est_k in est.items():
@@ -130,8 +130,8 @@ def perDatasetNRMSE(
 
         if key == 'rfx':
             mask_mq = masks['rfx']  # (B, m, q)
-            # per-q std across (B, m) - same as getRMSE's maskedStd with dims=(0,1)
-            std_per_q = _maskedStd(gt, mask_mq).clamp_min(1e-8)     # (q,)
+            # per-q std across (B, m) - same as get_rmse's masked_std with dims=(0,1)
+            std_per_q = _masked_std(gt, mask_mq).clamp_min(1e-8)     # (q,)
             mask_f = mask_mq.float()
             n_act = mask_f.sum(dim=(1, 2)).clamp_min(1.0)            # (B,)
             se_normed = se / std_per_q.square()                       # (B, m, q)
@@ -140,15 +140,15 @@ def perDatasetNRMSE(
 
         elif mask is not None:
             mask_f = mask.float()
-            # per-dim std across B - same as getRMSE's maskedStd with dims=(0,)
-            std_per_dim = _maskedStd(gt, mask_f).clamp_min(1e-8)    # (d,) or (q,)
+            # per-dim std across B - same as get_rmse's masked_std with dims=(0,)
+            std_per_dim = _masked_std(gt, mask_f).clamp_min(1e-8)    # (d,) or (q,)
             n_act = mask_f.sum(-1).clamp_min(1.0)                    # (B,)
             se_normed = se / std_per_dim.square()                     # (B, d)
             mse_normed_b = (se_normed * mask_f).sum(-1) / n_act      # (B,)
             out[key] = mse_normed_b.sqrt().numpy()
 
         else:
-            # sigma_eps - std across B, same as getRMSE's gt.std(0, unbiased=False)
+            # sigma_eps - std across B, same as get_rmse's gt.std(0, unbiased=False)
             mse_b = se.squeeze(-1)                                    # (B,)
             norm = float(gt.squeeze(-1).std(unbiased=False).clamp_min(1e-8))
             out[key] = (mse_b.sqrt() / norm).numpy()
@@ -156,7 +156,7 @@ def perDatasetNRMSE(
     return out
 
 
-def combinedNRMSE(nrmse: dict[str, np.ndarray], exclude: tuple[str, ...] = ('rfx',)) -> np.ndarray:
+def combined_nrmse(nrmse: dict[str, np.ndarray], exclude: tuple[str, ...] = ('rfx',)) -> np.ndarray:
     """Per-dataset NRMSE averaged over all global parameter groups."""
     arrs = [v for k, v in nrmse.items() if k not in exclude]
     return np.stack(arrs).mean(0) if arrs else np.zeros(1)
@@ -165,7 +165,7 @@ def combinedNRMSE(nrmse: dict[str, np.ndarray], exclude: tuple[str, ...] = ('rfx
 # ─── Per-dataset coverage error ───────────────────────────────────────────────
 
 
-def perDatasetCoverageError(
+def per_dataset_coverage_error(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
     alphas: list[float] = ALPHAS,
@@ -174,12 +174,12 @@ def perDatasetCoverageError(
 
     Returns {param_key: (B,) float32 array}.
     """
-    masks = getMasks(data, proposal.has_sigma_eps)
+    masks = get_masks(data, proposal.has_sigma_eps)
     acc: dict[str, list[np.ndarray]] = {}
 
     for alpha in alphas:
         nominal = 1.0 - alpha
-        ci_dict = getCredibleInterval(proposal, alpha)
+        ci_dict = get_credible_interval(proposal, alpha)
 
         for key, ci in ci_dict.items():
             if key == 'corr_rfx':
@@ -217,27 +217,27 @@ def perDatasetCoverageError(
 # ─── Per-dataset LOO-NLL ──────────────────────────────────────────────────────
 
 
-def perDatasetLooNLL(
+def per_dataset_loo_nll(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
     likelihood_family: int,
 ) -> np.ndarray:
     """PSIS-LOO NLL per dataset. Returns (B,) float32 array."""
-    pp = getPosteriorPredictive(proposal, data, likelihood_family)
-    loo_nll, _ = psisLooNLL(pp, data, w=proposal.weights)
+    pp = get_posterior_predictive(proposal, data, likelihood_family)
+    loo_nll, _ = psis_loo_nll(pp, data, w=proposal.weights)
     return loo_nll.numpy()
 
 
 # ─── Coverage calibration table ───────────────────────────────────────────────
 
 
-def printCoverageCalibration(
+def print_coverage_calibration(
     proposals: dict[str, Proposal],
     data: dict[str, torch.Tensor],
 ) -> None:
     """Print overall empirical coverage at each alpha level for all methods."""
     _section('COVERAGE CALIBRATION BY ALPHA LEVEL  (empirical vs nominal)')
-    masks = getMasks(data)
+    masks = get_masks(data)
     header = f'  {"alpha":>6}  {"nominal":>8}'
     for label in proposals:
         header += f'  {label + "_cov":>10}  {label + "_ECE":>8}'
@@ -248,7 +248,7 @@ def printCoverageCalibration(
         nominal = 1.0 - alpha
         row = f'  {alpha:6.2f}  {nominal:8.4f}'
         for label, proposal in proposals.items():
-            ci_dict = getCredibleInterval(proposal, alpha)
+            ci_dict = get_credible_interval(proposal, alpha)
             covs: list[float] = []
             for key, ci in ci_dict.items():
                 if key == 'corr_rfx':
@@ -277,7 +277,7 @@ def printCoverageCalibration(
 # ─── GLMM diagnostics ────────────────────────────────────────────────────────
 
 
-def runGLMMDiagnostics(
+def run_glmm_diagnostics(
     data: dict[str, torch.Tensor],
     likelihood_family: int,
 ) -> dict[str, np.ndarray] | None:
@@ -288,7 +288,7 @@ def runGLMMDiagnostics(
 
     Returns a dict of per-dataset (B,) arrays, or None if tensors are missing.
 
-    Per-dataset NRMSE metrics (same normalisation as perDatasetNRMSE):
+    Per-dataset NRMSE metrics (same normalisation as per_dataset_nrmse):
       glmm_ffx_nrmse      - GLMM beta vs true ffx
       glmm_sigma_nrmse    - GLMM sigma_rfx vs true
       glmm_blup_nrmse     - BLUPs vs true rfx
@@ -334,7 +334,7 @@ def runGLMMDiagnostics(
     beta_est = result['beta_est'].cpu()      # (B, d)
     gt_ffx = data['ffx']                   # (B, d)
     mask_d = data['mask_d']
-    std_d = _maskedStd(gt_ffx, mask_d).clamp_min(1e-8)        # (d,)
+    std_d = _masked_std(gt_ffx, mask_d).clamp_min(1e-8)        # (d,)
     mask_f_d = mask_d.float()
     n_d = mask_f_d.sum(-1).clamp_min(1.0)                   # (B,)
     se_normed = (beta_est - gt_ffx).square() / std_d.square()    # (B, d)
@@ -344,7 +344,7 @@ def runGLMMDiagnostics(
     sigma_est = result['sigma_rfx_est'].cpu()  # (B, q)
     gt_sigma = data['sigma_rfx']               # (B, q)
     mask_q = data['mask_q']
-    std_q = _maskedStd(gt_sigma, mask_q).clamp_min(1e-8)     # (q,)
+    std_q = _masked_std(gt_sigma, mask_q).clamp_min(1e-8)     # (q,)
     mask_f_q = mask_q.float()
     n_q = mask_f_q.sum(-1).clamp_min(1.0)                  # (B,)
     se_normed = (sigma_est - gt_sigma).square() / std_q.square()
@@ -354,7 +354,7 @@ def runGLMMDiagnostics(
     blup_est = result['blup_est'].cpu()   # (B, m, q)
     gt_rfx = data['rfx']                # (B, m, q)
     mask_mq = data['mask_mq']
-    std_mq = _maskedStd(gt_rfx, mask_mq).clamp_min(1e-8)      # (q,)
+    std_mq = _masked_std(gt_rfx, mask_mq).clamp_min(1e-8)      # (q,)
     mask_f_mq = mask_mq.float()
     n_mq = mask_f_mq.sum(dim=(1, 2)).clamp_min(1.0)         # (B,)
     blup_err = blup_est - gt_rfx
@@ -374,7 +374,7 @@ def runGLMMDiagnostics(
         norm_eps = float(gt_seps.std(unbiased=False).clamp_min(1e-8))
         diag['glmm_seps_nrmse'] = (seps_est - gt_seps).abs().div(norm_eps).numpy()
 
-    # ── Combined NRMSE for ranking (global params only, matching combinedNRMSE) ─
+    # ── Combined NRMSE for ranking (global params only, matching combined_nrmse) ─
     combined_keys = ['glmm_ffx_nrmse', 'glmm_sigma_nrmse']
     if 'glmm_seps_nrmse' in diag:
         combined_keys.append('glmm_seps_nrmse')
@@ -392,7 +392,7 @@ def runGLMMDiagnostics(
 # ─── Dataset property extraction ─────────────────────────────────────────────
 
 
-def datasetProperties(data: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
+def dataset_properties(data: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
     """Extract per-dataset structural properties useful for failure analysis."""
     mask_m = data['mask_m'].numpy().astype(bool)
     ns = data['ns'].numpy()
@@ -431,7 +431,7 @@ def datasetProperties(data: dict[str, torch.Tensor]) -> dict[str, np.ndarray]:
 # ─── Report sections ──────────────────────────────────────────────────────────
 
 
-def printDistributions(
+def print_distributions(
     nrmse_all: dict[str, dict[str, np.ndarray]],
     cov_err_all: dict[str, dict[str, np.ndarray]],
     loo_nll_all: dict[str, np.ndarray],
@@ -449,7 +449,7 @@ def printDistributions(
         _dist(loo_nll_all[label], 'LOO-NLL')
 
 
-def printHeadToHead(
+def print_head_to_head(
     nrmse_mb: dict[str, np.ndarray],
     nrmse_ref: dict[str, np.ndarray],
     loo_mb: np.ndarray,
@@ -473,14 +473,14 @@ def printHeadToHead(
     print(f'    ↳ MB > {ref_label}: {float((loo_ratio[ok] > 1.0).mean()):.1%} of datasets')
 
 
-def printHeadToHeadSection(
+def print_head_to_head_section(
     nrmse_all: dict[str, dict[str, np.ndarray]],
     loo_nll_all: dict[str, np.ndarray],
 ) -> None:
     _section('HEAD-TO-HEAD: MB vs NUTS, ADVI and PF')
     for other in ('NUTS', 'ADVI', 'PF'):
         if other in nrmse_all:
-            printHeadToHead(
+            print_head_to_head(
                 nrmse_all['MB'],
                 nrmse_all[other],
                 loo_nll_all['MB'],
@@ -489,7 +489,7 @@ def printHeadToHeadSection(
             )
 
 
-def printFailureAnalysis(
+def print_failure_analysis(
     combined_mb: np.ndarray,
     combined_nuts: np.ndarray | None,
     props: dict[str, np.ndarray],
@@ -580,7 +580,7 @@ def printFailureAnalysis(
         print(row)
 
 
-def printGLMMSection(
+def print_glmm_section(
     glmm_diag: dict[str, np.ndarray],
     nrmse_all: dict[str, dict[str, np.ndarray]],
     combined_mb: np.ndarray,
@@ -658,7 +658,7 @@ def printGLMMSection(
     print(f'    ↳ gap > 0 on {frac_positive:.1%} of datasets')
 
 
-def printPropertyCorrelations(
+def print_property_correlations(
     props: dict[str, np.ndarray],
     nrmse_mb: dict[str, np.ndarray],
     combined_mb: np.ndarray,
@@ -686,14 +686,14 @@ def printPropertyCorrelations(
 
 
 def main() -> None:
-    cfg = evaluatorSetup()
+    cfg = evaluator_setup()
     cfg.plot = False
     cfg.save_tables = False
 
     ev = Evaluator(cfg)
     lf = cfg.likelihood_family
     fits = ('nuts', 'advi1', 'pathfinder1')
-    full_batch = ev._getDataLoader('test', fits=fits)[0].fullBatch()
+    full_batch = ev._get_data_loader('test', fits=fits)[0].full_batch()
     B = full_batch['ffx'].shape[0]
 
     print(SEP)
@@ -703,7 +703,7 @@ def main() -> None:
 
     # ── Sample / load proposals ───────────────────────────────────────────────
     print('\nSampling MB proposals...')
-    proposal_mb = ev.sampleMinibatched(ev.dl_test, 'MB')
+    proposal_mb = ev.sample_minibatched(ev.dl_test, 'MB')
 
     print('Loading NUTS, ADVI and PF proposals...')
     proposals = {'MB': proposal_mb}
@@ -711,9 +711,9 @@ def main() -> None:
         proposals[label] = ev._fit2proposal(full_batch, prefix=tag)
 
     # CPU + optional rescaling
-    data = toDevice(full_batch, 'cpu')
+    data = to_device(full_batch, 'cpu')
     if cfg.rescale:
-        data = rescaleData(data)
+        data = rescale_data(data)
     for p in proposals.values():
         p.to('cpu')
 
@@ -724,28 +724,28 @@ def main() -> None:
     loo_nll_all: dict[str, np.ndarray] = {}
 
     for label, proposal in proposals.items():
-        nrmse_all[label] = perDatasetNRMSE(proposal, data)
-        cov_err_all[label] = perDatasetCoverageError(proposal, data)
-        loo_nll_all[label] = perDatasetLooNLL(proposal, data, lf)
+        nrmse_all[label] = per_dataset_nrmse(proposal, data)
+        cov_err_all[label] = per_dataset_coverage_error(proposal, data)
+        loo_nll_all[label] = per_dataset_loo_nll(proposal, data, lf)
 
-    combined_mb = combinedNRMSE(nrmse_all['MB'])
-    combined_nuts = combinedNRMSE(nrmse_all['NUTS']) if 'NUTS' in nrmse_all else None
+    combined_mb = combined_nrmse(nrmse_all['MB'])
+    combined_nuts = combined_nrmse(nrmse_all['NUTS']) if 'NUTS' in nrmse_all else None
 
     # ── Dataset properties and GLMM diagnostics ───────────────────────────────
-    props = datasetProperties(data)
+    props = dataset_properties(data)
 
     print('Running GLMM diagnostics...')
-    glmm_diag = runGLMMDiagnostics(data, lf)
+    glmm_diag = run_glmm_diagnostics(data, lf)
 
     # ── Report ────────────────────────────────────────────────────────────────
 
-    printDistributions(nrmse_all, cov_err_all, loo_nll_all)
+    print_distributions(nrmse_all, cov_err_all, loo_nll_all)
 
-    printHeadToHeadSection(nrmse_all, loo_nll_all)
+    print_head_to_head_section(nrmse_all, loo_nll_all)
 
-    printCoverageCalibration(proposals, data)
+    print_coverage_calibration(proposals, data)
 
-    printFailureAnalysis(
+    print_failure_analysis(
         combined_mb,
         combined_nuts,
         props,
@@ -755,9 +755,9 @@ def main() -> None:
     )
 
     if glmm_diag is not None:
-        printGLMMSection(glmm_diag, nrmse_all, combined_mb, combined_nuts)
+        print_glmm_section(glmm_diag, nrmse_all, combined_mb, combined_nuts)
 
-    printPropertyCorrelations(props, nrmse_all['MB'], combined_mb, glmm_diag)
+    print_property_correlations(props, nrmse_all['MB'], combined_mb, glmm_diag)
 
     print()
     print(SEP)

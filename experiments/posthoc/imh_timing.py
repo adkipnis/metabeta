@@ -1,7 +1,7 @@
 """Wall-clock latency of the GLMM IMH refinements per dataset: imhLaplace vs imhPM (pseudo-marginal,
 IS² weights, rfx refresh), on one device.
 
-Per (family, size): one flow pool per dataset (local flow skipped, as runIMH does), then the
+Per (family, size): one flow pool per dataset (local flow skipped, as run_imh does), then the
 refinements interleaved on the same pool; the first dataset is an untimed warm-up and
 every timed region is synchronised on the device. Run on an otherwise idle machine.
 
@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 import torch
 
-from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experimentResultsPath
+from metabeta.utils.experiments import DATA_DIR, REPO_ROOT, experiment_results_path
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
@@ -26,7 +26,7 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 from metabeta.models.approximator import Approximator  # noqa: E402
 from metabeta.posthoc.metropolis import IS2_N_INNER, MetropolisSampler  # noqa: E402
 from metabeta.utils.config import ApproximatorConfig  # noqa: E402
-from metabeta.utils.dataloader import Collection, collateGrouped, toDevice  # noqa: E402
+from metabeta.utils.dataloader import Collection, collate_grouped, to_device  # noqa: E402
 
 FAMILIES = {'bernoulli': 1, 'poisson': 2}
 MODES = {'imhLaplace': dict(n_inner=0), 'imhPM': dict(n_inner=IS2_N_INNER)}
@@ -42,7 +42,7 @@ def setup() -> argparse.Namespace:
     p.add_argument('--prefix', default='latest', help='checkpoint prefix (latest = the checkpoint of the paper tables)')
     p.add_argument('--n-datasets', type=int, default=16, help='timed datasets per (family, size)')
     p.add_argument('--n-samples', type=int, default=4000, help='IMH pool size')
-    p.add_argument('--out-dir', type=Path, default=experimentResultsPath('evidence'))
+    p.add_argument('--out-dir', type=Path, default=experiment_results_path('evidence'))
     return p.parse_args()
 # fmt: on
 
@@ -73,7 +73,7 @@ class Timing:
         n_steps = self.args.n_samples // N_CHAINS
         rows = []
         for i in range(self.args.n_datasets + 1):  # dataset 0: warm-up
-            batch = toDevice(collateGrouped([col[i]]), self.device)
+            batch = to_device(collate_grouped([col[i]]), self.device)
             pool = model.estimate(batch, n_samples=N_CHAINS * n_steps, local=False)
             for mode, kwargs in MODES.items():
                 sampler = MetropolisSampler(

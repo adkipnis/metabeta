@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from metabeta.utils.evaluation import nutsChecks, nutsConverged
+from metabeta.utils.evaluation import nuts_checks, nuts_converged
 
 
 def _diag(prefix: str = 'nuts', **overrides) -> dict[str, np.ndarray]:
@@ -21,29 +21,29 @@ def _diag(prefix: str = 'nuts', **overrides) -> dict[str, np.ndarray]:
 
 
 def test_single_criterion_flags_each_failure():
-    np.testing.assert_array_equal(nutsConverged(_diag(), 'nuts'), [True, False, False, False])
+    np.testing.assert_array_equal(nuts_converged(_diag(), 'nuts'), [True, False, False, False])
 
 
 def test_level_two_tolerates_a_divergence_rate_of_one_permille():
     diag = _diag(level=np.full(4, 2), draws=np.full(4, 2000))  # 8000 draws, 1 divergence
-    np.testing.assert_array_equal(nutsConverged(diag, 'nuts'), [True, False, False, True])
+    np.testing.assert_array_equal(nuts_converged(diag, 'nuts'), [True, False, False, True])
     diag = _diag(level=np.full(4, 1), draws=np.full(4, 2000))
-    assert not nutsConverged(diag, 'nuts')[3]
+    assert not nuts_converged(diag, 'nuts')[3]
 
 
 def test_prefix_selects_the_level_file_keys():
     diag = _diag(prefix='nuts2', level=np.full(4, 2))  # 1/4000 divergences pass at level 2
-    assert nutsConverged(diag, prefix='nuts2').tolist() == [True, False, False, True]
+    assert nuts_converged(diag, prefix='nuts2').tolist() == [True, False, False, True]
 
 
 def test_collated_tensors_match_numpy():
     diag = _diag()
     batch = {k: torch.as_tensor(v, dtype=torch.float32) for k, v in diag.items()}
-    np.testing.assert_array_equal(nutsConverged(batch, 'nuts'), nutsConverged(diag, 'nuts'))
+    np.testing.assert_array_equal(nuts_converged(batch, 'nuts'), nuts_converged(diag, 'nuts'))
 
 
 def test_checks_name_the_failing_criterion():
-    checks = nutsChecks(_diag(), 'nuts')
+    checks = nuts_checks(_diag(), 'nuts')
     assert checks['rhat'].tolist() == [True, False, True, True]
     assert checks['ess_tail'].tolist() == [True, True, False, True]
     assert checks['divergences'].tolist() == [True, True, True, False]

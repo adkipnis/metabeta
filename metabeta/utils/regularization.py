@@ -7,15 +7,15 @@ THRESHOLD = 20.0
 EPS = 1e-12
 
 # exp/log
-def maskedExp(x: torch.Tensor) -> torch.Tensor:
+def masked_exp(x: torch.Tensor) -> torch.Tensor:
     return torch.where(x != 0, torch.exp(x), 0)
 
 
-def maskedLog(x: torch.Tensor) -> torch.Tensor:
+def masked_log(x: torch.Tensor) -> torch.Tensor:
     return torch.where(x > 0, torch.log(x), 0)
 
 
-def logDetExp(x: torch.Tensor) -> torch.Tensor:
+def log_det_exp(x: torch.Tensor) -> torch.Tensor:
     """log |d exp(x)/dx| = x, masked for padded dims."""
     return torch.where(x != 0, x, torch.zeros_like(x))
 
@@ -25,7 +25,7 @@ def softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     return F.softplus(x, beta=beta, threshold=THRESHOLD)
 
 
-def inverseSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
+def inverse_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     bx = beta * x
     return torch.where(
         bx > THRESHOLD,
@@ -34,17 +34,17 @@ def inverseSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     )
 
 
-def maskedSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
+def masked_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     mask = x.ne(0).to(x.dtype)
     return softplus(x, beta=beta) * mask
 
 
-def maskedInverseSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
+def masked_inverse_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     mask = x.ne(0).to(x.device)
-    return inverseSoftplus(x, beta=beta) * mask
+    return inverse_softplus(x, beta=beta) * mask
 
 
-def logDetSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
+def log_det_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     """log |d softplus(x;beta)/dx| = log sigmoid(beta*x), masked for padded dims."""
     return torch.where(x != 0, F.logsigmoid(beta * x), torch.zeros_like(x))
 
@@ -52,42 +52,42 @@ def logDetSoftplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
 # constrainer
 
 
-def maskedSqrtSoftplus(x: torch.Tensor) -> torch.Tensor:
+def masked_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
     mask = x.ne(0).to(x.dtype)
     return softplus(x).sqrt() * mask
 
 
-def maskedInverseSqrtSoftplus(x: torch.Tensor) -> torch.Tensor:
+def masked_inverse_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
     mask = x.ne(0).to(x.device)
-    return inverseSoftplus(x.square()) * mask
+    return inverse_softplus(x.square()) * mask
 
 
-def logDetSqrtSoftplus(x: torch.Tensor) -> torch.Tensor:
+def log_det_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
     """log |d sqrt(softplus(x))/dx|, masked for padded dims."""
     sp = softplus(x).clamp_min(EPS)
     val = F.logsigmoid(x) - 0.5 * sp.log() - math.log(2)
     return torch.where(x != 0, val, torch.zeros_like(x))
 
 
-def getConstrainers(
+def get_constrainers(
     method: Literal['exp', 'softplus', 'softplus-sqrt'] = 'softplus',
 ):
     if method == 'exp':  # unbounded gradient; best when sigmas span orders of magnitude
-        return maskedExp, maskedLog, logDetExp
+        return masked_exp, masked_log, log_det_exp
     elif method == 'softplus':  # safe default; poor gradient for very small sigmas
-        return maskedSoftplus, maskedInverseSoftplus, logDetSoftplus
+        return masked_softplus, masked_inverse_softplus, log_det_softplus
     elif method == 'softplus-sqrt':  # compressed upper range; good for sigmas in [0.05, 3]
-        return maskedSqrtSoftplus, maskedInverseSqrtSoftplus, logDetSqrtSoftplus
+        return masked_sqrt_softplus, masked_inverse_sqrt_softplus, log_det_sqrt_softplus
     raise ValueError(f'unknown constrainer method: {method}')
 
 
 # correlation parameterization (LKJCholesky partial-correlation encoding)
 
 
-def corrToUnconstrained(corr: torch.Tensor) -> torch.Tensor:
+def corr_to_unconstrained(corr: torch.Tensor) -> torch.Tensor:
     """Correlation matrix (..., q, q) -> unconstrained vector (..., q*(q-1)//2).
 
-    Identity correlation maps to zero. Inverse: unconstrainedToCholesky.
+    Identity correlation maps to zero. Inverse: unconstrained_to_cholesky.
     """
     q = corr.shape[-1]
     if q == 1:
@@ -103,16 +103,16 @@ def corrToUnconstrained(corr: torch.Tensor) -> torch.Tensor:
     return torch.cat(z_parts, dim=-1)
 
 
-def corrToLower(corr: torch.Tensor) -> torch.Tensor:
+def corr_to_lower(corr: torch.Tensor) -> torch.Tensor:
     """Correlation matrix (..., q, q) -> lower-triangle values (..., q*(q-1)//2)."""
     q = corr.shape[-1]
     return torch.stack([corr[..., i, j] for i in range(q) for j in range(i)], dim=-1)
 
 
-def unconstrainedToCholesky(z: torch.Tensor, q: int) -> torch.Tensor:
+def unconstrained_to_cholesky(z: torch.Tensor, q: int) -> torch.Tensor:
     """Unconstrained vector (..., q*(q-1)//2) -> lower-triangular Cholesky (..., q, q).
 
-    Correlation matrix is L @ L.mT. Inverse of corrToUnconstrained.
+    Correlation matrix is L @ L.mT. Inverse of corr_to_unconstrained.
 
     Built with stack/cat only (no indexed in-place writes): writing rows into a
     shared `zeros` tensor via `L[..., i, j] = ...` bumps that tensor's autograd
@@ -141,7 +141,7 @@ def unconstrainedToCholesky(z: torch.Tensor, q: int) -> torch.Tensor:
     return torch.stack(rows, dim=-2)
 
 
-def corrLowerToCorr(r: torch.Tensor, q: int) -> torch.Tensor:
+def corr_lower_to_corr(r: torch.Tensor, q: int) -> torch.Tensor:
     """Lower-triangle values (..., d_corr) -> symmetric (..., q, q) correlation matrix."""
     batch = r.shape[:-1]
     corr = (
@@ -159,15 +159,15 @@ def corrLowerToCorr(r: torch.Tensor, q: int) -> torch.Tensor:
     return corr
 
 
-def corrLowerToUnconstrained(r: torch.Tensor, q: int) -> torch.Tensor:
+def corr_lower_to_unconstrained(r: torch.Tensor, q: int) -> torch.Tensor:
     """Lower-triangle correlation values (..., d_corr) -> unconstrained (..., d_corr)."""
-    return corrToUnconstrained(corrLowerToCorr(r, q))
+    return corr_to_unconstrained(corr_lower_to_corr(r, q))
 
 
-def logDetJacobianCorr(z: torch.Tensor, q: int) -> torch.Tensor:
-    """log |d corrToLower(L L^T) / dz| for the LKJ partial-correlation encoding.
+def log_det_jacobian_corr(z: torch.Tensor, q: int) -> torch.Tensor:
+    """log |d corr_to_lower(L L^T) / dz| for the LKJ partial-correlation encoding.
 
-    The Jacobian of z -> corrToLower(L(z) @ L(z)^T) is lower-triangular. The diagonal
+    The Jacobian of z -> corr_to_lower(L(z) @ L(z)^T) is lower-triangular. The diagonal
     entry for z_{i,j} (row i, column j of the Cholesky factor) equals
     sech²(z_{i,j}) × rem_{i,j} × L_{j,j}. Multiplying across all entries yields:
 
@@ -192,7 +192,7 @@ def logDetJacobianCorr(z: torch.Tensor, q: int) -> torch.Tensor:
 # global posterior coordinates: [ffx (d) | sigma_rfx (q) | sigma_eps | corr (d_corr)]
 
 
-def globalMask(
+def global_mask(
     data: dict[str, torch.Tensor], d: int, q: int, has_sigma_eps: bool, d_corr: int
 ) -> torch.Tensor:
     """(b, D_g) bool: the global dims each dataset has."""
@@ -207,34 +207,34 @@ def globalMask(
     return torch.cat(masks, dim=-1)
 
 
-def unconstrainGlobals(
+def unconstrain_globals(
     theta: torch.Tensor, d: int, q: int, has_sigma_eps: bool, d_corr: int
 ) -> torch.Tensor:
     """Constrained globals -> the flow's coordinates (inverse-softplus sigmas, partial-correlation
     z); padded sigmas (0) map to 0."""
     q_var = q + int(has_sigma_eps)
     u = theta.clone()
-    u[..., d : d + q_var] = maskedInverseSoftplus(theta[..., d : d + q_var])
+    u[..., d : d + q_var] = masked_inverse_softplus(theta[..., d : d + q_var])
     if d_corr > 0:
         r_corr = theta[..., d + q_var : d + q_var + d_corr]
-        u[..., d + q_var : d + q_var + d_corr] = corrLowerToUnconstrained(r_corr, q)
+        u[..., d + q_var : d + q_var + d_corr] = corr_lower_to_unconstrained(r_corr, q)
     return u
 
 
-def constrainGlobals(
+def constrain_globals(
     u: torch.Tensor,  # (b, s, D_g)
-    active: torch.Tensor,  # (b, D_g), globalMask
+    active: torch.Tensor,  # (b, D_g), global_mask
     d: int,
     q: int,
     has_sigma_eps: bool,
     d_corr: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Inverse of unconstrainGlobals and log |dθ/du|, (b, s, D_g) and (b, s).
+    """Inverse of unconstrain_globals and log |dθ/du|, (b, s, D_g) and (b, s).
 
     Padding comes from ``active``, not from u == 0 (the masked constrainers' rule): an active
     float32 draw lands on exactly 0 about once per few million draws, and would become sigma = 0
     with its Jacobian dropped. Padded sigmas map to 0; the corr term is the padded-q Jacobian
-    (logDetJacobianCorr), which priors re-expressed in these coordinates must use too.
+    (log_det_jacobian_corr), which priors re-expressed in these coordinates must use too.
     """
     q_var = q + int(has_sigma_eps)
     log_sigmas = u[..., d : d + q_var]
@@ -243,9 +243,9 @@ def constrainGlobals(
     ldj = (F.logsigmoid(log_sigmas) * active_sig).sum(-1)
     if d_corr > 0:
         z_corr = u[..., d + q_var : d + q_var + d_corr]
-        ldj = ldj + logDetJacobianCorr(z_corr, q)
-        L_corr = unconstrainedToCholesky(z_corr, q)
-        parts.append(corrToLower(L_corr @ L_corr.mT))
+        ldj = ldj + log_det_jacobian_corr(z_corr, q)
+        L_corr = unconstrained_to_cholesky(z_corr, q)
+        parts.append(corr_to_lower(L_corr @ L_corr.mT))
     return torch.cat(parts, dim=-1), ldj
 
 
@@ -267,34 +267,34 @@ if __name__ == '__main__':
 
     # softplus (beta=1)
     y = softplus(x)
-    z = inverseSoftplus(y)
+    z = inverse_softplus(y)
     assert torch.allclose(x, z, atol=1e-6), 'softplus not invertible'
 
     # softplus (beta=0.5)
     y = softplus(x, beta=WIDE_BETA)
-    z = inverseSoftplus(y, beta=WIDE_BETA)
+    z = inverse_softplus(y, beta=WIDE_BETA)
     assert torch.allclose(x, z, atol=1e-5), 'wide softplus not invertible'
 
     # masked softplus
     mask = torch.randint(0, 2, size=(64, 8)).bool()
     x[mask] = 0.0
-    y = maskedSoftplus(x)
-    z = maskedInverseSoftplus(y)
+    y = masked_softplus(x)
+    z = masked_inverse_softplus(y)
     assert torch.allclose(x, z, atol=1e-6), 'masked softplus not invertible'
 
     # masked wide softplus
-    y = maskedSoftplus(x, beta=WIDE_BETA)
-    z = maskedInverseSoftplus(y, beta=WIDE_BETA)
+    y = masked_softplus(x, beta=WIDE_BETA)
+    z = masked_inverse_softplus(y, beta=WIDE_BETA)
     assert torch.allclose(x, z, atol=1e-5), 'masked wide softplus not invertible'
 
     # masked sqrt softplus
-    y = maskedSqrtSoftplus(x)
-    z = maskedInverseSqrtSoftplus(y)
+    y = masked_sqrt_softplus(x)
+    z = masked_inverse_sqrt_softplus(y)
     assert torch.allclose(x, z, atol=1e-5), 'masked sqrt softplus not invertible'
 
     # masked log
-    y = maskedExp(x)
-    z = maskedLog(y)
+    y = masked_exp(x)
+    z = masked_log(y)
     assert torch.allclose(x, z, atol=1e-6), 'masked log not invertible'
 
     x = torch.arange(-100, 100, step=200 / 512)

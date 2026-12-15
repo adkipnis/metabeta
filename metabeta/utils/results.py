@@ -2,14 +2,14 @@ from typing import Literal, Sequence
 
 import torch
 
-from metabeta.utils.dataloader import toDevice
-from metabeta.utils.regularization import corrLowerToCorr
+from metabeta.utils.dataloader import to_device
+from metabeta.utils.regularization import corr_lower_to_corr
 
 Proposed = dict[str, dict[str, torch.Tensor]]
 Source = Literal['global', 'local']
 
 
-def getMasks(
+def get_masks(
     data: dict[str, torch.Tensor], has_sigma_eps: bool = True
 ) -> dict[str, torch.Tensor | None]:
     out = {}
@@ -25,7 +25,7 @@ def getMasks(
     return out
 
 
-def getNames(source: str, num: int, has_sigma_eps: bool = True) -> list[str]:
+def get_names(source: str, num: int, has_sigma_eps: bool = True) -> list[str]:
     if source == 'ffx':
         return [rf'$\beta_{{{i}}}$' for i in range(num)]
     elif source == 'sigmas':
@@ -39,27 +39,27 @@ def getNames(source: str, num: int, has_sigma_eps: bool = True) -> list[str]:
         raise ValueError(f'source {source} unknown.')
 
 
-def getCorrRfxNames(q: int) -> list[str]:
+def get_corr_rfx_names(q: int) -> list[str]:
     """Names for lower-triangle correlation pairs."""
     return [rf'$\rho_{{{j}{i}}}$' for i in range(q) for j in range(i)]
 
 
-def getAllNames(d: int, q: int, has_sigma_eps: bool = True) -> dict[str, list[str]]:
+def get_all_names(d: int, q: int, has_sigma_eps: bool = True) -> dict[str, list[str]]:
     return {
-        'ffx': getNames('ffx', d),
-        'sigmas': getNames('sigmas', q, has_sigma_eps),
-        'rfx': getNames('rfx', q),
+        'ffx': get_names('ffx', d),
+        'sigmas': get_names('sigmas', q, has_sigma_eps),
+        'rfx': get_names('rfx', q),
     }
 
 
-def joinSigmas(data: dict[str, torch.Tensor]) -> torch.Tensor:
+def join_sigmas(data: dict[str, torch.Tensor]) -> torch.Tensor:
     parts = [data['sigma_rfx']]
     if 'sigma_eps' in data:
         parts.append(data['sigma_eps'].unsqueeze(-1))
     return torch.cat(parts, dim=-1)
 
 
-def joinGlobals(data: dict[str, torch.Tensor]) -> torch.Tensor:
+def join_globals(data: dict[str, torch.Tensor]) -> torch.Tensor:
     parts = [data['ffx'], data['sigma_rfx']]
     if 'sigma_eps' in data:
         parts.append(data['sigma_eps'].unsqueeze(-1))
@@ -94,11 +94,11 @@ class Proposal:
         return f'ProposalPosterior(n_samples={self.n_samples})'
 
     def to(self, device: str | torch.device) -> None:
-        self.data['global'] = toDevice(self.data['global'], device)
-        self.data['local'] = toDevice(self.data['local'], device)
+        self.data['global'] = to_device(self.data['global'], device)
+        self.data['local'] = to_device(self.data['local'], device)
         if self._corr_rfx is not None:
             self._corr_rfx = self._corr_rfx.to(device)
-        self.is_results = toDevice(self.is_results, device)
+        self.is_results = to_device(self.is_results, device)
 
     @property
     def samples_g(self) -> torch.Tensor:
@@ -142,7 +142,7 @@ class Proposal:
             return self._corr_rfx
         if self.d_corr == 0:
             return None
-        return corrLowerToCorr(self.samples_g[..., -self.d_corr :], self.q)
+        return corr_lower_to_corr(self.samples_g[..., -self.d_corr :], self.q)
 
     @property
     def rfx(self) -> torch.Tensor:
@@ -221,13 +221,13 @@ class Proposal:
         else:
             self.data['global']['samples'] = samples_g * scale_g
 
-    def resizeGroups(self, m: int) -> 'Proposal':
+    def resize_groups(self, m: int) -> 'Proposal':
         """Copy with the local (group) axis trimmed or zero-padded to ``m`` groups.
 
         Callers derive ``m`` from the mask of the batch the proposal is evaluated against, so
         trimmed groups are padding by construction and are dropped regardless of content
-        (all-zero from collateGrouped / concatProposalsBatch, but posterior-sample caches
-        written before gaussianHybrid masked padded groups hold prior-like draws there).
+        (all-zero from collate_grouped / concat_proposals_batch, but posterior-sample caches
+        written before gaussian_hybrid masked padded groups hold prior-like draws there).
         Padding restores a sub-batch proposal to the group count of its batch.
         """
         cur = self.samples_l.shape[1]
@@ -274,7 +274,7 @@ class Proposal:
             self.data[source]['log_prob'] = re_log_prob
 
 
-def joinProposals(proposals: list[Proposal]) -> Proposal:
+def join_proposals(proposals: list[Proposal]) -> Proposal:
     has_sigma_eps = [p.has_sigma_eps for p in proposals]
     assert len(set(has_sigma_eps)) == 1, 'proposals disagree whether they have sigma_eps'
     d_corrs = [p.d_corr for p in proposals]
@@ -294,7 +294,7 @@ def joinProposals(proposals: list[Proposal]) -> Proposal:
     return Proposal(proposed, has_sigma_eps=has_sigma_eps[0], d_corr=d_corrs[0], corr_rfx=corr)
 
 
-def concatProposalsBatch(proposals: list[Proposal]) -> Proposal:
+def concat_proposals_batch(proposals: list[Proposal]) -> Proposal:
     assert len(proposals) > 0, 'at least one proposal is required'
     has_sigma_eps = proposals[0].has_sigma_eps
     max_m = max(proposal.samples_l.shape[1] for proposal in proposals)
@@ -360,16 +360,16 @@ def concatProposalsBatch(proposals: list[Proposal]) -> Proposal:
     return merged
 
 
-# Largest sample tensor one weightedQuantile call may sort at once: 2^27 float32 elements
+# Largest sample tensor one weighted_quantile call may sort at once: 2^27 float32 elements
 # (512 MiB). The call materialises ~6 tensors of x's size (sorted copy, int64 order = 2x,
 # gathered weights, cumsum, contiguous cdf), so this bounds its transient peak near 4 GB.
 # Above it, the batch dimension is processed in chunks; quantiles are per-dataset, so the
 # chunking is exact. Without it the huge test split (512 x 200 groups x 4000 draws x q)
-# needs ~50 GB per call, and getCredibleIntervals makes one call per alpha.
+# needs ~50 GB per call, and get_credible_intervals makes one call per alpha.
 WQ_MAX_ELEMENTS = 2**27
 
 
-def weightedQuantile(
+def weighted_quantile(
     x: torch.Tensor,
     w: torch.Tensor,
     q: float | Sequence[float] | torch.Tensor = 0.5,
@@ -381,7 +381,7 @@ def weightedQuantile(
         if chunk < b:
             return torch.cat(
                 [
-                    weightedQuantile(x[i : i + chunk], w[i : i + chunk], q, max_elements)
+                    weighted_quantile(x[i : i + chunk], w[i : i + chunk], q, max_elements)
                     for i in range(0, b, chunk)
                 ],
                 dim=0,

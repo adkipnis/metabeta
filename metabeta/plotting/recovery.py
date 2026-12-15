@@ -8,16 +8,16 @@ from matplotlib.ticker import MultipleLocator
 from metabeta.utils.evaluation import (
     EvaluationSummary,
 )
-from metabeta.utils.regularization import corrToLower
-from metabeta.utils.plot import DPI, paramColors, savePlot, niceify
-from metabeta.utils.results import getMasks, getNames, getCorrRfxNames, joinSigmas
+from metabeta.utils.regularization import corr_to_lower
+from metabeta.utils.plot import DPI, param_colors, save_plot, niceify
+from metabeta.utils.results import get_masks, get_names, get_corr_rfx_names, join_sigmas
 
 
-def _nanMean(x: torch.Tensor) -> float:
+def _nan_mean(x: torch.Tensor) -> float:
     return float(torch.nanmean(x).item())
 
 
-def _plotRecovery(
+def _plot_recovery(
     ax: Axes,
     targets: np.ndarray,
     estimates: np.ndarray,
@@ -92,7 +92,7 @@ def _plotRecovery(
     niceify(ax, info)
 
 
-def _plotRecoveryGrouped(
+def _plot_recovery_grouped(
     axs: Axes,
     targets: list[torch.Tensor],
     estimates: list[torch.Tensor],
@@ -120,14 +120,14 @@ def _plotRecoveryGrouped(
             titles,  # type: ignore
         )
     ):
-        _plotRecovery(
+        _plot_recovery(
             ax,
             targets=tar.numpy(),
             estimates=est.numpy(),
             mask=mas.numpy(),
             stats=met,
             names=nam,
-            colors=paramColors(nam),
+            colors=param_colors(nam),
             title=tit,
             ylabel=(ylabel if panel == 0 else ''),
             marker=marker,
@@ -138,13 +138,13 @@ def _plotRecoveryGrouped(
         )
 
 
-def _prepareRecoveryData(
+def _prepare_recovery_data(
     summary: EvaluationSummary,
     data: dict[str, torch.Tensor],
     show_corr_rfx: bool = False,
 ) -> tuple[list, list, list, list, list]:
     has_eps = 'sigma_eps' in data
-    allMasks = getMasks(data, has_sigma_eps=has_eps)
+    all_masks = get_masks(data, has_sigma_eps=has_eps)
     est: dict[str, torch.Tensor] = summary.aggregated.estimates
     stats = {'corr': summary.aggregated.corr, 'nrmse': summary.aggregated.nrmse}
 
@@ -154,21 +154,21 @@ def _prepareRecoveryData(
     d = data['ffx'].shape[-1]
     targets.append(data['ffx'])
     estimates.append(est['ffx'])
-    masks.append(allMasks['ffx'])
-    names.append(getNames('ffx', d))
+    masks.append(all_masks['ffx'])
+    names.append(get_names('ffx', d))
     metrics.append(
         {
-            'r': _nanMean(stats['corr']['ffx']),
-            'NRMSE': _nanMean(stats['nrmse']['ffx']),
+            'r': _nan_mean(stats['corr']['ffx']),
+            'NRMSE': _nan_mean(stats['nrmse']['ffx']),
         }
     )
 
     # variance parameters
     q = data['sigma_rfx'].shape[-1]
-    targets.append(joinSigmas(data))
-    estimates.append(joinSigmas(est))
-    masks.append(allMasks['sigmas'])
-    names.append(getNames('sigmas', q, has_sigma_eps=has_eps))
+    targets.append(join_sigmas(data))
+    estimates.append(join_sigmas(est))
+    masks.append(all_masks['sigmas'])
+    names.append(get_names('sigmas', q, has_sigma_eps=has_eps))
     if has_eps:
         nrmse = torch.cat([stats['nrmse']['sigma_rfx'], stats['nrmse']['sigma_eps'].view(-1)])
         r = torch.cat([stats['corr']['sigma_rfx'], stats['corr']['sigma_eps'].view(-1)])
@@ -177,14 +177,14 @@ def _prepareRecoveryData(
         r = stats['corr']['sigma_rfx']
     metrics.append(
         {
-            'r': _nanMean(r),
-            'NRMSE': _nanMean(nrmse),
+            'r': _nan_mean(r),
+            'NRMSE': _nan_mean(nrmse),
         }
     )
 
     # correlation coefficients (only when model estimated them and flag is set)
     if show_corr_rfx and 'corr_rfx' in est:
-        corr_target = corrToLower(data['corr_rfx'])
+        corr_target = corr_to_lower(data['corr_rfx'])
         mask_q = data['mask_q']
         mask_corr = torch.stack(
             [mask_q[:, i] & mask_q[:, j] for i in range(q) for j in range(i)], dim=-1
@@ -192,30 +192,30 @@ def _prepareRecoveryData(
         targets.append(corr_target)
         estimates.append(est['corr_rfx'])
         masks.append(mask_corr)
-        names.append(getCorrRfxNames(q))
+        names.append(get_corr_rfx_names(q))
         metrics.append(
             {
-                'r': _nanMean(stats['corr']['corr_rfx']),
-                'NRMSE': _nanMean(stats['nrmse']['corr_rfx']),
+                'r': _nan_mean(stats['corr']['corr_rfx']),
+                'NRMSE': _nan_mean(stats['nrmse']['corr_rfx']),
             }
         )
 
     # random effects
     targets.append(data['rfx'].view(-1, q))
     estimates.append(est['rfx'].view(-1, q))
-    masks.append(allMasks['rfx'].view(-1, q))  # type: ignore
-    names.append(getNames('rfx', q))
+    masks.append(all_masks['rfx'].view(-1, q))  # type: ignore
+    names.append(get_names('rfx', q))
     metrics.append(
         {
-            'r': _nanMean(stats['corr']['rfx']),
-            'NRMSE': _nanMean(stats['nrmse']['rfx']),
+            'r': _nan_mean(stats['corr']['rfx']),
+            'NRMSE': _nan_mean(stats['nrmse']['rfx']),
         }
     )
 
     return targets, estimates, masks, names, metrics
 
 
-def plotRecovery(
+def plot_recovery(
     summaries: EvaluationSummary | list[EvaluationSummary],
     data: dict[str, torch.Tensor],
     labels: list[str] | None = None,
@@ -240,10 +240,10 @@ def plotRecovery(
     for i, (summary, label) in enumerate(zip(summaries, labels)):
         upper = i == 0
         lower = i == nrows - 1
-        targets, estimates, masks, names, metrics = _prepareRecoveryData(
+        targets, estimates, masks, names, metrics = _prepare_recovery_data(
             summary, data, show_corr_rfx=show_corr_rfx
         )
-        _plotRecoveryGrouped(
+        _plot_recovery_grouped(
             axs[i],
             targets=targets,
             estimates=estimates,
@@ -263,7 +263,7 @@ def plotRecovery(
     # store
     saved_path = None
     if plot_dir is not None:
-        saved_path = savePlot(plot_dir, 'parameter_recovery', epoch=epoch)
+        saved_path = save_plot(plot_dir, 'parameter_recovery', epoch=epoch)
     if show:
         plt.show()
     plt.close(fig)

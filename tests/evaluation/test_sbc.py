@@ -8,10 +8,10 @@ def test_fractional_ranks_chunked_matches_unchunked(monkeypatch):
     targets = torch.randn(5, 3, 2)
 
     monkeypatch.setattr(sbc, '_RANK_CHUNK_ELEMS', 1_000_000)
-    expected = sbc.fractionalRanks(samples, targets)
+    expected = sbc.fractional_ranks(samples, targets)
 
     monkeypatch.setattr(sbc, '_RANK_CHUNK_ELEMS', 30)
-    actual = sbc.fractionalRanks(samples, targets)
+    actual = sbc.fractional_ranks(samples, targets)
 
     torch.testing.assert_close(actual, expected)
 
@@ -23,9 +23,9 @@ def test_fractional_ranks_chunked_matches_unchunked_with_weights(monkeypatch):
     weights = weights / weights.sum(dim=-1, keepdim=True)
 
     monkeypatch.setattr(sbc, '_RANK_CHUNK_ELEMS', 1_000_000)
-    expected = sbc.fractionalRanks(samples, targets, weights)
+    expected = sbc.fractional_ranks(samples, targets, weights)
 
     monkeypatch.setattr(sbc, '_RANK_CHUNK_ELEMS', 30)
-    actual = sbc.fractionalRanks(samples, targets, weights)
+    actual = sbc.fractional_ranks(samples, targets, weights)
 
     torch.testing.assert_close(actual, expected)

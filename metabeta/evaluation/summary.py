@@ -9,26 +9,26 @@ from metabeta.utils.evaluation import (
     EvaluationSummary,
     PerDatasetMetrics,
     AggregatedMetrics,
-    dictMean,
+    dict_mean,
 )
 from metabeta.utils.results import Proposal
-from metabeta.utils.dataloader import sliceBatch, trimBatchPadding
-from metabeta.evaluation.point import getPointEstimates, getRMSE, getCorrelation
+from metabeta.utils.dataloader import slice_batch, trim_batch_padding
+from metabeta.evaluation.point import get_point_estimates, get_rmse, get_correlation
 from metabeta.evaluation.intervals import (
     ALPHAS,
-    getCoverageErrors,
-    getCoverages,
-    getCredibleIntervals,
+    get_coverage_errors,
+    get_coverages,
+    get_credible_intervals,
 )
 from metabeta.evaluation.predictive import (
-    getPriorSamples,
-    getPosteriorPredictive,
-    posteriorPredictiveAUC,
-    posteriorPredictiveCoverage,
-    posteriorPredictiveDeviance,
-    posteriorPredictiveNLL,
-    posteriorPredictiveR2,
-    psisLooNLL,
+    get_prior_samples,
+    get_posterior_predictive,
+    posterior_predictive_auc,
+    posterior_predictive_coverage,
+    posterior_predictive_deviance,
+    posterior_predictive_nll,
+    posterior_predictive_r2,
+    psis_loo_nll,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 EST_TYPE = 'mean'
 
 
-def _averageOverAlpha(
+def _average_over_alpha(
     nested: dict[float, dict[str, torch.Tensor]],
     absolute: bool = False,
 ) -> dict[str, torch.Tensor]:
@@ -55,7 +55,7 @@ def _t(label: str, t0: float) -> float:
     return time.perf_counter()
 
 
-def getSummary(
+def get_summary(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
     likelihood_family: int = 0,
@@ -65,27 +65,27 @@ def getSummary(
 ) -> EvaluationSummary:
     out = {}
     t0 = time.perf_counter()
-    logger.debug('getSummary: s=%d', proposal.n_samples)
+    logger.debug('get_summary: s=%d', proposal.n_samples)
 
-    out['estimates'] = est = getPointEstimates(proposal, EST_TYPE)
-    out['nrmse'] = getRMSE(est, data, normalize=True)
-    out['corr'] = getCorrelation(est, data)
+    out['estimates'] = est = get_point_estimates(proposal, EST_TYPE)
+    out['nrmse'] = get_rmse(est, data, normalize=True)
+    out['corr'] = get_correlation(est, data)
     t0 = _t('point estimates', t0)
 
-    ci_dicts = getCredibleIntervals(proposal)
+    ci_dicts = get_credible_intervals(proposal)
     t0 = _t('credible intervals (quantiles)', t0)
     out['credible_intervals'] = ci_dicts
-    out['coverage'] = cvrg_dicts = getCoverages(ci_dicts, data)
-    out['coverage_error'] = getCoverageErrors(cvrg_dicts, log_ratio=False)
-    out['log_coverage_ratio'] = getCoverageErrors(cvrg_dicts, log_ratio=True)
+    out['coverage'] = cvrg_dicts = get_coverages(ci_dicts, data)
+    out['coverage_error'] = get_coverage_errors(cvrg_dicts, log_ratio=False)
+    out['log_coverage_ratio'] = get_coverage_errors(cvrg_dicts, log_ratio=True)
     t0 = _t('coverage errors', t0)
-    out['rfx_joint_ece'], out['rfx_joint_eace'] = _rfxJointCalibration(proposal, data)
+    out['rfx_joint_ece'], out['rfx_joint_eace'] = _rfx_joint_calibration(proposal, data)
 
     # prior predictive fit (optional - costs two (b,m,n,s) materializations)
     if compute_prior:
-        prior_samples = getPriorSamples(data, proposal.n_samples, likelihood_family)
-        pp_0 = getPosteriorPredictive(prior_samples, data, likelihood_family)
-        out['prior_nll'] = posteriorPredictiveNLL(pp_0, data)
+        prior_samples = get_prior_samples(data, proposal.n_samples, likelihood_family)
+        pp_0 = get_posterior_predictive(prior_samples, data, likelihood_family)
+        out['prior_nll'] = posterior_predictive_nll(pp_0, data)
         t0 = _t('prior NLL', t0)
 
     # Posterior predictive quantities, chunked over datasets to bound peak memory.
@@ -108,11 +108,11 @@ def getSummary(
         end = min(start + chunk, b)
         tqdm.write(f'  predictive checks: {end}/{b} datasets', end='\r')
         # trim the chunk to its own padding; the (chunk, m, n, s) tensors below scale with it
-        d_c = trimBatchPadding(sliceBatch(data, start, end))
-        p_c = proposal.slice_b(start, end).resizeGroups(d_c['mask_n'].shape[1])
+        d_c = trim_batch_padding(slice_batch(data, start, end))
+        p_c = proposal.slice_b(start, end).resize_groups(d_c['mask_n'].shape[1])
 
         tc = time.perf_counter()
-        pp_c = getPosteriorPredictive(p_c, d_c, likelihood_family)
+        pp_c = get_posterior_predictive(p_c, d_c, likelihood_family)
         t_pp += time.perf_counter() - tc
 
         tc = time.perf_counter()
@@ -120,11 +120,11 @@ def getSummary(
         t_logp += time.perf_counter() - tc
 
         tc = time.perf_counter()
-        posterior_nlls.append(posteriorPredictiveNLL(pp_c, d_c, w=p_c.weights, log_p=log_p_c))
+        posterior_nlls.append(posterior_predictive_nll(pp_c, d_c, w=p_c.weights, log_p=log_p_c))
         t_nll += time.perf_counter() - tc
 
         tc = time.perf_counter()
-        loo_nll_c, loo_k_c = psisLooNLL(pp_c, d_c, w=p_c.weights, reff=p_c.reff, log_p=log_p_c)
+        loo_nll_c, loo_k_c = psis_loo_nll(pp_c, d_c, w=p_c.weights, reff=p_c.reff, log_p=log_p_c)
         del log_p_c   # free before next chunk
         t_loo += time.perf_counter() - tc
         loo_nlls.append(loo_nll_c)
@@ -132,16 +132,16 @@ def getSummary(
 
         tc = time.perf_counter()
         if likelihood_family == 0:
-            pp_fits.append(posteriorPredictiveR2(pp_c, d_c, w=p_c.weights))
+            pp_fits.append(posterior_predictive_r2(pp_c, d_c, w=p_c.weights))
         elif likelihood_family == 1:
-            pp_fits.append(posteriorPredictiveAUC(pp_c, d_c, w=p_c.weights))
+            pp_fits.append(posterior_predictive_auc(pp_c, d_c, w=p_c.weights))
         elif likelihood_family == 2:
-            pp_fits.append(posteriorPredictiveDeviance(pp_c, d_c, w=p_c.weights))
+            pp_fits.append(posterior_predictive_deviance(pp_c, d_c, w=p_c.weights))
         t_fit += time.perf_counter() - tc
 
         if compute_pred_coverage:
             tc = time.perf_counter()
-            cov_c, wid_c = posteriorPredictiveCoverage(pp_c, d_c, w=p_c.weights)
+            cov_c, wid_c = posterior_predictive_coverage(pp_c, d_c, w=p_c.weights)
             pp_covs.append(cov_c)
             pp_widths.append(wid_c)
             t_cov += time.perf_counter() - tc
@@ -155,8 +155,8 @@ def getSummary(
     if compute_pred_coverage:
         logger.debug('  %-30s %.2fs', 'predictive coverage/width', t_cov)
 
-    coverage_error = getCoverageErrors(out['coverage'], log_ratio=False)
-    log_coverage_ratio = getCoverageErrors(out['coverage'], log_ratio=True)
+    coverage_error = get_coverage_errors(out['coverage'], log_ratio=False)
+    log_coverage_ratio = get_coverage_errors(out['coverage'], log_ratio=True)
 
     per_dataset = PerDatasetMetrics(
         posterior_nll=torch.cat(posterior_nlls),
@@ -174,10 +174,10 @@ def getSummary(
         corr=out['corr'],
         nrmse=out['nrmse'],
         coverage=out['coverage'],
-        ece=_averageOverAlpha(coverage_error),
-        eace=_averageOverAlpha(coverage_error, absolute=True),
-        lcr=_averageOverAlpha(log_coverage_ratio),
-        abs_lcr=_averageOverAlpha(log_coverage_ratio, absolute=True),
+        ece=_average_over_alpha(coverage_error),
+        eace=_average_over_alpha(coverage_error, absolute=True),
+        lcr=_average_over_alpha(log_coverage_ratio),
+        abs_lcr=_average_over_alpha(log_coverage_ratio, absolute=True),
         estimates=out['estimates'],
         rfx_joint_ece=rfx_joint_ece,
         rfx_joint_eace=rfx_joint_eace,
@@ -185,7 +185,7 @@ def getSummary(
     return EvaluationSummary(per_dataset=per_dataset, aggregated=aggregated, tpd=proposal.tpd)
 
 
-def _rfxJointRanks(
+def _rfx_joint_ranks(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
 ) -> list[float]:
@@ -193,7 +193,7 @@ def _rfxJointRanks(
 
     Returns an empty list when joint calibration is not applicable (q < 2 for
     all datasets, or rfx_samples is not 4-D).  Callers can accumulate across
-    batches and reduce with _rfxRanksToCalibration.
+    batches and reduce with _rfx_ranks_to_calibration.
     """
     rfx_samples = proposal.rfx
     if rfx_samples.dim() != 4:
@@ -255,7 +255,7 @@ def _rfxJointRanks(
     return ranks
 
 
-def _rfxRanksToCalibration(ranks: list[float]) -> tuple[float, float]:
+def _rfx_ranks_to_calibration(ranks: list[float]) -> tuple[float, float]:
     """Reduce accumulated ranks to (ece, eace)."""
     r = np.asarray(ranks, dtype=np.float64)
     ece = 0.0
@@ -269,26 +269,26 @@ def _rfxRanksToCalibration(ranks: list[float]) -> tuple[float, float]:
     return ece / len(ALPHAS), eace / len(ALPHAS)
 
 
-def _rfxJointCalibration(
+def _rfx_joint_calibration(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
 ) -> tuple[float | None, float | None]:
     """Joint calibration for random effects via Mahalanobis fractional ranks."""
-    ranks = _rfxJointRanks(proposal, data)
+    ranks = _rfx_joint_ranks(proposal, data)
     if not ranks:
         return None, None
-    return _rfxRanksToCalibration(ranks)
+    return _rfx_ranks_to_calibration(ranks)
 
 
-def summaryTable(
+def summary_table(
     s: EvaluationSummary,
     likelihood_family: int = 0,
     exclude_from_average: tuple[str, ...] = (),
 ) -> str:
     ag, pd = s.aggregated, s.per_dataset
-    long_table = longTable(ag.corr, ag.nrmse, ag.ece, ag.eace, exclude_from_average)
+    long = long_table(ag.corr, ag.nrmse, ag.ece, ag.eace, exclude_from_average)
     fit_labels = {0: 'Median pp R²', 1: 'Median pp AUC', 2: 'Median pp Deviance'}
-    flat_table = flatTable(
+    flat = flat_table(
         s.tpd,
         pd.mloonll,
         pd.mfit,
@@ -301,10 +301,10 @@ def summaryTable(
         pd.pp_eace,
         pd.pp_width_90,
     )
-    return long_table + '\n' + flat_table
+    return long + '\n' + flat
 
 
-def longTable(
+def long_table(
     corr: dict[str, torch.Tensor],
     nrmse: dict[str, torch.Tensor],
     ece: dict[str, torch.Tensor],
@@ -338,10 +338,10 @@ def longTable(
     rows.append(
         [
             'Average',
-            dictMean(keep(corr)),
-            dictMean(keep(nrmse)),
-            dictMean(keep(ece)),
-            dictMean(keep(eace)),
+            dict_mean(keep(corr)),
+            dict_mean(keep(nrmse)),
+            dict_mean(keep(ece)),
+            dict_mean(keep(eace)),
         ]
     )
     excluded = [names.get(k, k) for k in exclude_from_average if k in corr]
@@ -360,7 +360,7 @@ def longTable(
     )
 
 
-def flatTable(
+def flat_table(
     tpd: float | None = None,
     mloonll: float | None = None,
     mfit: float | None = None,

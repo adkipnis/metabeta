@@ -3,12 +3,12 @@ import pandas as pd
 from matplotlib import pyplot as plt
 import seaborn as sns
 
-from metabeta.utils.results import Proposal, getAllNames, getCorrRfxNames
+from metabeta.utils.results import Proposal, get_all_names, get_corr_rfx_names
 
 _GREEK_LATEX = {'σ': r'\sigma', 'ε': r'\varepsilon', 'μ': r'\mu', 'τ': r'\tau'}
 
 
-def _formatName(name: str) -> str:
+def _format_name(name: str) -> str:
     # 'σ_Intercept' -> r'$\sigma_{\mathrm{Intercept}}$',  'σ_ε' -> r'$\sigma_\varepsilon$'
     if '_' not in name:
         return name
@@ -62,7 +62,7 @@ def _histplot(x, **kwargs):
     ax2.set_yticklabels([])
 
 
-def plotParameters(
+def plot_parameters(
     proposal: Proposal,
     index: int = 0,
     names: list[str] | None = None,
@@ -132,17 +132,17 @@ def plotParameters(
     # setup names
     _names: list[str]
     if names is not None:
-        _names = [_formatName(n) for n in names]
+        _names = [_format_name(n) for n in names]
         if _n_corr > 0:
-            _names += getCorrRfxNames(_q_c)
+            _names += get_corr_rfx_names(_q_c)
     else:
         _d_n = d_active if d_active is not None else proposal.d
         _q_n = q_active if q_active is not None else proposal.q
-        name_dict = getAllNames(_d_n, _q_n)
+        name_dict = get_all_names(_d_n, _q_n)
         name_dict.pop('rfx')
-        _names = [_formatName(n) for n in np.concat(list(name_dict.values()))]
+        _names = [_format_name(n) for n in np.concat(list(name_dict.values()))]
         if _n_corr > 0:
-            _names += getCorrRfxNames(_q_c)  # already LaTeX, no _formatName needed
+            _names += get_corr_rfx_names(_q_c)  # already LaTeX, no _format_name needed
 
     # marginal posterior - loop instead of map_diag to allow per-column KDE clipping
     for i in range(d):

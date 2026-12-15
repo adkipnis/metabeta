@@ -31,7 +31,7 @@ import torch
 from tqdm import tqdm
 
 from metabeta.models.approximator import Approximator
-from metabeta.posthoc.importance import ImportanceSampler, weightsTag
+from metabeta.posthoc.importance import ImportanceSampler, weights_tag
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
 from metabeta.posthoc.metropolis import (
     IMH_BURNIN,
@@ -40,20 +40,26 @@ from metabeta.posthoc.metropolis import (
     LocalMoves,
     MetropolisSampler,
 )
-from metabeta.utils.dataloader import chunkRows, rowSizes, sliceBatch, toDevice, trimBatchPadding
-from metabeta.utils.device import synchronizeDevice
-from metabeta.utils.evaluation import EvaluationSummary
-from metabeta.utils.results import Proposal, concatProposalsBatch
-from metabeta.utils.posterior_cache import (
-    cacheRefMtime,
-    loadProposalCache,
-    maskTag,
-    posteriorSampleCacheName,
-    saveProposalCache,
+from metabeta.utils.dataloader import (
+    chunk_rows,
+    row_sizes,
+    slice_batch,
+    to_device,
+    trim_batch_padding,
 )
-from metabeta.utils.templates import PRESETS, loadConfigFromCheckpoint
-from metabeta.utils.experiments import loadApproximator
-from metabeta.evaluation.summary import getSummary
+from metabeta.utils.device import synchronize_device
+from metabeta.utils.evaluation import EvaluationSummary
+from metabeta.utils.results import Proposal, concat_proposals_batch
+from metabeta.utils.posterior_cache import (
+    cache_ref_mtime,
+    load_proposal_cache,
+    mask_tag,
+    posterior_sample_cache_name,
+    save_proposal_cache,
+)
+from metabeta.utils.templates import PRESETS, load_config_from_checkpoint
+from metabeta.utils.experiments import load_approximator
+from metabeta.evaluation.summary import get_summary
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +88,7 @@ SUPPORTED_METHODS = SNIS_METHODS + LAPLACE_METHODS + IMH_METHODS
 IMH_MODES = {'imhGlobal': 'global', 'imhLaplace': 'laplace'}
 
 
-def imhDiagnostics(
+def imh_diagnostics(
     proposal: Proposal,
     method: str,
     keys: tuple[str, ...] = ('accept_rate', 'ess_min', 'moved', 'flag'),
@@ -99,7 +105,7 @@ def imhDiagnostics(
     return {k: proposal.is_results[f'imh_{k}'].cpu().numpy() for k in keys}
 
 
-def posthocDefaults(lf: int) -> list[str]:
+def posthoc_defaults(lf: int) -> list[str]:
     """Default refinement method for a likelihood family, from presets.yaml.
 
     Returns ``[default]`` (empty list if null / unset). Override with --methods.
@@ -109,7 +115,7 @@ def posthocDefaults(lf: int) -> list[str]:
     return [default] if default else []
 
 
-def validMethods(methods: list[str], lf: int) -> list[str]:
+def valid_methods(methods: list[str], lf: int) -> list[str]:
     """Drop refinement methods that are incompatible with the likelihood family (warns)."""
     valid: list[str] = []
     for m in methods:
@@ -127,15 +133,15 @@ def validMethods(methods: list[str], lf: int) -> list[str]:
 # Model loading
 
 
-def loadModel(
+def load_model(
     ckpt_dir: Path,
     prefix: str,
     device: torch.device,
 ) -> tuple[Approximator, argparse.Namespace]:
     """Load an Approximator + its training-time config namespace from a checkpoint dir."""
-    cfg_dict = loadConfigFromCheckpoint(ckpt_dir)
+    cfg_dict = load_config_from_checkpoint(ckpt_dir)
     cfg = argparse.Namespace(**cfg_dict)
-    model = loadApproximator(cfg, device, ckpt_dir, prefix)
+    model = load_approximator(cfg, device, ckpt_dir, prefix)
     logger.info('Loaded %s/%s.pt', ckpt_dir.name, prefix)
     return model, cfg
 
@@ -144,9 +150,9 @@ def loadModel(
 # Fit -> Proposal conversion + MB sampling
 
 
-def fitBatchMask(batch: dict[str, torch.Tensor], prefix: str) -> np.ndarray:
+def fit_batch_mask(batch: dict[str, torch.Tensor], prefix: str) -> np.ndarray:
     """Boolean mask (shape B) of datasets whose ``{prefix}`` fit succeeded (all True if absent)."""
-    # a fit that failed on every dataset has no draws, so collateGrouped drops its failure flags
+    # a fit that failed on every dataset has no draws, so collate_grouped drops its failure flags
     if f'{prefix}_ffx' not in batch:
         return np.zeros(batch['X'].shape[0], dtype=bool)
     failed_key = f'{prefix}_failed'
@@ -173,7 +179,7 @@ def fit2proposal(batch: dict[str, torch.Tensor], prefix: str) -> Proposal:
     return proposal
 
 
-def _warmupModel(
+def _warmup_model(
     model: Approximator,
     batch: dict[str, torch.Tensor],
     batch_size: int,
@@ -187,14 +193,14 @@ def _warmupModel(
     """
     cpu_rng = torch.random.get_rng_state()
     cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
-    synchronizeDevice(device)
+    synchronize_device(device)
     logger.info('Warming MB model on one batch with n_samples=1')
     try:
         end = min(batch_size, batch['X'].shape[0])
-        warm = toDevice(sliceBatch(batch, 0, end), device)
+        warm = to_device(slice_batch(batch, 0, end), device)
         _ = model.estimate(warm, n_samples=1)
         del warm, _
-        synchronizeDevice(device)
+        synchronize_device(device)
     finally:
         torch.random.set_rng_state(cpu_rng)
         if cuda_rng is not None:
@@ -202,7 +208,7 @@ def _warmupModel(
 
 
 @torch.no_grad()
-def sampleMB(
+def sample_mb(
     model: Approximator,
     batch: dict[str, torch.Tensor],
     n_samples: int,
@@ -220,17 +226,17 @@ def sampleMB(
     """
     B = batch['X'].shape[0]
     if warmup:
-        _warmupModel(model, batch, batch_size, device)
+        _warmup_model(model, batch, batch_size, device)
     proposals: list[Proposal] = []
     tpd_list: list[float] = []
     for start in tqdm(range(0, B, batch_size), desc='  MB', leave=False):
         end = min(start + batch_size, B)
-        b_chunk = sliceBatch(batch, start, end)
-        b_chunk = toDevice(b_chunk, device)
-        synchronizeDevice(device)
+        b_chunk = slice_batch(batch, start, end)
+        b_chunk = to_device(b_chunk, device)
+        synchronize_device(device)
         t0_chunk = time.perf_counter()
         p_chunk = model.estimate(b_chunk, n_samples=n_samples)
-        synchronizeDevice(device)
+        synchronize_device(device)
         tpd_chunk = (time.perf_counter() - t0_chunk) / (end - start)
         tpd_list.extend([tpd_chunk] * (end - start))
         p_chunk.to('cpu')
@@ -238,7 +244,7 @@ def sampleMB(
         del b_chunk
         if device.type == 'cuda':
             torch.cuda.empty_cache()
-    merged = concatProposalsBatch(proposals)
+    merged = concat_proposals_batch(proposals)
     tpd_arr = torch.tensor(tpd_list, dtype=torch.float64)
     merged.tpd = tpd_arr.mean().item()
     return merged, tpd_arr
@@ -248,14 +254,14 @@ def sampleMB(
 # Caching (posterior samples, refinements, summaries) - siblings of test.npz.
 
 
-def _forceRefresh(method: str) -> bool:
+def _force_refresh(method: str) -> bool:
     """True when METABETA_REFRESH_METHODS lists ``method`` (or 'all') - see module docstring."""
     raw = os.environ.get('METABETA_REFRESH_METHODS', '')
     listed = {m.strip() for m in raw.split(',') if m.strip()}
     return bool(listed) and ('all' in listed or method in listed)
 
 
-def _sampleCachePath(
+def _sample_cache_path(
     data_path: Path,
     method: str,
     ckpt_dir: Path,
@@ -273,11 +279,11 @@ def _sampleCachePath(
     ``variant`` distinguishes runs that share a data dir but feed the model a modified batch
     (e.g. the prior-perturbation conditions of prior_misspec.py); '' keeps the plain filename.
     """
-    w_tag = weightsTag(method, sep='-')
+    w_tag = weights_tag(method, sep='-')
     method = method if not variant else f'{method}@{variant}'
     method_tag = method if rescale is None else f'{method}-rs{int(rescale)}{w_tag}'
-    cache_name = posteriorSampleCacheName(
-        partition=f'test-{maskTag(mask)}',
+    cache_name = posterior_sample_cache_name(
+        partition=f'test-{mask_tag(mask)}',
         method=method_tag,
         checkpoint_name=ckpt_dir.name,
         checkpoint_prefix=prefix,
@@ -287,7 +293,7 @@ def _sampleCachePath(
     return data_path.parent / cache_name
 
 
-def loadOrSampleMB(
+def load_or_sample_mb(
     model: Approximator,
     batch: dict[str, torch.Tensor],
     data_path: Path,
@@ -301,22 +307,22 @@ def loadOrSampleMB(
     warmup: bool = True,
     variant: str = '',
 ) -> tuple[Proposal, torch.Tensor]:
-    """Cached wrapper around sampleMB; cache lives next to the data as test.npz's sibling.
+    """Cached wrapper around sample_mb; cache lives next to the data as test.npz's sibling.
 
     ``mask`` identifies which datasets of the full test file are in ``batch`` (e.g. the
     capacity-kept or NUTS-converged subset); it is folded into the cache key since it changes
     the batch contents. ``variant`` does the same for batches modified in memory (see
-    _sampleCachePath). ``warmup`` only matters on a cache miss (see sampleMB).
+    _sample_cache_path). ``warmup`` only matters on a cache miss (see sample_mb).
     """
-    cache_path = _sampleCachePath(
+    cache_path = _sample_cache_path(
         data_path, 'mb', ckpt_dir, prefix, n_samples, seed, mask, variant=variant
     )
-    ref_mtime = cacheRefMtime(data_path, ckpt_dir, prefix)
-    if _forceRefresh('mb'):
+    ref_mtime = cache_ref_mtime(data_path, ckpt_dir, prefix)
+    if _force_refresh('mb'):
         logger.info('METABETA_REFRESH_METHODS set; resampling MB (bypassing %s)', cache_path)
     elif cache_path.exists() and cache_path.stat().st_mtime >= ref_mtime:
         try:
-            proposal, metadata = loadProposalCache(cache_path)
+            proposal, metadata = load_proposal_cache(cache_path)
             tpd_arr = torch.as_tensor(metadata['tpd_arr'], dtype=torch.float64)
             logger.info('Loaded cached MB posterior samples from %s', cache_path)
             return proposal, tpd_arr
@@ -325,8 +331,8 @@ def loadOrSampleMB(
     else:
         logger.info('No usable MB sample cache at %s; sampling.', cache_path)
 
-    proposal, tpd_arr = sampleMB(model, batch, n_samples, batch_size, device, warmup=warmup)
-    saveProposalCache(
+    proposal, tpd_arr = sample_mb(model, batch, n_samples, batch_size, device, warmup=warmup)
+    save_proposal_cache(
         cache_path,
         proposal,
         metadata={
@@ -345,7 +351,7 @@ def loadOrSampleMB(
 # Post-hoc refinement of the raw MB posterior
 
 
-def _sliceSamples(p: Proposal, s: int) -> Proposal:
+def _slice_samples(p: Proposal, s: int) -> Proposal:
     """Copy of ``p`` restricted to its first ``s`` draws (flow draws are i.i.d.).
 
     Used to hand IMH a pool whose sample count is exactly n_chains × n_steps.
@@ -369,13 +375,13 @@ def _sliceSamples(p: Proposal, s: int) -> Proposal:
     return out
 
 
-def _refineChunk(
+def _refine_chunk(
     method: str,
     base: Proposal,
     batch: dict[str, torch.Tensor],
     lf: int,
 ) -> Proposal:
-    """Refine a single sub-batch of datasets (see refineProposal for the chunking wrapper)."""
+    """Refine a single sub-batch of datasets (see refine_proposal for the chunking wrapper)."""
     B = base.samples_g.shape[0]
 
     if method in SNIS_METHODS:
@@ -417,7 +423,7 @@ def _refineChunk(
                 f'IMH needs n_samples > {IMH_N_CHAINS * IMH_BURNIN} '
                 f'(got {base.samples_g.shape[1]})'
             )
-        pool = _sliceSamples(base, IMH_N_CHAINS * n_steps)
+        pool = _slice_samples(base, IMH_N_CHAINS * n_steps)
         sampler = MetropolisSampler(
             batch, n_steps=n_steps, mode=IMH_MODES.get(method), likelihood_family=lf, moves=moves
         )
@@ -427,7 +433,7 @@ def _refineChunk(
     raise ValueError(f'unknown refinement method: {method}')
 
 
-def refineProposal(
+def refine_proposal(
     method: str,
     base: Proposal,
     batch: dict[str, torch.Tensor],
@@ -438,7 +444,7 @@ def refineProposal(
     """Refine the (rescaled) MB proposal ``base`` in the (rescaled) ``batch`` space.
 
     Sub-batched over datasets in chunks of at most ``batch_size`` that stay within the
-    element budget (``chunkRows``): the marginal likelihood materialises a (b, max_m, max_n, s)
+    element budget (``chunk_rows``): the marginal likelihood materialises a (b, max_m, max_n, s)
     tensor, so processing the whole batch at once OOMs on large (m, n) regimes. Each dataset's
     PSIS/softmax normalisation and MH chain are per-dataset independent, so chunking is exact.
 
@@ -450,31 +456,31 @@ def refineProposal(
     # each chunk is trimmed to its own group/observation padding (the split-wide padding of
     # `batch` is 3-4x larger on the test splits and every Laplace tensor scales with it); the
     # merged result is padded back to the batch's group count
-    m, n = rowSizes(batch['mask_n'])
+    m, n = row_sizes(batch['mask_n'])
     chunks: list[Proposal] = []
-    for start, end in chunkRows(m, n, draws=base.n_samples, max_rows=max(batch_size, 1)):
-        chunk = trimBatchPadding(sliceBatch(batch, start, end))
-        base_chunk = base.slice_b(start, end).resizeGroups(chunk['mask_n'].shape[1])
-        chunks.append(_refineOnDevice(method, base_chunk, chunk, lf, device))
-    return concatProposalsBatch(chunks).resizeGroups(batch['mask_n'].shape[1])
+    for start, end in chunk_rows(m, n, draws=base.n_samples, max_rows=max(batch_size, 1)):
+        chunk = trim_batch_padding(slice_batch(batch, start, end))
+        base_chunk = base.slice_b(start, end).resize_groups(chunk['mask_n'].shape[1])
+        chunks.append(_refine_on_device(method, base_chunk, chunk, lf, device))
+    return concat_proposals_batch(chunks).resize_groups(batch['mask_n'].shape[1])
 
 
-def _refineOnDevice(
+def _refine_on_device(
     method: str,
     base: Proposal,
     batch: dict[str, torch.Tensor],
     lf: int,
     device: torch.device | str,
 ) -> Proposal:
-    """_refineChunk with inputs moved to ``device`` and the result returned on the CPU."""
+    """_refine_chunk with inputs moved to ``device`` and the result returned on the CPU."""
     device = torch.device(device)
     if device.type == 'cpu':
-        return _refineChunk(method, base, batch, lf)
+        return _refine_chunk(method, base, batch, lf)
     # Proposal.to is in place, and when the whole batch fits one chunk ``base`` is the caller's
     # proposal, so move a slice_b copy (new Proposal over views) rather than the caller's object
     base_dev = base.slice_b(0, base.samples_g.shape[0])
     base_dev.to(device)
-    out = _refineChunk(method, base_dev, toDevice(batch, device), lf)
+    out = _refine_chunk(method, base_dev, to_device(batch, device), lf)
     del base_dev
     out.to('cpu')
     if device.type == 'cuda':
@@ -482,7 +488,7 @@ def _refineOnDevice(
     return out
 
 
-def loadOrRefine(
+def load_or_refine(
     method: str,
     base_proposal: Proposal,
     batch: dict[str, torch.Tensor],
@@ -498,23 +504,23 @@ def loadOrRefine(
     variant: str = '',
     device: torch.device | str = 'cpu',
 ) -> tuple[Proposal, float]:
-    """Cached wrapper around refineProposal; cache is keyed by method/checkpoint/rescale.
+    """Cached wrapper around refine_proposal; cache is keyed by method/checkpoint/rescale.
 
     Returns ``(proposal, refine_seconds)`` where refine_seconds is the total wall time of the
     refinement over the batch (from the cache on a hit), used to offset the MB per-dataset
     timing for the Δtime / time metric. ``device`` is where the refinement runs (see
-    refineProposal); the timed region is synchronised on it. The cache key does not include
+    refine_proposal); the timed region is synchronised on it. The cache key does not include
     the device: the refined posterior is the same target, only the arithmetic differs.
     """
-    cache_path = _sampleCachePath(
+    cache_path = _sample_cache_path(
         data_path, method, ckpt_dir, prefix, n_samples, seed, mask, rescale, variant=variant
     )
-    ref_mtime = cacheRefMtime(data_path, ckpt_dir, prefix)
-    if _forceRefresh(method):
+    ref_mtime = cache_ref_mtime(data_path, ckpt_dir, prefix)
+    if _force_refresh(method):
         logger.info('METABETA_REFRESH_METHODS set; refining %s (bypassing %s)', method, cache_path)
     elif cache_path.exists() and cache_path.stat().st_mtime >= ref_mtime:
         try:
-            proposal, metadata = loadProposalCache(cache_path)
+            proposal, metadata = load_proposal_cache(cache_path)
             logger.info('Loaded cached %s posterior samples from %s', method, cache_path)
             return proposal, float(metadata.get('refine_seconds', 0.0))
         except (KeyError, ValueError) as exc:
@@ -525,10 +531,10 @@ def loadOrRefine(
     dev = torch.device(device)
     if dev.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(dev)
-    synchronizeDevice(dev)
+    synchronize_device(dev)
     t0 = time.perf_counter()
-    proposal = refineProposal(method, base_proposal, batch, lf, batch_size, device=device)
-    synchronizeDevice(dev)
+    proposal = refine_proposal(method, base_proposal, batch, lf, batch_size, device=device)
+    synchronize_device(dev)
     refine_seconds = time.perf_counter() - t0
     if dev.type == 'cuda':
         logger.info(
@@ -538,7 +544,7 @@ def loadOrRefine(
             refine_seconds,
             torch.cuda.max_memory_allocated(dev) / 2**30,
         )
-    saveProposalCache(
+    save_proposal_cache(
         cache_path,
         proposal,
         metadata={
@@ -551,7 +557,7 @@ def loadOrRefine(
     return proposal, refine_seconds
 
 
-def _summaryCachePath(
+def _summary_cache_path(
     data_path: Path,
     method: str,
     mask: np.ndarray | None,
@@ -563,8 +569,8 @@ def _summaryCachePath(
     seed: int | None = None,
     variant: str = '',
 ) -> Path:
-    tag = maskTag(mask)
-    w_tag = weightsTag(method)
+    tag = mask_tag(mask)
+    w_tag = weights_tag(method)
     method = method if not variant else f'{method}@{variant}'
     # model-derived methods (mb + refined) additionally key on checkpoint/prefix/n_samples/seed
     if ckpt_dir is not None:
@@ -577,7 +583,7 @@ def _summaryCachePath(
     return data_path.parent / name
 
 
-def loadOrComputeSummary(
+def load_or_compute_summary(
     proposal: Proposal,
     batch: dict[str, torch.Tensor],
     data_path: Path,
@@ -592,26 +598,26 @@ def loadOrComputeSummary(
     summary_chunk_size: int = 4,
     variant: str = '',
 ) -> EvaluationSummary:
-    """Cached wrapper around getSummary; cache lives next to the data (sibling of test.npz).
+    """Cached wrapper around get_summary; cache lives next to the data (sibling of test.npz).
 
     ``mask`` identifies which datasets of the full test file this summary covers (capacity,
     convergence, and/or fit-success subset), so distinct subsets get distinct caches.
     Model-derived methods (mb + refined) additionally key on checkpoint/prefix/n_samples/seed
     and invalidate on the checkpoint. ``variant`` separates summaries of in-memory batch
-    modifications sharing a data dir (see _sampleCachePath). ``summary_chunk_size`` bounds peak
+    modifications sharing a data dir (see _sample_cache_path). ``summary_chunk_size`` bounds peak
     memory of the predictive/LOO block (does not affect the result, so it is not part of the
     cache key).
     """
     is_model_derived = ckpt_dir is not None
-    cache_path = _summaryCachePath(
+    cache_path = _summary_cache_path(
         data_path, method, mask, lf, rescale, ckpt_dir, prefix, n_samples, seed, variant
     )
-    ref_mtime = cacheRefMtime(
+    ref_mtime = cache_ref_mtime(
         data_path,
         ckpt_dir if is_model_derived else None,
         prefix if is_model_derived else None,
     )
-    if _forceRefresh(method):
+    if _force_refresh(method):
         logger.info(
             'METABETA_REFRESH_METHODS set; computing %s summary (bypassing %s)',
             method,
@@ -627,7 +633,7 @@ def loadOrComputeSummary(
     else:
         logger.info('No usable %s summary cache at %s; computing.', method, cache_path)
 
-    summary = getSummary(
+    summary = get_summary(
         proposal,
         batch,
         likelihood_family=lf,

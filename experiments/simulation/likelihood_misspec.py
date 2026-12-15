@@ -49,9 +49,9 @@ from scipy.special import expit
 
 from metabeta.simulation.simulator import SCALE_PARAMS, SCALE_HYPERPARAMS
 from metabeta.utils.families import POISSON_ETA_CLIP_MAX
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.experiments import DATA_DIR
-from metabeta.utils.fits import REFERENCE_TAG, availableFits, fitPath, saveFits
+from metabeta.utils.fits import REFERENCE_TAG, available_fits, fit_path, save_fits
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def _readHeader(f) -> tuple[tuple[int, ...], bool, np.dtype]:
+def _read_header(f) -> tuple[tuple[int, ...], bool, np.dtype]:
     version = np.lib.format.read_magic(f)
     if version == (1, 0):
         return np.lib.format.read_array_header_1_0(f)
@@ -108,7 +108,7 @@ def _readHeader(f) -> tuple[tuple[int, ...], bool, np.dtype]:
     raise ValueError(f'unsupported npy version: {version}')
 
 
-def sliceNpzStreaming(path: Path, idx: np.ndarray) -> dict[str, np.ndarray]:
+def slice_npz_streaming(path: Path, idx: np.ndarray) -> dict[str, np.ndarray]:
     """Slice every array in an npz along axis 0 without decompressing full arrays.
 
     Fit files hold keys with tens of GB decompressed (e.g. huge nuts_rfx); this streams
@@ -124,7 +124,7 @@ def sliceNpzStreaming(path: Path, idx: np.ndarray) -> dict[str, np.ndarray]:
                 continue
             key = name[:-4]
             with zf.open(name) as f:
-                shape, fortran, dtype = _readHeader(f)
+                shape, fortran, dtype = _read_header(f)
                 if not shape:
                     continue
                 if fortran:
@@ -150,7 +150,7 @@ def sliceNpzStreaming(path: Path, idx: np.ndarray) -> dict[str, np.ndarray]:
 # ---------------------------------------------------------------------------
 
 
-def linearPredictorPadded(batch: dict[str, np.ndarray], i: int) -> np.ndarray:
+def linear_predictor_padded(batch: dict[str, np.ndarray], i: int) -> np.ndarray:
     """η = Xβ + Z·b for dataset ``i`` of a padded batch, over its n active rows."""
     n = int(batch['n'][i])
     d = int(batch['d'][i])
@@ -162,7 +162,7 @@ def linearPredictorPadded(batch: dict[str, np.ndarray], i: int) -> np.ndarray:
     return X @ ffx + (X[:, :q] * rfx[groups]).sum(-1)
 
 
-def _rescaleDataset(batch: dict[str, np.ndarray], i: int, sd: float) -> None:
+def _rescale_dataset(batch: dict[str, np.ndarray], i: int, sd: float) -> None:
     """Divide dataset ``i``'s scale-bearing (hyper)parameters by ``sd`` (Simulator.sample)."""
     for key in SCALE_PARAMS | SCALE_HYPERPARAMS:
         if key in batch:
@@ -172,7 +172,7 @@ def _rescaleDataset(batch: dict[str, np.ndarray], i: int, sd: float) -> None:
         batch['r_squared'][i] = 1.0 - float(batch['sigma_eps'][i]) ** 2
 
 
-def regenerateY(
+def regenerate_y(
     batch: dict[str, np.ndarray],
     kind: str,
     severity: float,
@@ -182,13 +182,13 @@ def regenerateY(
     B = batch['y'].shape[0]
     for i in range(B):
         n = int(batch['n'][i])
-        eta = linearPredictorPadded(batch, i)
+        eta = linear_predictor_padded(batch, i)
         if kind == 'student':
             sigma_eps = float(batch['sigma_eps'][i])
             y = eta + sigma_eps * rng.standard_t(severity, size=n)
             sd = max(float(y.std()), 1e-6)
             y /= sd
-            _rescaleDataset(batch, i, sd)
+            _rescale_dataset(batch, i, sd)
         elif kind == 'negbin':
             mu = np.exp(np.minimum(eta, POISSON_ETA_CLIP_MAX))
             p = severity / (severity + mu)
@@ -207,7 +207,7 @@ def regenerateY(
 # ---------------------------------------------------------------------------
 
 
-def writeConfig(
+def write_config(
     src_dir: Path,
     out_dir: Path,
     data_id: str,
@@ -230,17 +230,17 @@ def writeConfig(
         yaml.safe_dump(cfg, f, sort_keys=False)
 
 
-def copyReferenceFit(src_path: Path, dst_path: Path, idx: np.ndarray) -> None:
+def copy_reference_fit(src_path: Path, dst_path: Path, idx: np.ndarray) -> None:
     """Slice the NUTS reference fit of ``src_path`` onto the baseline ``dst_path``.
 
     Only the reference travels with a baseline (the other fits are not evaluated here);
-    saveFits stamps the checksum of the new ``dst_path``.
+    save_fits stamps the checksum of the new ``dst_path``.
     """
-    sliced = sliceNpzStreaming(fitPath(src_path, REFERENCE_TAG), idx)
-    saveFits(dst_path, REFERENCE_TAG, sliced, force=True)
+    sliced = slice_npz_streaming(fit_path(src_path, REFERENCE_TAG), idx)
+    save_fits(dst_path, REFERENCE_TAG, sliced, force=True)
 
 
-def selectIndices(B: int, n_datasets: int, seed: int) -> np.ndarray:
+def select_indices(B: int, n_datasets: int, seed: int) -> np.ndarray:
     """First ``n_datasets`` of a fixed permutation - deliberately NOT sorted, so smaller
     selections are prefixes of larger ones and their per-index NUTS fits stay valid."""
     if n_datasets > B:
@@ -249,19 +249,19 @@ def selectIndices(B: int, n_datasets: int, seed: int) -> np.ndarray:
     return rng.permutation(B)[:n_datasets]
 
 
-def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
+def generate_combo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
     """Write the baseline + condition dirs for one (family, size); returns new data_ids."""
     src_id = f'{size}-{family}-sampled'
     src_dir = DATA_DIR / src_id
     test_path = src_dir / 'test.npz'
-    if not test_path.exists() or not fitPath(test_path, REFERENCE_TAG).exists():
+    if not test_path.exists() or not fit_path(test_path, REFERENCE_TAG).exists():
         logger.warning('%s: test.npz or its %s fit missing - skipping', src_id, REFERENCE_TAG)
         return []
 
     with np.load(test_path, allow_pickle=True) as z:
         source = {k: z[k] for k in z.files}
     B = source['y'].shape[0]
-    idx = selectIndices(B, cfg.n_datasets, cfg.seed)
+    idx = select_indices(B, cfg.n_datasets, cfg.seed)
     kind, conditions = CONDITIONS[family]
     created = []
 
@@ -273,8 +273,8 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
     else:
         base_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(base_dir / 'test.npz', **{k: v[idx] for k, v in source.items()})
-        copyReferenceFit(test_path, base_dir / 'test.npz', idx)
-        writeConfig(src_dir, base_dir, base_id, cfg.n_datasets, kind, 0.0, idx, cfg.seed)
+        copy_reference_fit(test_path, base_dir / 'test.npz', idx)
+        write_config(src_dir, base_dir, base_id, cfg.n_datasets, kind, 0.0, idx, cfg.seed)
         logger.info('%s: baseline written (%d datasets)', base_id, cfg.n_datasets)
     created.append(base_id)
 
@@ -290,7 +290,9 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
         if out_dir.exists():
             # regenerated y invalidates any fits of the previous data - remove them so
             # stale per-index fit files cannot be reintegrated against the new datasets
-            stale = [fitPath(out_dir / 'test.npz', t) for t in availableFits(out_dir / 'test.npz')]
+            stale = [
+                fit_path(out_dir / 'test.npz', t) for t in available_fits(out_dir / 'test.npz')
+            ]
             stale += sorted((out_dir / 'fits').glob('*.npz'))
             for p in stale:
                 p.unlink()
@@ -302,10 +304,10 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
             if k not in STAT_KEYS and not k.startswith(FIT_PREFIXES)
         }
         rng = np.random.default_rng([cfg.seed, FAMILY_IDS[family], size_pos, cond_pos])
-        regenerateY(batch, kind, severity, rng)
+        regenerate_y(batch, kind, severity, rng)
         out_dir.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_dir / 'test.npz', **batch)
-        writeConfig(src_dir, out_dir, data_id, cfg.n_datasets, kind, severity, idx, cfg.seed)
+        write_config(src_dir, out_dir, data_id, cfg.n_datasets, kind, severity, idx, cfg.seed)
         logger.info(
             '%s: written (%s severity=%g, %d datasets)', data_id, kind, severity, cfg.n_datasets
         )
@@ -317,7 +319,7 @@ def generateCombo(cfg: argparse.Namespace, family: str, size: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def printCommands(families: list[str], sizes: list[str], n_datasets: int) -> None:
+def print_commands(families: list[str], sizes: list[str], n_datasets: int) -> None:
     """Print the NUTS ladder campaign, one size at a time (baseline dirs need no fits)."""
     for size in sizes:
         print(f'\n# --- {size} ---')
@@ -340,16 +342,16 @@ def printCommands(families: list[str], sizes: list[str], n_datasets: int) -> Non
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
 
     if cfg.print_commands:
-        printCommands(cfg.families, cfg.sizes, cfg.n_datasets)
+        print_commands(cfg.families, cfg.sizes, cfg.n_datasets)
         return
 
     created = []
     for family in cfg.families:
         for size in cfg.sizes:
-            created += generateCombo(cfg, family, size)
+            created += generate_combo(cfg, family, size)
     if not created:
         logger.error('No data dirs generated.')
         return
@@ -358,7 +360,7 @@ def main() -> None:
     for data_id in created:
         print(f'  {data_id}')
     print('\nNUTS fit campaign (baseline dirs reuse existing fits):')
-    printCommands(cfg.families, cfg.sizes, cfg.n_datasets)
+    print_commands(cfg.families, cfg.sizes, cfg.n_datasets)
 
 
 if __name__ == '__main__':

@@ -8,34 +8,34 @@ from torch import distributions as D
 
 from metabeta.utils.psis import psislw
 from metabeta.utils.results import Proposal
-from metabeta.utils.constants import hasSigmaEps
-from metabeta.utils.families import posteriorPredictiveDist, sampleFfxTorch, sampleSigmaTorch
+from metabeta.utils.constants import has_sigma_eps
+from metabeta.utils.families import posterior_predictive_dist, sample_ffx_torch, sample_sigma_torch
 
 
-def getPriorSamples(
+def get_prior_samples(
     data: dict[str, torch.Tensor], n_samples: int, likelihood_family: int = 0
 ) -> Proposal:
-    has_eps = hasSigmaEps(likelihood_family)
+    has_eps = has_sigma_eps(likelihood_family)
     shape = (n_samples,)
 
     # fixed effects
     mask = data['mask_d'].unsqueeze(-2)
     loc, scale = data['nu_ffx'], data['tau_ffx'] + 1e-12
     family_ffx = data['family_ffx']
-    ffx = sampleFfxTorch(loc, scale, family_ffx, shape).movedim(0, 1) * mask
+    ffx = sample_ffx_torch(loc, scale, family_ffx, shape).movedim(0, 1) * mask
 
     # sigma rfx
     mask = data['mask_q'].unsqueeze(-2)
     scale = data['tau_rfx'] + 1e-12
     family_sigma_rfx = data['family_sigma_rfx']
-    sigma_rfx = sampleSigmaTorch(scale, family_sigma_rfx, shape).movedim(0, 1) * mask
+    sigma_rfx = sample_sigma_torch(scale, family_sigma_rfx, shape).movedim(0, 1) * mask
 
     # sigma eps
     global_parts = [ffx, sigma_rfx]
     if has_eps:
         scale = data['tau_eps'] + 1e-12
         family_sigma_eps = data['family_sigma_eps']
-        sigma_eps = sampleSigmaTorch(scale, family_sigma_eps, shape).movedim(0, 1)
+        sigma_eps = sample_sigma_torch(scale, family_sigma_eps, shape).movedim(0, 1)
         global_parts.append(sigma_eps.unsqueeze(-1))
 
     # rfx
@@ -52,7 +52,7 @@ def getPriorSamples(
     return Proposal(out, has_sigma_eps=has_eps)
 
 
-def getPosteriorPredictive(
+def get_posterior_predictive(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
     likelihood_family: int = 0,
@@ -61,10 +61,10 @@ def getPosteriorPredictive(
     ffx = proposal.ffx  # (b, s, d)
     sigma_eps = proposal.sigma_eps if proposal.has_sigma_eps else ffx.new_zeros(ffx.shape[:2])
     rfx = proposal.rfx  # (b, m, s, q)
-    return posteriorPredictiveDist(ffx, sigma_eps, rfx, data['X'], data['Z'], likelihood_family)
+    return posterior_predictive_dist(ffx, sigma_eps, rfx, data['X'], data['Z'], likelihood_family)
 
 
-def posteriorPredictiveNLL(
+def posterior_predictive_nll(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,
@@ -111,7 +111,7 @@ def posteriorPredictiveNLL(
         raise ValueError(f'unknown mode: {mode}')
 
 
-def psisLooNLL(
+def psis_loo_nll(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,
@@ -143,7 +143,7 @@ def psisLooNLL(
         samples (flow / IS). For MCMC, pass mean(ESS) / n_draws to set the
         correct PSIS tail threshold.
     log_p : precomputed log_prob tensor (b, m, n, s). When provided, skips the
-        pp.log_prob call (avoids recomputing when sharing with posteriorPredictiveNLL).
+        pp.log_prob call (avoids recomputing when sharing with posterior_predictive_nll).
     """
 
     if log_p is None:
@@ -202,7 +202,7 @@ def psisLooNLL(
     return loo_nll, pareto_k
 
 
-def posteriorPredictiveSample(
+def posterior_predictive_sample(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
 ) -> torch.Tensor:
@@ -212,7 +212,7 @@ def posteriorPredictiveSample(
     return y_rep   # (b, m, n, s)
 
 
-def _predQuantile(
+def _pred_quantile(
     y_rep: torch.Tensor,
     levels: torch.Tensor,
     w: torch.Tensor | None,
@@ -242,7 +242,7 @@ def _predQuantile(
     return q_flat.reshape(b, m, n, -1).permute(3, 0, 1, 2)   # (n_levels, b, m, n)
 
 
-def _ppcNormal(
+def _ppc_normal(
     pp: D.Normal,
     y_obs: torch.Tensor,
     mask: torch.Tensor,
@@ -296,7 +296,7 @@ def _ppcNormal(
     return coverage, width
 
 
-def posteriorPredictiveCoverage(
+def posterior_predictive_coverage(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,
@@ -335,7 +335,7 @@ def posteriorPredictiveCoverage(
 
     if isinstance(pp, D.Normal):
         with torch.no_grad():
-            return _ppcNormal(pp, y_obs, mask, mask_f, n_obs, alphas, w)
+            return _ppc_normal(pp, y_obs, mask, mask_f, n_obs, alphas, w)
 
     # Sampling fallback for non-Normal families
     with torch.no_grad():
@@ -343,7 +343,7 @@ def posteriorPredictiveCoverage(
 
     all_levels = sorted({q for alpha in alphas for q in (alpha / 2, 1 - alpha / 2)})
     levels_t = y_rep.new_tensor(all_levels)
-    quantiles = _predQuantile(y_rep, levels_t, w)   # (n_levels, b, m, n)
+    quantiles = _pred_quantile(y_rep, levels_t, w)   # (n_levels, b, m, n)
     level_idx = {lv: i for i, lv in enumerate(all_levels)}
 
     n_alphas = len(alphas)
@@ -361,7 +361,7 @@ def posteriorPredictiveCoverage(
     return coverage, width
 
 
-def intervalCheck(
+def interval_check(
     t_obs: torch.Tensor,  # (b, )
     t_rep: torch.Tensor,  # (b, s)
     alpha: float = 0.05,
@@ -382,38 +382,38 @@ def intervalCheck(
     }
 
 
-def _groupMeans(y: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+def _group_means(y: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     n = mask.sum(dim=2).clamp_min(1.0)   # (b, m, 1)
     return (y * mask).sum(dim=2) / n   # (b, m, s)
 
 
-def ppcWithinGroupSD(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
+def ppc_within_group_sd(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
     mask_n = data['mask_n'].unsqueeze(-1).float()   # (b, m, n, 1)
     mask_m = data['mask_m'].unsqueeze(-1).float()   # (b, m, 1)
-    means = _groupMeans(y_rep, mask_n)   # (b, m, s)
+    means = _group_means(y_rep, mask_n)   # (b, m, s)
     n_i = data['ns'].clamp_min(1).unsqueeze(-1)   # (b, m, 1)
     var = ((y_rep - means.unsqueeze(2)).square() * mask_n).sum(dim=2) / n_i
     var_within = (var * mask_m).sum(dim=1) / data['m'].unsqueeze(-1)
     return var_within.sqrt()
 
 
-def ppcBetweenGroupSD(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
+def ppc_between_group_sd(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
     mask_n = data['mask_n'].unsqueeze(-1).float()   # (b, m, n, 1)
     mask_m = data['mask_m'].unsqueeze(-1).float()   # (b, m, 1)
-    means = _groupMeans(y_rep, mask_n)
+    means = _group_means(y_rep, mask_n)
     m = data['m'].unsqueeze(-1)
     mean = (means * mask_m).sum(dim=1) / m
     var_between = ((means - mean.unsqueeze(1)).square() * mask_m).sum(dim=1) / m
     return var_between.sqrt()
 
 
-def ppcICC(sd_between: torch.Tensor, sd_within: torch.Tensor) -> torch.Tensor:
+def ppc_icc(sd_between: torch.Tensor, sd_within: torch.Tensor) -> torch.Tensor:
     var_between = sd_between.square()
     var_within = sd_within.square()
     return var_between / (var_between + var_within + 1e-12)
 
 
-def posteriorPredictiveR2(
+def posterior_predictive_r2(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,
@@ -442,7 +442,7 @@ def posteriorPredictiveR2(
     return 1 - ss_res / ss_tot.clamp(min=1e-12)
 
 
-def posteriorPredictiveAUC(
+def posterior_predictive_auc(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,
@@ -478,7 +478,7 @@ def posteriorPredictiveAUC(
     return auc
 
 
-def posteriorPredictiveDeviance(
+def posterior_predictive_deviance(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],
     w: torch.Tensor | None = None,

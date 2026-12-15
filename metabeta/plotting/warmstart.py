@@ -20,11 +20,11 @@ from pathlib import Path
 
 from matplotlib import pyplot as plt
 
-from metabeta.utils.plot import DPI, savePlot
-from metabeta.utils.warmfit import COND_STYLE, collectWarmRecords, plotWarmPanel
+from metabeta.utils.plot import DPI, save_plot
+from metabeta.utils.warmfit import COND_STYLE, collect_warm_records, plot_warm_panel
 
 
-def plotWarmStart(
+def plot_warm_start(
     dirs: list[Path],
     fits_tag: str,
     conds: list[str] | None = None,
@@ -40,13 +40,13 @@ def plotWarmStart(
         if not (d / fits_tag).exists():
             print(f'[warn] fits dir not found: {d / fits_tag} - skipping')
             continue
-        records.extend(collectWarmRecords(d, fits_tag, conds))
+        records.extend(collect_warm_records(d, fits_tag, conds))
 
     if not records:
         raise ValueError('No records collected - check dirs and fits_tag.')
 
     fig, ax = plt.subplots(1, 1, figsize=(6, 5), dpi=DPI)
-    plotWarmPanel(
+    plot_warm_panel(
         ax,
         records,
         'ess_s',
@@ -62,8 +62,8 @@ def plotWarmStart(
     saved = None
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        saved = savePlot(out_dir, 'warmstart')
-        savePlot(out_dir, 'warmstart', ending='pdf')
+        saved = save_plot(out_dir, 'warmstart')
+        save_plot(out_dir, 'warmstart', ending='pdf')
     if show:
         plt.show()
     plt.close(fig)
@@ -91,7 +91,7 @@ def _setup() -> argparse.Namespace:
 
 if __name__ == '__main__':
     args = _setup()
-    path = plotWarmStart(
+    path = plot_warm_start(
         dirs=args.dirs,
         fits_tag=args.fits_tag,
         conds=args.conds,

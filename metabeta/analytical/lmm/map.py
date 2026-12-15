@@ -6,23 +6,23 @@ import torch
 from torch.nn import functional as F
 
 from metabeta.analytical.linalg import (
-    _adaptiveRidge,
-    _adaptiveRidgeBm,
-    _clipRowGradNorm_,
-    _keepRows,
-    _safeSolve,
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _clip_row_grad_norm_,
+    _keep_rows,
+    _safe_solve,
 )
-from metabeta.analytical.lmm.lmm import _normalGlsAndBlups
-from metabeta.utils.families import logProbFfx, logProbSigma
-from metabeta.utils.linalg import choleskySolve
+from metabeta.analytical.lmm.lmm import _normal_gls_and_blups
+from metabeta.utils.families import log_prob_ffx, log_prob_sigma
+from metabeta.utils.linalg import chol_solve
 
 __all__ = [
-    'refineNormalLaplaceEb',
-    'refineNormalMapSrfx',
+    'refine_normal_laplace_eb',
+    'refine_normal_map_srfx',
 ]
 
 
-def _fixedCorrFromStats(
+def _fixed_corr_from_stats(
     stats: dict[str, torch.Tensor],
     eta_rfx: torch.Tensor | None,
     mask_q: torch.Tensor | None,
@@ -52,11 +52,11 @@ def _fixedCorrFromStats(
     return 0.5 * (corr + corr.mT)
 
 
-def _psiFromSigmaCorr(sigma_rfx: torch.Tensor, corr: torch.Tensor) -> torch.Tensor:
+def _psi_from_sigma_corr(sigma_rfx: torch.Tensor, corr: torch.Tensor) -> torch.Tensor:
     return corr[:, None, :, :] * sigma_rfx[:, :, :, None] * sigma_rfx[:, :, None, :]
 
 
-def _logMarginalLikelihoodNormal(
+def _log_marginal_likelihood_normal(
     beta: torch.Tensor,
     sigma_rfx: torch.Tensor,
     sigma_eps: torch.Tensor,
@@ -70,13 +70,13 @@ def _logMarginalLikelihoodNormal(
     y = ym.unsqueeze(-1)
     mask_n4 = mask_n.unsqueeze(-1)
     B, S, q = sigma_rfx.shape
-    Psi = _psiFromSigmaCorr(sigma_rfx.clamp(min=1e-6), corr)
+    Psi = _psi_from_sigma_corr(sigma_rfx.clamp(min=1e-6), corr)
     eye_q = torch.eye(q, device=Psi.device, dtype=Psi.dtype)
     jitter = 1e-6 * eye_q
 
     chol_Psi, info_Psi = torch.linalg.cholesky_ex(Psi + jitter)
     psi_ok = info_Psi == 0
-    Psi_inv = choleskySolve(eye_q.expand(B, S, q, q), chol_Psi)
+    Psi_inv = chol_solve(eye_q.expand(B, S, q, q), chol_Psi)
     log_det_Psi = 2.0 * chol_Psi.diagonal(dim1=-2, dim2=-1).log().sum(-1)
 
     Z_masked = Zm * mask_n4
@@ -92,7 +92,7 @@ def _logMarginalLikelihoodNormal(
     chol_M, info_M = torch.linalg.cholesky_ex(M + jitter)
     M_ok = info_M == 0
     log_det_M = 2.0 * chol_M.diagonal(dim1=-2, dim2=-1).log().sum(-1)
-    M_inv_Ztr = choleskySolve(Ztr.unsqueeze(-1), chol_M).squeeze(-1)
+    M_inv_Ztr = chol_solve(Ztr.unsqueeze(-1), chol_M).squeeze(-1)
     hMh = (Ztr * M_inv_Ztr).sum(-1)
 
     log_det_V = log_det_M + log_det_Psi[:, None, :] + n_i[:, :, None] * s2e.log()[:, None, :]
@@ -103,7 +103,7 @@ def _logMarginalLikelihoodNormal(
     return torch.where(active_m, ll_i, ll_i.new_zeros(())).sum(dim=1)
 
 
-def _logMarginalTarget(
+def _log_marginal_target(
     beta: torch.Tensor,
     log_sigma_rfx: torch.Tensor,
     log_sigma_eps: torch.Tensor,
@@ -125,7 +125,9 @@ def _logMarginalTarget(
 ) -> torch.Tensor:
     sigma_rfx = log_sigma_rfx.exp()
     sigma_eps = log_sigma_eps.exp()
-    ll = _logMarginalLikelihoodNormal(beta, sigma_rfx, sigma_eps, corr, Xm, ym, Zm, mask_n, mask_m)
+    ll = _log_marginal_likelihood_normal(
+        beta, sigma_rfx, sigma_eps, corr, Xm, ym, Zm, mask_n, mask_m
+    )
 
     d = beta.shape[-1]
     q = sigma_rfx.shape[-1]
@@ -136,20 +138,20 @@ def _logMarginalTarget(
     mask_d_lp = mask_d[..., :d].unsqueeze(-2).to(beta.dtype)
     mask_q_lp = mask_q[..., :q].unsqueeze(-2).to(beta.dtype)
 
-    lp = logProbFfx(
+    lp = log_prob_ffx(
         beta,
         nu_ffx[..., :d].unsqueeze(-2),
         tau_ffx[..., :d].unsqueeze(-2) + 1e-12,
         family_ffx,
         mask_d_lp,
     )
-    lp = lp + logProbSigma(
+    lp = lp + log_prob_sigma(
         sigma_rfx,
         tau_rfx[..., :q].unsqueeze(-2) + 1e-12,
         family_sigma_rfx,
         mask_q_lp,
     )
-    lp = lp + logProbSigma(
+    lp = lp + log_prob_sigma(
         sigma_eps,
         tau_eps.unsqueeze(-1) + 1e-12,
         family_sigma_eps,
@@ -157,7 +159,7 @@ def _logMarginalTarget(
     return ll + lp
 
 
-def _replacePsiDiag(
+def _replace_psi_diag(
     Psi: torch.Tensor,
     sigma_rfx: torch.Tensor,
     mask_q: torch.Tensor | None,
@@ -178,7 +180,7 @@ def _replacePsiDiag(
     return Psi + F.pad(refined - Psi_q, (0, Psi.shape[-1] - q, 0, Psi.shape[-2] - q))
 
 
-def _normalSigmaGridBetaAverage(
+def _normal_sigma_grid_beta_average(
     Xm: torch.Tensor,
     ym: torch.Tensor,
     Zm: torch.Tensor,
@@ -238,7 +240,7 @@ def _normalSigmaGridBetaAverage(
         se2[:, None, None, None] / sigma2_grid[:, :, None, :]
     )
     eye_q_bsm = eye_q.expand(B, S, m, q, q)
-    W_g = _safeSolve(inner + _adaptiveRidgeBm(inner), eye_q_bsm)
+    W_g = _safe_solve(inner + _adaptive_ridge_bm(inner), eye_q_bsm)
     W_ZtX = torch.einsum('bsmqp,bmpd->bsmqd', W_g, ZtX)
     correction_XX = torch.einsum('bmdq,bsmqk->bsdk', XtZ, W_ZtX)
     W_Zty = torch.einsum('bsmqp,bmp->bsmq', W_g, Zty)
@@ -250,11 +252,11 @@ def _normalSigmaGridBetaAverage(
     prior_prec = 1.0 / tau_ffx[..., :d].clamp(min=1e-4).square()
     A = A + torch.diag_embed(prior_prec[:, None, :])
     b = b + prior_prec[:, None, :] * nu_ffx[..., :d][:, None, :]
-    beta_grid = _safeSolve(A + _adaptiveRidge(A), b).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
+    beta_grid = _safe_solve(A + _adaptive_ridge(A), b).nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
     beta_grid = beta_grid.clamp(-20.0, 20.0)
 
     corr = torch.eye(q, device=device, dtype=dtype).expand(B, q, q)
-    target = _logMarginalTarget(
+    target = _log_marginal_target(
         beta_grid,
         sigma_grid.log(),
         sigma_eps.clamp(min=1e-4, max=20.0).log()[:, None].expand(B, S),
@@ -280,12 +282,12 @@ def _normalSigmaGridBetaAverage(
         active_d = mask_d[..., :d].bool()
         beta_avg = torch.where(active_d, beta_avg, beta_grid[:, 0, :])
     if return_condition:
-        beta_cond = _normalBetaPrecisionCondition(A_data[:, base_idx], mask_d)
+        beta_cond = _normal_beta_precision_condition(A_data[:, base_idx], mask_d)
         return beta_avg, beta_cond
     return beta_avg
 
 
-def _normalBetaPrecisionCondition(
+def _normal_beta_precision_condition(
     precision: torch.Tensor,
     mask_d: torch.Tensor | None,
 ) -> torch.Tensor:
@@ -310,7 +312,7 @@ def _normalBetaPrecisionCondition(
     return cond
 
 
-def _normalSigmaRfxGridRefine(
+def _normal_sigma_rfx_grid_refine(
     beta: torch.Tensor,
     sigma_rfx_base: torch.Tensor,
     log_sigma_eps: torch.Tensor,
@@ -364,7 +366,7 @@ def _normalSigmaRfxGridRefine(
         )
         _search_base = torch.max(sigma_rfx[:, j : j + 1], _tau_floor)
         candidates[:, :, j] = (_search_base * scale_tensor[None]).clamp(min=1e-4, max=20.0)
-        candidate_target = _logMarginalTarget(
+        candidate_target = _log_marginal_target(
             beta[:, None, :].expand(B, S, beta.shape[-1]),
             candidates.log(),
             log_sigma_eps[:, None].expand(B, S),
@@ -402,7 +404,7 @@ def _normalSigmaRfxGridRefine(
 
 
 @torch.no_grad()
-def _normalTailBetaCorrection(
+def _normal_tail_beta_correction(
     sigma_rfx: torch.Tensor,
     beta_output: torch.Tensor,
     Xm: torch.Tensor,
@@ -446,7 +448,7 @@ def _normalTailBetaCorrection(
     beta_next = beta_output
     gate_out = torch.zeros((B,), device=device, dtype=dtype)
     if bool(eligible_d.any()):
-        beta_grid, beta_cond = _normalSigmaGridBetaAverage(
+        beta_grid, beta_cond = _normal_sigma_grid_beta_average(
             Xm,
             ym,
             Zm,
@@ -496,7 +498,7 @@ def _normalTailBetaCorrection(
             b_ols = Xty_ols / se2_ols[:, None] + prior_prec_ols * nu_ffx[..., :d_ols].to(
                 device=device, dtype=dtype
             )
-            beta_ols = _safeSolve(A_ols + _adaptiveRidge(A_ols), b_ols).nan_to_num(
+            beta_ols = _safe_solve(A_ols + _adaptive_ridge(A_ols), b_ols).nan_to_num(
                 nan=0.0, posinf=0.0, neginf=0.0
             )
             beta_ols = beta_ols.clamp(min=cap_lo, max=cap_hi)
@@ -514,7 +516,7 @@ def _normalTailBetaCorrection(
 
 
 @torch.no_grad()
-def _normalSigmaRfxRescue(
+def _normal_sigma_rfx_rescue(
     sigma_rfx: torch.Tensor,
     beta_output: torch.Tensor,
     final_target: torch.Tensor,
@@ -571,7 +573,7 @@ def _normalSigmaRfxRescue(
     def _prof_target(sig_v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         _sig2 = sig_v.square().clamp(min=1e-8)
         _inner = _ZtZ_safe_r + torch.diag_embed(_se2_r[:, None, None] / _sig2[:, None, :])
-        _W_g = _safeSolve(_inner + _adaptiveRidgeBm(_inner), _eye_q_bm_r)
+        _W_g = _safe_solve(_inner + _adaptive_ridge_bm(_inner), _eye_q_bm_r)
         _W_ZtX = torch.einsum('bmqp,bmpd->bmqd', _W_g, _ZtX_r)
         _corr_XX = torch.einsum('bmdq,bmqk->bdk', _XtZ_r, _W_ZtX)
         _W_Zty = torch.einsum('bmqp,bmp->bmq', _W_g, _Zty_r)
@@ -579,11 +581,11 @@ def _normalSigmaRfxRescue(
         _A = (_XtX_r - _corr_XX) / _se2_r[:, None, None] + torch.diag_embed(_pprec)
         _b = (_Xty_r - _corr_Xy) / _se2_r[:, None] + _pprec * _pnu
         _beta = (
-            _safeSolve(_A + _adaptiveRidge(_A), _b)
+            _safe_solve(_A + _adaptive_ridge(_A), _b)
             .nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
             .clamp(-20.0, 20.0)
         )
-        _t = _logMarginalTarget(
+        _t = _log_marginal_target(
             _beta[:, None, :],
             sig_v.clamp(min=1e-4, max=20.0).log()[:, None, :],
             log_sigma_eps[:, None],
@@ -629,7 +631,7 @@ def _normalSigmaRfxRescue(
     return sigma_rfx, beta_output, final_target, rescue_accept
 
 
-def _recomputeNormalFinalDiagMap(
+def _recompute_normal_final_diag_map(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -668,7 +670,7 @@ def _recomputeNormalFinalDiagMap(
     se2 = stats['sigma_eps_est'].squeeze(-1).clamp(min=1e-6).square()
     beta_fallback = stats.get('beta_wg', stats['beta_est'])
 
-    gls = _normalGlsAndBlups(
+    gls = _normal_gls_and_blups(
         Xm,
         ym,
         Zm,
@@ -688,7 +690,7 @@ def _recomputeNormalFinalDiagMap(
     )
 
     if beta_override is None:
-        beta_ols = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+        beta_ols = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
         active_d_count = (XtX.diagonal(dim1=-2, dim2=-1).abs() > 1e-8).sum(dim=-1)
         alpha = torch.where(
             active_d_count <= 8,
@@ -748,7 +750,7 @@ def _recomputeNormalFinalDiagMap(
     return out
 
 
-def _guardNormalAliasedBlups(
+def _guard_normal_aliased_blups(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -808,11 +810,11 @@ def _guardNormalAliasedBlups(
 
     XtX = torch.einsum('bmnd,bmnk->bdk', Xm, Xm)
     Xty = torch.einsum('bmnd,bmn->bd', Xm, ym)
-    beta_ols = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+    beta_ols = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
     beta_ols = beta_ols.nan_to_num(nan=0.0, posinf=0.0, neginf=0.0)
     beta_for_blup = torch.where(guard[:, None], beta_ols, beta_base)
 
-    out = _recomputeNormalFinalDiagMap(
+    out = _recompute_normal_final_diag_map(
         stats,
         Xm,
         ym,
@@ -829,7 +831,7 @@ def _guardNormalAliasedBlups(
     return out
 
 
-def refineNormalMapSrfx(
+def refine_normal_map_srfx(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -861,7 +863,7 @@ def refineNormalMapSrfx(
     q = Zm.shape[-1]
     if q == 0 or n_steps <= 0:
         return stats
-    corr = _fixedCorrFromStats(stats, eta_rfx, mask_q, q)
+    corr = _fixed_corr_from_stats(stats, eta_rfx, mask_q, q)
 
     beta = stats['beta_est'].detach().clone().requires_grad_(True)
     log_sigma_rfx = (
@@ -878,7 +880,7 @@ def refineNormalMapSrfx(
     with torch.enable_grad():
         for _ in range(n_steps):
             optimizer.zero_grad(set_to_none=True)
-            target = _logMarginalTarget(
+            target = _log_marginal_target(
                 beta.unsqueeze(1),
                 log_sigma_rfx.unsqueeze(1),
                 log_sigma_eps.unsqueeze(1),
@@ -906,7 +908,7 @@ def refineNormalMapSrfx(
                 prev = [p.detach().clone() for p in params]
             loss = -torch.where(active, target, 0.0).sum()
             loss.backward()
-            _clipRowGradNorm_([beta, log_sigma_rfx, log_sigma_eps], max_norm=10.0)
+            _clip_row_grad_norm_([beta, log_sigma_rfx, log_sigma_eps], max_norm=10.0)
             optimizer.step()
             with torch.no_grad():
                 beta.clamp_(-20.0, 20.0)
@@ -914,7 +916,7 @@ def refineNormalMapSrfx(
                 log_sigma_eps.clamp_(math.log(1e-4), math.log(20.0))
                 if n_active < B:
                     for p, p_prev in zip(params, prev):
-                        p.copy_(_keepRows(~active, p_prev, p))
+                        p.copy_(_keep_rows(~active, p_prev, p))
 
     sigma_rfx = log_sigma_rfx.detach().exp()
     sigma_eps_map = log_sigma_eps.detach().exp()
@@ -954,7 +956,7 @@ def refineNormalMapSrfx(
             if beta_sigma_grid:
                 eligible_d = (d_count >= int(beta_sigma_grid_min_d))[:, None]
                 stabilize = cap_components & eligible_d
-                beta_grid = _normalSigmaGridBetaAverage(
+                beta_grid = _normal_sigma_grid_beta_average(
                     Xm,
                     ym,
                     Zm,
@@ -985,7 +987,7 @@ def refineNormalMapSrfx(
     out['normal_map_sigma_eps'] = sigma_eps_map.unsqueeze(-1)
     if 'Psi' in stats:
         if recompute_blup:
-            return _recomputeNormalFinalDiagMap(
+            return _recompute_normal_final_diag_map(
                 out,
                 Xm,
                 ym,
@@ -1000,11 +1002,11 @@ def refineNormalMapSrfx(
                 beta_override=beta_override,
                 beta_for_blup_override=beta_for_blup_override,
             )
-        out['Psi'] = _replacePsiDiag(stats['Psi'], sigma_rfx, mask_q)
+        out['Psi'] = _replace_psi_diag(stats['Psi'], sigma_rfx, mask_q)
     return out
 
 
-def refineNormalLaplaceEb(
+def refine_normal_laplace_eb(
     stats: dict[str, torch.Tensor],
     Xm: torch.Tensor,
     ym: torch.Tensor,
@@ -1058,7 +1060,7 @@ def refineNormalLaplaceEb(
     corr = torch.eye(q, device=device, dtype=dtype).expand(B, q, q)
 
     def target_for(sigma_rfx: torch.Tensor, log_sigma_eps_value: torch.Tensor) -> torch.Tensor:
-        return _logMarginalTarget(
+        return _log_marginal_target(
             beta.unsqueeze(1),
             sigma_rfx.clamp(min=1e-4, max=20.0).log().unsqueeze(1),
             log_sigma_eps_value.unsqueeze(1),
@@ -1089,11 +1091,11 @@ def refineNormalLaplaceEb(
         ZtZ = torch.einsum('bmnq,bmnr->bmqr', Zm, Zm)
         inner = ZtZ + torch.diag_embed(se2[:, None, None] / sigma2_base[:, None, :])
         inner = torch.where(active[:, :, None, None], inner, eye_q)
-        W_g = _safeSolve(inner + _adaptiveRidgeBm(inner), eye_q_bm)
+        W_g = _safe_solve(inner + _adaptive_ridge_bm(inner), eye_q_bm)
 
         XtX = torch.einsum('bmnd,bmnk->bdk', Xm, Xm)
         Xty = torch.einsum('bmnd,bmn->bd', Xm, ym)
-        beta_ols = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+        beta_ols = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
         active_d_count = (XtX.diagonal(dim1=-2, dim2=-1).abs() > 1e-8).sum(dim=-1)
         alpha = torch.where(
             active_d_count <= 8,
@@ -1127,7 +1129,7 @@ def refineNormalLaplaceEb(
             _running_target = torch.where(accept, final_target, base_target)
             _n_rounds = max(1, int(sigma_grid_max_rounds))
             for _round_idx in range(_n_rounds):
-                sigma_rfx, _round_best_target, _round_changed = _normalSigmaRfxGridRefine(
+                sigma_rfx, _round_best_target, _round_changed = _normal_sigma_rfx_grid_refine(
                     beta,
                     sigma_rfx,
                     log_sigma_eps_base,
@@ -1164,7 +1166,7 @@ def refineNormalLaplaceEb(
             final_target = _running_target
 
         if sigma_grid_rescue:
-            sigma_rfx, beta_output, final_target, _rescue_accept = _normalSigmaRfxRescue(
+            sigma_rfx, beta_output, final_target, _rescue_accept = _normal_sigma_rfx_rescue(
                 sigma_rfx,
                 beta_output,
                 final_target,
@@ -1203,7 +1205,7 @@ def refineNormalLaplaceEb(
     _sigma_eps_for_grid = (
         stats.get('normal_map_sigma_eps', stats['sigma_eps_est']).squeeze(-1).detach()
     )
-    beta_output_next, beta_tail_gate = _normalTailBetaCorrection(
+    beta_output_next, beta_tail_gate = _normal_tail_beta_correction(
         sigma_rfx,
         beta_output,
         Xm,
@@ -1243,7 +1245,7 @@ def refineNormalLaplaceEb(
             _blup_beta_override = None
             if beta.shape[-1] > 4:
                 _blup_beta_override = torch.where(_rescue_accept[:, None], beta_output_next, beta)
-            out = _recomputeNormalFinalDiagMap(
+            out = _recompute_normal_final_diag_map(
                 out,
                 Xm,
                 ym,
@@ -1258,7 +1260,7 @@ def refineNormalLaplaceEb(
                 beta_override=beta_output_next if beta.shape[-1] > 4 else None,
                 beta_for_blup_override=_blup_beta_override,
             )
-            return _guardNormalAliasedBlups(
+            return _guard_normal_aliased_blups(
                 out,
                 Xm,
                 ym,

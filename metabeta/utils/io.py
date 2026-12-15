@@ -1,2 +1,2 @@
-# Split into metabeta.utils.device (getDevice, setDevice)
-# and metabeta.utils.names (datasetFilename, runName).
+# Split into metabeta.utils.device (get_device, set_device)
+# and metabeta.utils.names (dataset_filename, run_name).

@@ -53,29 +53,29 @@ import bambi as bmb
 
 from metabeta.models.approximator import Approximator
 from metabeta.utils.config import (
-    assimilateConfig,
-    loadDataConfig,
+    assimilate_config,
+    load_data_config,
 )
-from metabeta.utils.dataloader import collateGrouped, toDevice
+from metabeta.utils.dataloader import collate_grouped, to_device
 from metabeta.utils.constants import (
-    bambiFamilyName,
-    hasSigmaEps,
+    bambi_family_name,
+    has_sigma_eps,
     FFX_FAMILIES,
     SIGMA_FAMILIES,
     STUDENT_DF,
 )
-from metabeta.utils.device import setDevice
-from metabeta.utils.names import datasetFilename, runName
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.padding import padToModel, unpad
+from metabeta.utils.device import set_device
+from metabeta.utils.names import dataset_filename, run_name
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.padding import pad_to_model, unpad
 from metabeta.posthoc.importance import ImportanceSampler
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.experiments import (
     CHECKPOINT_DIR,
     DATA_DIR,
     EVALUATION_CONFIG_DIR,
     RESULTS_DIR,
-    loadApproximator,
+    load_approximator,
 )
 
 EVAL_CFG_DIR = EVALUATION_CONFIG_DIR
@@ -116,7 +116,7 @@ def setup() -> argparse.Namespace:
 # ---------------------------------------------------------------------------
 
 
-def loadEvalConfig(name: str, **overrides) -> argparse.Namespace:
+def load_eval_config(name: str, **overrides) -> argparse.Namespace:
     path = EVAL_CFG_DIR / f'{name}.yaml'
     assert path.exists(), f'eval config not found: {path}'
     with open(path) as f:
@@ -126,12 +126,12 @@ def loadEvalConfig(name: str, **overrides) -> argparse.Namespace:
     return argparse.Namespace(**cfg)
 
 
-def initModel(cfg: argparse.Namespace, device: torch.device):
-    data_cfg = loadDataConfig(cfg.data_id)
-    assimilateConfig(cfg, data_cfg)
+def init_model(cfg: argparse.Namespace, device: torch.device):
+    data_cfg = load_data_config(cfg.data_id)
+    assimilate_config(cfg, data_cfg)
 
-    run = runName(vars(cfg))
-    model = loadApproximator(
+    run = run_name(vars(cfg))
+    model = load_approximator(
         cfg,
         device,
         CHECKPOINT_DIR / run,
@@ -142,7 +142,7 @@ def initModel(cfg: argparse.Namespace, device: torch.device):
     return model, data_cfg
 
 
-def resetRng(model: Approximator, seed: int) -> None:
+def reset_rng(model: Approximator, seed: int) -> None:
     model.posterior_g.base_dist.base.rng = np.random.default_rng(seed)  # type: ignore
     if hasattr(model, 'posterior_l'):
         model.posterior_l.base_dist.base.rng = np.random.default_rng(seed)  # type: ignore
@@ -153,7 +153,7 @@ def resetRng(model: Approximator, seed: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def perturbDataset(ds: dict[str, np.ndarray], scale: float) -> dict[str, np.ndarray]:
+def perturb_dataset(ds: dict[str, np.ndarray], scale: float) -> dict[str, np.ndarray]:
     """Add scale × mean-centered(X)² nonlinear term to y.
 
     For each predictor column (excluding the intercept), compute x_j - mean(x_j),
@@ -172,7 +172,7 @@ def perturbDataset(ds: dict[str, np.ndarray], scale: float) -> dict[str, np.ndar
     nonlinear = (centered**2).sum(axis=1)  # (n,)
     out['y'] = ds['y'] + scale * nonlinear
     # the precomputed analytical stats belong to the unperturbed y; without them the flow
-    # computes them from the perturbed data (Approximator._resolveStats)
+    # computes them from the perturbed data (Approximator._resolve_stats)
     for key in (
         'beta_est',
         'sigma_rfx_est',
@@ -191,7 +191,7 @@ def perturbDataset(ds: dict[str, np.ndarray], scale: float) -> dict[str, np.ndar
 # ---------------------------------------------------------------------------
 
 
-def _fitCachePath(
+def _fit_cache_path(
     data_stem: str,
     seed: int,
     scale: float,
@@ -285,7 +285,7 @@ def priorize(ds: dict[str, np.ndarray]) -> dict[str, bmb.Prior]:
     return priors
 
 
-def _runNuts(
+def _run_nuts(
     ds: dict[str, np.ndarray],
     draws: int,
     tune: int,
@@ -297,7 +297,7 @@ def _runNuts(
     df = pandify(ds)
     form = formulate(ds)
     priors = priorize(ds) if 'nu_ffx' in ds else None
-    family = bambiFamilyName(likelihood_family)
+    family = bambi_family_name(likelihood_family)
     model = bmb.Model(formula=form, data=df, family=family, categorical='i', priors=priors)
     model.build()
 
@@ -336,12 +336,12 @@ def _runNuts(
         'sigma_rfx': sigma_rfx_mean,
         'rfx': rfx_mean,
     }
-    if hasSigmaEps(likelihood_family):
+    if has_sigma_eps(likelihood_family):
         out['sigma_eps'] = _extract('sigma').mean(axis=0)
     return out
 
 
-def fitNuts(
+def fit_nuts(
     ds: dict[str, np.ndarray],
     data_stem: str,
     seed: int,
@@ -353,13 +353,13 @@ def fitNuts(
     refit: bool,
 ) -> dict[str, np.ndarray]:
     """Fit NUTS with caching.  Returns dict with ffx, sigma_rfx, rfx means."""
-    cache_path = _fitCachePath(data_stem, seed, scale, idx, draws, tune, chains)
+    cache_path = _fit_cache_path(data_stem, seed, scale, idx, draws, tune, chains)
 
     if cache_path.exists() and not refit:
         with np.load(cache_path) as f:
             return dict(f)
 
-    result = _runNuts(ds, draws=draws, tune=tune, chains=chains, seed=seed)
+    result = _run_nuts(ds, draws=draws, tune=tune, chains=chains, seed=seed)
 
     FITS_DIR.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(cache_path, **result)
@@ -372,7 +372,7 @@ def fitNuts(
 
 
 @torch.inference_mode()
-def sampleMetabeta(
+def sample_metabeta(
     model: Approximator,
     ds: dict[str, np.ndarray],
     cfg: argparse.Namespace,
@@ -386,11 +386,11 @@ def sampleMetabeta(
     d_actual, q_actual, m_actual = int(ds['d']), int(ds['q']), int(ds['m'])
     lf = getattr(cfg, 'likelihood_family', 0)
 
-    # padToModel mutates in-place, so copy first to preserve the original
+    # pad_to_model mutates in-place, so copy first to preserve the original
     ds_copy = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in ds.items()}
-    padded = padToModel(ds_copy, cfg.max_d, cfg.max_q)
-    batch = collateGrouped([padded])
-    batch = toDevice(batch, device)
+    padded = pad_to_model(ds_copy, cfg.max_d, cfg.max_q)
+    batch = collate_grouped([padded])
+    batch = to_device(batch, device)
 
     proposal = model.estimate(batch, n_samples=cfg.n_samples)
 
@@ -419,7 +419,7 @@ def sampleMetabeta(
         'sigma_rfx': sigma_rfx_mean,
         'rfx': rfx_mean,
     }
-    if hasSigmaEps(lf):
+    if has_sigma_eps(lf):
         if weights is not None:
             out['sigma_eps'] = (proposal.sigma_eps[0] * weights[0]).sum(0).numpy()
         else:
@@ -432,7 +432,7 @@ def sampleMetabeta(
 # ---------------------------------------------------------------------------
 
 
-def comparePosteriors(
+def compare_posteriors(
     mb_list: list[dict[str, np.ndarray]],
     nuts_list: list[dict[str, np.ndarray]],
 ) -> dict[str, float]:
@@ -478,16 +478,16 @@ def evaluate(
         print(f'Config: {config_name}')
         print(f"{'=' * 60}")
 
-        cfg = loadEvalConfig(config_name, plot=False)
+        cfg = load_eval_config(config_name, plot=False)
         seed = seed_override if seed_override is not None else cfg.seed
-        setSeed(seed)
-        device = setDevice(cfg.device)
-        model, data_cfg = initModel(cfg, device)
+        set_seed(seed)
+        device = set_device(cfg.device)
+        model, data_cfg = init_model(cfg, device)
 
         # load validation set as raw numpy (use d_tag_valid if available)
         d_tag_valid = getattr(cfg, 'd_tag_valid', cfg.d_tag)
-        valid_data_cfg = loadDataConfig(d_tag_valid)
-        data_fname = datasetFilename('valid')
+        valid_data_cfg = load_data_config(d_tag_valid)
+        data_fname = dataset_filename('valid')
         data_path = DATA_DIR / valid_data_cfg['data_id'] / data_fname
         assert data_path.exists(), f'data not found: {data_path}'
         with np.load(data_path, allow_pickle=True) as raw:
@@ -523,17 +523,17 @@ def evaluate(
             mb_list = []
             nuts_list = []
             for j, ds in enumerate(tqdm(datasets, desc=f'  {label}')):
-                perturbed = perturbDataset(ds, scale)
+                perturbed = perturb_dataset(ds, scale)
 
                 # metabeta
-                setSeed(seed)
-                resetRng(model, seed)
-                mb_list.append(sampleMetabeta(model, perturbed, cfg, device))
+                set_seed(seed)
+                reset_rng(model, seed)
+                mb_list.append(sample_metabeta(model, perturbed, cfg, device))
 
                 # NUTS (cached by data file, not eval config)
                 data_stem = Path(data_fname).stem
                 nuts_list.append(
-                    fitNuts(
+                    fit_nuts(
                         perturbed,
                         data_stem=data_stem,
                         seed=seed,
@@ -548,7 +548,7 @@ def evaluate(
 
             # compare pooled posterior means
             row = {'config': config_name, 'condition': label}
-            row.update(comparePosteriors(mb_list, nuts_list))
+            row.update(compare_posteriors(mb_list, nuts_list))
             rows.append(row)
 
     return rows
@@ -559,7 +559,7 @@ def evaluate(
 # ---------------------------------------------------------------------------
 
 
-def bestIndices(rows: list[dict]) -> dict[str, set[int]]:
+def best_indices(rows: list[dict]) -> dict[str, set[int]]:
     metric_names = [m[0] for m in METRICS]
     direction = {m[0]: m[2] for m in METRICS}
     best: dict[str, set[int]] = {m: set() for m in metric_names}
@@ -597,10 +597,10 @@ def bestIndices(rows: list[dict]) -> dict[str, set[int]]:
     return best
 
 
-def formatTable(rows: list[dict], fmt: str = 'pipe') -> str:
+def format_table(rows: list[dict], fmt: str = 'pipe') -> str:
     metric_names = [m[0] for m in METRICS]
     extractors = {m[0]: m[1] for m in METRICS}
-    best = bestIndices(rows)
+    best = best_indices(rows)
 
     table_rows = []
     for i, r in enumerate(rows):
@@ -630,12 +630,12 @@ def formatTable(rows: list[dict], fmt: str = 'pipe') -> str:
 def save(rows: list[dict], outdir: Path) -> None:
     outdir.mkdir(parents=True, exist_ok=True)
 
-    md_table = formatTable(rows, fmt='pipe')
+    md_table = format_table(rows, fmt='pipe')
     md_path = outdir / 'structural.md'
     md_path.write_text(f'# Structural Misspecification Results\n\n{md_table}\n')
     print(f'\nMarkdown saved to {md_path}')
 
-    tex_table = formatTable(rows, fmt='latex')
+    tex_table = format_table(rows, fmt='latex')
     tex_path = outdir / 'structural.tex'
     tex_path.write_text(tex_table + '\n')
     print(f'LaTeX saved to {tex_path}')
@@ -643,7 +643,7 @@ def save(rows: list[dict], outdir: Path) -> None:
 
 if __name__ == '__main__':
     args = setup()
-    setupLogging(args.verbosity)
+    setup_logging(args.verbosity)
 
     print(f'Structural misspecification: {len(args.configs)} config(s) × {len(args.scales)} scales')
     print(f'Configs: {args.configs}')
@@ -664,7 +664,7 @@ if __name__ == '__main__':
         args.refit,
     )
 
-    print(f'\n{formatTable(rows)}')
+    print(f'\n{format_table(rows)}')
 
     save(rows, Path(args.outdir))
     print('\nDone.')

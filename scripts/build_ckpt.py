@@ -69,7 +69,7 @@ def _ckpt_dir(family: str, size: str, seed: int) -> Path:
 
 
 def build(dry_run: bool = False) -> list[Path]:
-    from metabeta.utils.api import joinCheckpoints
+    from metabeta.utils.api import join_checkpoints
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     built: list[Path] = []
@@ -93,7 +93,7 @@ def build(dry_run: bool = False) -> list[Path]:
         output_path = OUTPUT_DIR / f'metabeta-{family}.pt'
         print(f'[BUILD] {family}: {list(checkpoints)} -> {output_path}')
         if not dry_run:
-            joinCheckpoints(checkpoints, output_path=output_path)
+            join_checkpoints(checkpoints, output_path=output_path)
         built.append(output_path)
 
     return built

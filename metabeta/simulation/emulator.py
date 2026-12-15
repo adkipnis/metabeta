@@ -5,8 +5,8 @@ import numpy as np
 
 from metabeta.simulation.sgld import SGLD
 from metabeta.simulation.synthesizer import Scammer
-from metabeta.utils.preprocessing import checkConstant, transformPredictors
-from metabeta.utils.sampling import sampleCounts, counts2groups
+from metabeta.utils.preprocessing import check_constant, transform_predictors
+from metabeta.utils.sampling import sample_counts, counts2groups
 
 
 # cached database
@@ -33,7 +33,7 @@ _Y_TYPE_FAMILIES: dict[str, set[int]] = {
 }
 
 
-def _loadMeta(path: Path) -> dict:
+def _load_meta(path: Path) -> dict:
     """Load only lightweight fields (no X/y/groups arrays).
 
     Derives y-compatibility from the stored ``y_type`` string so the large
@@ -54,23 +54,23 @@ def _loadMeta(path: Path) -> dict:
     return meta
 
 
-def getDatabase() -> list[dict]:
+def get_database() -> list[dict]:
     """Lazyload metadata-only index for all datasets."""
     global _META_DB
     if _META_DB is None:
-        _META_DB = [_loadMeta(p) for p in PATHS]
+        _META_DB = [_load_meta(p) for p in PATHS]
     return _META_DB
 
 
-def getTestDatabase() -> list[dict]:
+def get_test_database() -> list[dict]:
     """Lazyload metadata-only index for test-pool datasets."""
     global _TEST_META_DB
     if _TEST_META_DB is None:
-        _TEST_META_DB = [_loadMeta(p) for p in TEST_PATHS]
+        _TEST_META_DB = [_load_meta(p) for p in TEST_PATHS]
     return _TEST_META_DB
 
 
-def loadDataset(source: Path) -> dict:
+def load_dataset(source: Path) -> dict:
     """Load full dataset (X, y, ...) on demand; cache by path."""
     if source in _DATA_CACHE:
         return _DATA_CACHE[source]
@@ -123,7 +123,7 @@ class Emulator:
         if self.use_sgld:
             self.sgld = SGLD()
 
-    def _sampleCountsBounded(self, n: int, m: int, max_n: int | None = None) -> np.ndarray:
+    def _sample_counts_bounded(self, n: int, m: int, max_n: int | None = None) -> np.ndarray:
         if n < m * self.min_n:
             raise ValueError(
                 f'cannot sample counts: n={n} is too small for m={m} with min_n={self.min_n}'
@@ -167,7 +167,7 @@ class Emulator:
         assert rem == 0, 'failed to distribute all observations under bounds'
         return ns
 
-    def _maxGroups(self, ds: dict) -> int:
+    def _max_groups(self, ds: dict) -> int:
         n = int(ds['n'])
         if 'm' in ds and 'ns' in ds:
             eligible = int(np.sum(ds['ns'] >= self.min_n))
@@ -176,11 +176,11 @@ class Emulator:
 
     def _compatible(self, ds: dict, d: int) -> bool:
         # d constraint removed: shortfall columns are filled with SCM-generated features
-        return self._maxGroups(ds) >= self.min_m
+        return self._max_groups(ds) >= self.min_m
 
     def _pull(self, d: int):
         # select from lightweight metadata index, then load full data for chosen path only
-        meta_db = getDatabase()
+        meta_db = get_database()
         if self.source == 'all':
             compatible = [m for m in meta_db if self._compatible(m, d)]
             if len(compatible) == 0:
@@ -194,7 +194,7 @@ class Emulator:
             weights = np.array([min(int(m.get('d', 1)), d) / d for m in compatible], dtype=float)
             weights /= weights.sum()
             idx = int(self.rng.choice(len(compatible), p=weights))
-            self.ds = loadDataset(compatible[idx]['source'])
+            self.ds = load_dataset(compatible[idx]['source'])
         else:
             path0 = Path(DATA_PATH, 'test', f'{self.source}.npz')
             path1 = Path(DATA_PATH, 'validation', f'{self.source}.npz')
@@ -209,9 +209,9 @@ class Emulator:
                 raise ValueError(
                     f'dimension mismatch for source={self.source}: '
                     f'requested d={d}, min_m={self.min_m}, min_n={self.min_n}, '
-                    f"but source has d={meta['d']}, n={meta['n']}, max_groups={self._maxGroups(meta)}"
+                    f"but source has d={meta['d']}, n={meta['n']}, max_groups={self._max_groups(meta)}"
                 )
-            self.ds = loadDataset(path)
+            self.ds = load_dataset(path)
 
     def _subset(
         self,
@@ -229,7 +229,7 @@ class Emulator:
         x = x[:, idx_feat]
 
         # subset observations
-        ns = self._sampleCountsBounded(n, m)
+        ns = self._sample_counts_bounded(n, m)
         n = int(ns.sum())
         idx_obs = self.rng.permutation(len(x))[:n]
         x = x[idx_obs]
@@ -243,7 +243,7 @@ class Emulator:
 
         return x, y, ns
 
-    def _subsetGrouped(
+    def _subset_grouped(
         self,
         ds: dict,
         d: int,
@@ -267,7 +267,7 @@ class Emulator:
         n_cap = int(member_caps.sum())
         n = min(n, n_cap)
         n = max(n, m * self.min_n)
-        ns = self._sampleCountsBounded(n, m, max_n=None)
+        ns = self._sample_counts_bounded(n, m, max_n=None)
         ns = np.minimum(member_caps, ns)  # avoid oversampling and enforce cap
 
         # redistribute remainder if clipping reduced total count
@@ -323,7 +323,7 @@ class Emulator:
             # pull source and derive feasible dims
             self._pull(d)
             source_is_grouped = 'm' in self.ds and 'ns' in self.ds and 'groups' in self.ds
-            max_groups = self._maxGroups(self.ds)
+            max_groups = self._max_groups(self.ds)
             if max_groups < self.min_m:
                 continue
 
@@ -356,11 +356,11 @@ class Emulator:
             )
 
             # subsample observations
-            subset_fn = self._subsetGrouped if source_is_grouped else self._subset
+            subset_fn = self._subset_grouped if source_is_grouped else self._subset
             x, _, ns = subset_fn(self.ds, d, m, n)
             if self.max_n is not None and int(ns.max()) > self.max_n:
                 continue
-            if checkConstant(x).any():
+            if check_constant(x).any():
                 continue
 
             # emulate predictors using SGLD
@@ -381,7 +381,7 @@ class Emulator:
         )
 
 
-def _yCompatible(y: np.ndarray, likelihood_family: int) -> bool:
+def _y_compatible(y: np.ndarray, likelihood_family: int) -> bool:
     """Check whether y values are appropriate for the given likelihood family."""
     if likelihood_family == 0:  # normal: any continuous values
         return True
@@ -424,28 +424,28 @@ class Subsampler:
 
     # -- reuse Emulator helpers via composition ----------------------------------
 
-    def _sampleCountsBounded(self, n: int, m: int, max_n: int | None = None) -> np.ndarray:
-        return Emulator._sampleCountsBounded(self, n, m, max_n)
+    def _sample_counts_bounded(self, n: int, m: int, max_n: int | None = None) -> np.ndarray:
+        return Emulator._sample_counts_bounded(self, n, m, max_n)
 
-    def _maxGroups(self, ds: dict) -> int:
-        return Emulator._maxGroups(self, ds)
+    def _max_groups(self, ds: dict) -> int:
+        return Emulator._max_groups(self, ds)
 
     def _compatible(self, ds: dict, d: int) -> bool:
         if d > int(ds['d']):
             return False
-        if self._maxGroups(ds) < self.min_m:
+        if self._max_groups(ds) < self.min_m:
             return False
         # use precomputed y_families flag from metadata (no y array needed)
         return self.likelihood_family in ds.get('y_families', set())
 
-    def maxCompatibleD(self) -> int:
+    def max_compatible_d(self) -> int:
         """Return the largest d available in the real-data test pool."""
-        meta_db = getTestDatabase()
+        meta_db = get_test_database()
         if self.source == 'all':
             subset = [
                 m
                 for m in meta_db
-                if self._maxGroups(m) >= self.min_m
+                if self._max_groups(m) >= self.min_m
                 and self.likelihood_family in m.get('y_families', set())
             ]
             if len(subset) == 0:
@@ -459,7 +459,7 @@ class Subsampler:
         if path not in TEST_PATHS:
             raise ValueError(f'{self.source} not in test pool.')
         meta = next(m for m in meta_db if m['source'] == path)
-        if self._maxGroups(meta) < self.min_m or self.likelihood_family not in meta.get(
+        if self._max_groups(meta) < self.min_m or self.likelihood_family not in meta.get(
             'y_families', set()
         ):
             raise ValueError(
@@ -470,7 +470,7 @@ class Subsampler:
 
     def _pull(self, d: int):
         # select from lightweight metadata index, then load full data for chosen path only
-        meta_db = getTestDatabase()
+        meta_db = get_test_database()
         if self.source == 'all':
             subset = [m for m in meta_db if self._compatible(m, d)]
             n_ds = len(subset)
@@ -480,7 +480,7 @@ class Subsampler:
                     f'min_n={self.min_n}, likelihood_family={self.likelihood_family}'
                 )
             idx = self.rng.integers(0, n_ds)
-            self.ds = loadDataset(subset[idx]['source'])
+            self.ds = load_dataset(subset[idx]['source'])
         else:
             path = Path(DATA_PATH, 'test', f'{self.source}.npz')
             if path not in TEST_PATHS:
@@ -491,7 +491,7 @@ class Subsampler:
                     f'source={self.source} incompatible: d={d}, '
                     f'likelihood_family={self.likelihood_family}'
                 )
-            self.ds = loadDataset(path)
+            self.ds = load_dataset(path)
 
     def _subset(
         self, ds: dict, d: int, m: int, n: int
@@ -502,14 +502,14 @@ class Subsampler:
         idx_feat = self.rng.permutation(x.shape[1])[: d - 1]
         x = x[:, idx_feat]
 
-        ns = self._sampleCountsBounded(n, m)
+        ns = self._sample_counts_bounded(n, m)
         n = int(ns.sum())
         idx_obs = self.rng.permutation(len(x))[:n]
         x = x[idx_obs]
         y = y[idx_obs]
         return x, y, ns
 
-    def _subsetGrouped(
+    def _subset_grouped(
         self, ds: dict, d: int, m: int, n: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         x = ds['X'].copy()
@@ -526,7 +526,7 @@ class Subsampler:
         n_cap = int(member_caps.sum())
         n = min(n, n_cap)
         n = max(n, m * self.min_n)
-        ns = self._sampleCountsBounded(n, m, max_n=None)
+        ns = self._sample_counts_bounded(n, m, max_n=None)
         ns = np.minimum(member_caps, ns)
 
         rem = int(n - ns.sum())
@@ -572,7 +572,7 @@ class Subsampler:
         for _ in range(self.max_attempts):
             self._pull(d)
             source_is_grouped = 'm' in self.ds and 'ns' in self.ds and 'groups' in self.ds
-            max_groups = self._maxGroups(self.ds)
+            max_groups = self._max_groups(self.ds)
             if max_groups < self.min_m:
                 continue
 
@@ -600,17 +600,17 @@ class Subsampler:
                     if np.sum(member_cap_all) < n:
                         continue
 
-            subset_fn = self._subsetGrouped if source_is_grouped else self._subset
+            subset_fn = self._subset_grouped if source_is_grouped else self._subset
             x, y, ns = subset_fn(self.ds, d, m, n)
             if self.max_n is not None and int(ns.max()) > self.max_n:
                 continue
-            if checkConstant(x).any():
+            if check_constant(x).any():
                 continue
 
             groups = counts2groups(ns)
 
             # standardize predictors (no SGLD)
-            x = transformPredictors(x, axis=0, exclude_binary=True, transform_counts=True)
+            x = transform_predictors(x, axis=0, exclude_binary=True, transform_counts=True)
 
             # add intercept
             ones = np.ones((len(x), 1), dtype=x.dtype)
@@ -652,13 +652,13 @@ if __name__ == '__main__':
     seed = 0
     source = 'math'
 
-    getDatabase()  # instantiate
+    get_database()  # instantiate
 
     rng = np.random.default_rng(seed)
     main_seed = np.random.SeedSequence(seed)
     seeds = main_seed.spawn(b)
 
-    ns = sampleCounts(rng, n, m)
+    ns = sample_counts(rng, n, m)
     groups = counts2groups(ns)
     emulator = Emulator(rng, source)
     out = emulator.sample(d, ns)

@@ -46,14 +46,14 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
-from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF, hasSigmaEps
-from metabeta.utils.dataloader import Collection, collateGrouped
-from metabeta.utils.device import setDevice
+from metabeta.utils.constants import FFX_FAMILIES, SIGMA_FAMILIES, STUDENT_DF, has_sigma_eps
+from metabeta.utils.dataloader import Collection, collate_grouped
+from metabeta.utils.device import set_device
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.results import Proposal
-from metabeta.utils.sampling import setSeed
-from metabeta.utils.posterior_eval import loadModel, loadOrSampleMB
+from metabeta.utils.sampling import set_seed
+from metabeta.utils.posterior_eval import load_model, load_or_sample_mb
 
 # Reuse the checkpoint-seed mapping maintained for published joint checkpoints.
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
@@ -61,8 +61,8 @@ sys.path.insert(0, str(REPO_ROOT / 'scripts'))
 from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
-from condition_number import LF_FROM_FAM, _fmtMs
-from real_posterior import _medianMad
+from condition_number import LF_FROM_FAM, _fmt_ms
+from real_posterior import _median_mad
 from data_poverty import _flat
 from likelihood_misspec import FAMILY_NAMES
 from prior_misspec import DEFAULT_SIZES
@@ -99,7 +99,7 @@ INFO_LABELS = {'ffx': 'n/d', 'sigma_rfx': 'm/q', 'sigma_eps': 'n'}
 # Prior SD in units of τ - the no-data ceiling on the family effect
 
 
-def _halfStudentSd(df: float) -> float:
+def _half_student_sd(df: float) -> float:
     """SD of |T_df| for a unit-scale Student-t: sqrt(E[T²] − E|T|²)."""
     e_abs = (
         2.0
@@ -114,7 +114,7 @@ PRIOR_SD: dict[str, float] = {
     'normal': 1.0,
     'student': math.sqrt(STUDENT_DF / (STUDENT_DF - 2)),
     'halfnormal': math.sqrt(1.0 - 2.0 / math.pi),
-    'halfstudent': _halfStudentSd(STUDENT_DF),
+    'halfstudent': _half_student_sd(STUDENT_DF),
     'exponential': 1.0,
 }
 
@@ -123,14 +123,14 @@ PRIOR_SD: dict[str, float] = {
 # Per-size collection
 
 
-def setPriorFamily(
+def set_prior_family(
     batch: dict[str, torch.Tensor],
     key: str,
     index: int,
 ) -> dict[str, torch.Tensor]:
     """Shallow copy of ``batch`` with every dataset's ``key`` family index set to ``index``.
 
-    ``stats`` is dropped for the same reason as in prior_misspec.perturbPrior: the analytical
+    ``stats`` is dropped for the same reason as in prior_misspec.perturb_prior: the analytical
     MAP/EB context is a function of the prior family, so it must be recomputed rather than
     inherited from the correct-family precomputation.
     """
@@ -140,7 +140,7 @@ def setPriorFamily(
     return out
 
 
-def _infoProxy(batch: dict[str, torch.Tensor], param_key: str) -> torch.Tensor:
+def _info_proxy(batch: dict[str, torch.Tensor], param_key: str) -> torch.Tensor:
     """Observations per parameter for one group, one value per dataset."""
     n = batch['n'].float()
     if param_key == 'sigma_eps':
@@ -172,11 +172,11 @@ def _entries(
     mean = _flat(samples.mean(dim=-2), mask)
     width = mask.shape[-1]
     n = _flat(batch['n'].unsqueeze(-1).expand(-1, width).float(), mask)
-    info = _flat(_infoProxy(batch, param_key).unsqueeze(-1).expand(-1, width), mask)
+    info = _flat(_info_proxy(batch, param_key).unsqueeze(-1).expand(-1, width), mask)
     return sd, mean, n, info
 
 
-def collectSize(
+def collect_size(
     cfg: argparse.Namespace,
     family: str,
     size: str,
@@ -196,22 +196,22 @@ def collectSize(
         logger.warning('%s: data or checkpoint missing - skipping', data_id)
         return None
 
-    model, model_cfg = loadModel(ckpt_dir, cfg.prefix, device)
+    model, model_cfg = load_model(ckpt_dir, cfg.prefix, device)
     max_d, max_q, lf = model_cfg.max_d, model_cfg.max_q, model_cfg.likelihood_family
 
     col = Collection(data_path, permute=False, max_d=max_d, max_q=max_q)
     B = len(col)
-    batch = collateGrouped([col[i] for i in range(B)])
+    batch = collate_grouped([col[i] for i in range(B)])
     logger.info('%s: %d datasets', data_id, B)
 
     out: dict[str, dict] = {'sd': {}, 'mean': {}, 'n': {}, 'info': {}}
-    for family_key, param_key, families in activeGroups(lf):
+    for family_key, param_key, families in active_groups(lf):
         out['sd'][param_key] = {}
         out['mean'][param_key] = {}
         for index, name in enumerate(families):
             logger.info('%s: %s = %s', data_id, family_key, name)
-            batch_f = setPriorFamily(batch, family_key, index)
-            proposal, _ = loadOrSampleMB(
+            batch_f = set_prior_family(batch, family_key, index)
+            proposal, _ = load_or_sample_mb(
                 model,
                 batch_f,
                 data_path,
@@ -234,12 +234,12 @@ def collectSize(
     return out
 
 
-def activeGroups(lf: int) -> list[tuple[str, str, tuple[str, ...]]]:
+def active_groups(lf: int) -> list[tuple[str, str, tuple[str, ...]]]:
     """Parameter groups present for a likelihood family (σ_ε is Normal-only)."""
-    return [g for g in GROUPS if g[1] != 'sigma_eps' or hasSigmaEps(lf)]
+    return [g for g in GROUPS if g[1] != 'sigma_eps' or has_sigma_eps(lf)]
 
 
-def poolSizes(per_size: list[dict]) -> dict:
+def pool_sizes(per_size: list[dict]) -> dict:
     """Concatenate per-entry arrays across sizes (param dims differ, so entries are flat)."""
     pooled: dict[str, dict] = {'sd': {}, 'mean': {}, 'n': {}, 'info': {}}
     for param_key in per_size[0]['sd']:
@@ -258,10 +258,10 @@ def poolSizes(per_size: list[dict]) -> dict:
 # Tables
 
 
-def spreadRows(pooled: dict, lf: int) -> list[dict]:
+def spread_rows(pooled: dict, lf: int) -> list[dict]:
     """One row per (parameter group × prior family), ratios against the narrowest family."""
     rows = []
-    for _, param_key, families in activeGroups(lf):
+    for _, param_key, families in active_groups(lf):
         ref_name = families[0]
         ref_sd = pooled['sd'][param_key][ref_name]
         ref_mean = pooled['mean'][param_key][ref_name]
@@ -276,10 +276,10 @@ def spreadRows(pooled: dict, lf: int) -> list[dict]:
                     'family': FAMILY_LABELS.get(name, name),
                     'first': is_ref,
                     'n_entries': len(sd),
-                    'sd': _medianMad(sd),
-                    'ratio': None if is_ref else _medianMad(ratio),
+                    'sd': _median_mad(sd),
+                    'ratio': None if is_ref else _median_mad(ratio),
                     'pct_wider': None if is_ref else 100.0 * float((sd > ref_sd).mean()),
-                    'dmean': None if is_ref else _medianMad(np.abs(mean - ref_mean)),
+                    'dmean': None if is_ref else _median_mad(np.abs(mean - ref_mean)),
                     'prior_ratio': PRIOR_SD[name] / PRIOR_SD[ref_name],
                 }
             )
@@ -293,20 +293,20 @@ SPREAD_COLS = [
 ]
 
 
-def renderSpreadMd(rows: list[dict], dp: int = 3) -> str:
+def render_spread_md(rows: list[dict], dp: int = 3) -> str:
     headers = ['group', 'prior family', 'entries'] + [h for _, h in SPREAD_COLS]
     headers += ['% wider', 'prior ratio']
     md = []
     for r in rows:
         lead = [r['group'], r['n_entries']] if r['first'] else ['', '']
         pct = 'ref' if r['pct_wider'] is None else f"{r['pct_wider']:.0f}"
-        cells = ['ref' if r[k] is None else _fmtMs(r[k], dp) for k, _ in SPREAD_COLS]
+        cells = ['ref' if r[k] is None else _fmt_ms(r[k], dp) for k, _ in SPREAD_COLS]
         md.append([lead[0], r['family'], lead[1]] + cells + [pct, f"{r['prior_ratio']:.{dp}f}"])
     # numparse would re-render the pre-formatted ratio column (1.000 -> 1)
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right', disable_numparse=True)
 
 
-def renderSpreadTex(rows: list[dict], dp: int = 3) -> str:
+def render_spread_tex(rows: list[dict], dp: int = 3) -> str:
     def cell(val):
         if val is None:
             return r'\textrm{ref}'
@@ -338,7 +338,7 @@ def renderSpreadTex(rows: list[dict], dp: int = 3) -> str:
     return '\n'.join(lines)
 
 
-def binnedRows(pooled: dict, lf: int, n_bins: int) -> list[dict]:
+def binned_rows(pooled: dict, lf: int, n_bins: int) -> list[dict]:
     """SD-ratio against the narrowest family, split into quantile bins of the info proxy.
 
     The prior's pull on the posterior should fall off as the data become informative, so the
@@ -349,7 +349,7 @@ def binnedRows(pooled: dict, lf: int, n_bins: int) -> list[dict]:
     median well determined.
     """
     rows = []
-    for _, param_key, families in activeGroups(lf):
+    for _, param_key, families in active_groups(lf):
         info = pooled['info'][param_key]
         edges = np.quantile(info, np.linspace(0.0, 1.0, n_bins + 1))
         edges[-1] = np.inf
@@ -373,7 +373,7 @@ def binnedRows(pooled: dict, lf: int, n_bins: int) -> list[dict]:
                         'hi': float(info[sel].max()),
                         'n_entries': int(sel.sum()),
                         'sd_ref': float(np.median(sd_ref[sel])),
-                        'ratio': _medianMad(ratio[sel]),
+                        'ratio': _median_mad(ratio[sel]),
                         'pct_wider': 100.0 * float((sd[sel] > sd_ref[sel]).mean()),
                         'prior_ratio': PRIOR_SD[name] / PRIOR_SD[ref],
                     }
@@ -381,7 +381,7 @@ def binnedRows(pooled: dict, lf: int, n_bins: int) -> list[dict]:
     return rows
 
 
-def renderBinnedMd(rows: list[dict], dp: int = 3) -> str:
+def render_binned_md(rows: list[dict], dp: int = 3) -> str:
     headers = ['group', 'prior family', 'bin', 'range', 'entries', 'ref SD']
     headers += ['SD-ratio', '% wider', 'prior ratio']
     md, prev = [], None
@@ -396,7 +396,7 @@ def renderBinnedMd(rows: list[dict], dp: int = 3) -> str:
                 f"{r['lo']:.1f}-{r['hi']:.1f}",
                 r['n_entries'],
                 f"{r['sd_ref']:.{dp}f}",
-                _fmtMs(r['ratio'], dp),
+                _fmt_ms(r['ratio'], dp),
                 f"{r['pct_wider']:.0f}",
                 f"{r['prior_ratio']:.{dp}f}",
             ]
@@ -404,7 +404,7 @@ def renderBinnedMd(rows: list[dict], dp: int = 3) -> str:
     return tabulate(md, headers=headers, tablefmt='pipe', stralign='right', disable_numparse=True)
 
 
-def renderBinnedTex(rows: list[dict], dp: int = 3) -> str:
+def render_binned_tex(rows: list[dict], dp: int = 3) -> str:
     header = (
         r'\mathrm{group} & \mathrm{prior\ family} & \mathrm{bin} & \mathrm{range} & '
         r'\mathrm{entries} & \mathrm{SD}_{\mathrm{ref}} & \mathrm{SD\text{-}ratio} & '
@@ -437,7 +437,7 @@ def renderBinnedTex(rows: list[dict], dp: int = 3) -> str:
     return '\n'.join(lines)
 
 
-def trendReport(rows: list[dict]) -> list[str]:
+def trend_report(rows: list[dict]) -> list[str]:
     """Lowest- vs highest-information bin per (group, family): does the prior effect decay?
 
     This is the actual prediction under correct Bayesian behaviour - not merely that the
@@ -464,7 +464,7 @@ def trendReport(rows: list[dict]) -> list[str]:
     return out
 
 
-def monotonicityReport(pooled: dict, lf: int) -> list[str]:
+def monotonicity_report(pooled: dict, lf: int) -> list[str]:
     """PASS/FAIL per consecutive family pair: does the wider prior widen the posterior?
 
     Uses the same statistic as the table's SD-ratio column - the median over entries of the
@@ -473,7 +473,7 @@ def monotonicityReport(pooled: dict, lf: int) -> list[str]:
     must not be allowed to disagree in sign on near-tied families.
     """
     out = []
-    for _, param_key, families in activeGroups(lf):
+    for _, param_key, families in active_groups(lf):
         order = ' < '.join(FAMILY_LABELS.get(f, f) for f in families)
         out.append(f'[{PARAM_LABELS[param_key]}] prior spread ordering: {order}')
         for a, b in zip(families, families[1:]):
@@ -499,19 +499,19 @@ SIZE_RANGE = (15.0, 120.0)
 def _panels(lf: int) -> list[tuple[str, str, list[str]]]:
     """(narrower family, wider family, overlaid parameter groups) - consecutive pairs."""
     panels = [(a, b, ['ffx']) for a, b in zip(FFX_FAMILIES, FFX_FAMILIES[1:])]
-    keys = ['sigma_rfx'] + (['sigma_eps'] if hasSigmaEps(lf) else [])
+    keys = ['sigma_rfx'] + (['sigma_eps'] if has_sigma_eps(lf) else [])
     panels += [(a, b, keys) for a, b in zip(SIGMA_FAMILIES, SIGMA_FAMILIES[1:])]
     return panels
 
 
-def _pointSizes(n: np.ndarray) -> np.ndarray:
+def _point_sizes(n: np.ndarray) -> np.ndarray:
     lo, hi = n.min(), n.max()
     if hi > lo:
         return np.interp(n, (lo, hi), SIZE_RANGE)
     return np.full_like(n, float(np.mean(SIZE_RANGE)), dtype=float)
 
 
-def plotBinned(rows: list[dict], out_path: Path) -> None:
+def plot_binned(rows: list[dict], out_path: Path) -> None:
     """SD-ratio against the info axis, one panel per parameter group.
 
     The dashed line is the prior ratio - the no-data ceiling for that family pair.  Correct
@@ -563,7 +563,7 @@ def plotBinned(rows: list[dict], out_path: Path) -> None:
     logger.info('Saved plot to %s', out_path)
 
 
-def plotSpread(pooled: dict, lf: int, out_path: Path, delta: bool = False) -> None:
+def plot_spread(pooled: dict, lf: int, out_path: Path, delta: bool = False) -> None:
     """Posterior SD under the narrower vs the wider prior family, one panel per pair."""
     from matplotlib import pyplot as plt
 
@@ -584,7 +584,7 @@ def plotSpread(pooled: dict, lf: int, out_path: Path, delta: bool = False) -> No
         for pk in param_keys:
             xs.append(pooled['sd'][pk][light])
             hs.append(pooled['sd'][pk][heavy])
-            ss.append(_pointSizes(pooled['n'][pk]))
+            ss.append(_point_sizes(pooled['n'][pk]))
             cs.extend([colors[pk]] * len(xs[-1]))
         x, sd_heavy, s = np.concatenate(xs), np.concatenate(hs), np.concatenate(ss)
         y = sd_heavy - x if delta else sd_heavy
@@ -697,35 +697,35 @@ def setup() -> argparse.Namespace:
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
-    setSeed(cfg.seed)
-    device = setDevice(cfg.device)
+    setup_logging(cfg.verbosity)
+    set_seed(cfg.seed)
+    device = set_device(cfg.device)
     outdir = Path(cfg.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     family = cfg.family
     lf = LF_FROM_FAM[family]
 
     sizes = [s for s in cfg.sizes if BEST_SEEDS.get((FAMILY_NAMES[family], s)) is not None]
-    per_size = [r for r in (collectSize(cfg, family, s, device) for s in sizes) if r is not None]
+    per_size = [r for r in (collect_size(cfg, family, s, device) for s in sizes) if r is not None]
     if not per_size:
         logger.error('No sizes evaluated.')
         return
 
-    pooled = poolSizes(per_size)
-    rows = spreadRows(pooled, lf)
-    spread_md = renderSpreadMd(rows, dp=cfg.decimals)
-    report = monotonicityReport(pooled, lf)
+    pooled = pool_sizes(per_size)
+    rows = spread_rows(pooled, lf)
+    spread_md = render_spread_md(rows, dp=cfg.decimals)
+    report = monotonicity_report(pooled, lf)
 
     print('\n=== Posterior spread by prior family (median ± MAD over active entries) ===\n')
     print(spread_md)
     print()
     print('\n'.join(report))
 
-    rows_binned = binnedRows(pooled, lf, cfg.n_bins) if cfg.n_bins > 0 else []
+    rows_binned = binned_rows(pooled, lf, cfg.n_bins) if cfg.n_bins > 0 else []
     binned_md, trend = '', []
     if rows_binned:
-        binned_md = renderBinnedMd(rows_binned, dp=cfg.decimals)
-        trend = trendReport(rows_binned)
+        binned_md = render_binned_md(rows_binned, dp=cfg.decimals)
+        trend = trend_report(rows_binned)
         print('\n=== Prior-family effect by data information (quantile bins) ===\n')
         print(binned_md)
         print()
@@ -746,7 +746,7 @@ def main() -> None:
         '```',
         '',
     ]
-    tex = renderSpreadTex(rows, dp=cfg.decimals)
+    tex = render_spread_tex(rows, dp=cfg.decimals)
     if rows_binned:
         md += [
             '## Effect by data information\n',
@@ -763,15 +763,15 @@ def main() -> None:
             '```',
             '',
         ]
-        tex += '\n' + renderBinnedTex(rows_binned, dp=cfg.decimals)
+        tex += '\n' + render_binned_tex(rows_binned, dp=cfg.decimals)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(tex)
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
 
     if cfg.plot:
-        plotSpread(pooled, lf, outdir / f'{stem}.png', delta=cfg.delta)
+        plot_spread(pooled, lf, outdir / f'{stem}.png', delta=cfg.delta)
         if rows_binned:
-            plotBinned(rows_binned, outdir / f'{stem}_byinfo.png')
+            plot_binned(rows_binned, outdir / f'{stem}_byinfo.png')
 
 
 if __name__ == '__main__':

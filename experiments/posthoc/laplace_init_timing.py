@@ -27,9 +27,9 @@ import time
 import numpy as np
 import torch
 
-from metabeta.utils.experiments import REPO_ROOT, loadApproximator
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice
+from metabeta.utils.experiments import REPO_ROOT, load_approximator
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device
 from metabeta.posthoc.metropolis import MetropolisSampler
 
 sys.path.insert(0, str(REPO_ROOT / 'scripts'))
@@ -39,14 +39,14 @@ DEV = torch.device('cpu')
 DATA_ROOT = REPO_ROOT / 'metabeta' / 'outputs' / 'data'
 
 
-def loadModel(ckpt_dir, prefix, device):
+def load_model(ckpt_dir, prefix, device):
     """Lean model load (config + weights) - avoids posterior_eval, which pulls the eval/
-    plotting stack (arviz/matplotlib). Mirrors posterior_eval.loadModel."""
-    cfg = argparse.Namespace(**loadConfigFromCheckpoint(ckpt_dir))
-    return loadApproximator(cfg, device, ckpt_dir, prefix), cfg
+    plotting stack (arviz/matplotlib). Mirrors posterior_eval.load_model."""
+    cfg = argparse.Namespace(**load_config_from_checkpoint(ckpt_dir))
+    return load_approximator(cfg, device, ckpt_dir, prefix), cfg
 
 
-def resolvePaths(family: str, size: str):
+def resolve_paths(family: str, size: str):
     """(ckpt_dir, valid.npz) for a (family, size), via the ablation's BEST_SEEDS mapping."""
     seed = BEST_SEEDS[(family, size)]
     ckpt = _ckpt_dir(family, size, seed)
@@ -66,7 +66,7 @@ def _time(fn):
 
 
 @torch.no_grad()
-def stageTimes(model, sub, stats, s):
+def stage_times(model, sub, stats, s):
     """Per-stage wall time (seconds, whole subset) for summarize / global / local."""
     t_sum = timeit(lambda: model.summarize(sub, stats=stats))
     summary_g, summary_l = model.summarize(sub, stats=stats)
@@ -76,12 +76,12 @@ def stageTimes(model, sub, stats, s):
     mask_l = model._masks(sub, local=True)
     b, m, q = mask_l.shape
     mask_l = mask_l.unsqueeze(-2).expand(b, m, s, q)
-    context_l = model._localContext(summary_l, samples_g, sub)
+    context_l = model._local_context(summary_l, samples_g, sub)
     t_l = timeit(lambda: model.posterior_l.sample(1, context=context_l, mask=mask_l))
     return t_sum, t_g, t_l
 
 
-def imhTime(sub, proposal, lf, s):
+def imh_time(sub, proposal, lf, s):
     """(seconds, mean acceptance %) of the Laplace IMH refinement of ``proposal``."""
     n_chains, n_steps = 4, s // 4
     sampler = MetropolisSampler(
@@ -100,8 +100,8 @@ def imhTime(sub, proposal, lf, s):
 
 def run(family: str, size: str, k: int, s: int, seed: int, prefix: str):
     torch.manual_seed(seed)
-    ckpt, data_path = resolvePaths(family, size)
-    model, cfg = loadModel(ckpt, prefix, DEV)
+    ckpt, data_path = resolve_paths(family, size)
+    model, cfg = load_model(ckpt, prefix, DEV)
     model.eval()
     lf = cfg.likelihood_family
 
@@ -113,9 +113,9 @@ def run(family: str, size: str, k: int, s: int, seed: int, prefix: str):
     for batch in dl:
         med = batch['mask_m'].squeeze(-1).sum(1).median().item()
         if med < deep_med:
-            deep_med, deep_b = med, toDevice(batch, DEV)
+            deep_med, deep_b = med, to_device(batch, DEV)
         if med > wide_med:
-            wide_med, wide_b = med, toDevice(batch, DEV)
+            wide_med, wide_b = med, to_device(batch, DEV)
     regimes = {'deep (few m)': deep_b, 'wide (many m)': wide_b}
 
     print(f'\n===== {family} {size} (lf={lf}) | s={s}, {k} datasets/regime =====')
@@ -127,16 +127,16 @@ def run(family: str, size: str, k: int, s: int, seed: int, prefix: str):
     print(header)
     print('-' * len(header))
     for name, sub in regimes.items():
-        stats = model._dataStatistics(sub)
+        stats = model._data_statistics(sub)
         m_sub = sub['mask_m'].squeeze(-1).sum(1).cpu().numpy()
         ntot_sub = sub['mask_n'].sum((1, 2)).cpu().numpy()
         b = sub['X'].shape[0]
 
-        t_sum, t_g, t_l = stageTimes(model, sub, stats, s)
+        t_sum, t_g, t_l = stage_times(model, sub, stats, s)
         prop_full = model.estimate(sub, n_samples=s, stats=stats)
         prop_skip = model.estimate(sub, n_samples=s, stats=stats, local=False)
-        t_b_f, acc_f = imhTime(sub, prop_full, lf, s)  # Newton started from the flow rfx
-        t_b_a, acc_a = imhTime(sub, prop_skip, lf, s)  # ... from the analytical estimate
+        t_b_f, acc_f = imh_time(sub, prop_full, lf, s)  # Newton started from the flow rfx
+        t_b_a, acc_a = imh_time(sub, prop_skip, lf, s)  # ... from the analytical estimate
 
         mb_full = (t_sum + t_g + t_l + t_b_f) / b * 1e3
         mb_skip = (t_sum + t_g + t_b_a) / b * 1e3

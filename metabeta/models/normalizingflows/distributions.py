@@ -83,7 +83,7 @@ class BaseDist(nn.Module):
                 z = torch.randn(shape, device=loc.device, dtype=loc.dtype)
             return loc + scale * z
 
-    def logProb(self, x: torch.Tensor, context: torch.Tensor | None = None) -> torch.Tensor:
+    def log_prob(self, x: torch.Tensor, context: torch.Tensor | None = None) -> torch.Tensor:
         return self._dist(context).log_prob(x)
 
 
@@ -92,5 +92,5 @@ if __name__ == '__main__':
     b, d = 8, 3
     dist = BaseDist(d, family='student', trainable=True)
     x = dist.sample((b, d))
-    log_prob = dist.logProb(x)
+    log_prob = dist.log_prob(x)
     print(dist, x.shape, log_prob.shape)

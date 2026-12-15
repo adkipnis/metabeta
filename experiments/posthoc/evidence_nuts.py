@@ -2,7 +2,7 @@
 
 evidence.py compares ln BF (random slope vs. random intercept only) against a reference whose
 reduced-model half was bridge sampling on MB-IMH draws, i.e. built from the method under test.
-This fits the reduced model (evidence.reducedItem: slopes dropped from the random effects, kept
+This fits the reduced model (evidence.reduced_item: slopes dropped from the random effects, kept
 as fixed effects) with NUTS at the reference budget instead: fit.py's level 2 with its default
 seed, via its Fitter, so priors, settings and diagnostics match the full-model reference. Only
 the global draws are kept; evidence.py bridges them.
@@ -18,15 +18,15 @@ from pathlib import Path
 
 import numpy as np
 
-from metabeta.utils.experiments import experimentResultsPath
+from metabeta.utils.experiments import experiment_results_path
 from metabeta.utils.padding import unpad
 
-OUT_DIR = experimentResultsPath('evidence')
+OUT_DIR = experiment_results_path('evidence')
 CSV_FAMILIES = {'normal': '', 'bernoulli': 'bernoulli_k8_', 'poisson': 'poisson_k8_'}
 SIZES = ('small', 'medium', 'large', 'huge')
 
 
-def outPath(family: str, size: str, idx: int) -> Path:
+def out_path(family: str, size: str, idx: int) -> Path:
     return OUT_DIR / 'nuts_red' / f'{family}_{size}_{idx:03d}.npz'
 
 
@@ -42,12 +42,12 @@ def tasks() -> None:
                 print(family, size, idx)
 
 
-def fitReduced(family: str, size: str, idx: int) -> None:
-    path = outPath(family, size, idx)
+def fit_reduced(family: str, size: str, idx: int) -> None:
+    path = out_path(family, size, idx)
     if path.exists():  # resubmitted array: keep finished fits
         print(f'exists {path}')
         return
-    from metabeta.simulation.fit import Fitter  # PyMC stack; evidence.py imports only outPath
+    from metabeta.simulation.fit import Fitter  # PyMC stack; evidence.py imports only out_path
 
     cfg = argparse.Namespace(
         method='nuts',
@@ -62,9 +62,9 @@ def fitReduced(family: str, size: str, idx: int) -> None:
     )
     fitter = Fitter(cfg)
     ds = {k: v[idx] for k, v in fitter.batch.items()}
-    ds['q'] = np.array(1, dtype=ds['q'].dtype)  # buildPymc's Z = X[:, :q]: intercept only
+    ds['q'] = np.array(1, dtype=ds['q'].dtype)  # build_pymc's Z = X[:, :q]: intercept only
     fitter.ds = unpad(ds, {k: int(ds[k]) for k in 'dqmn'})
-    fit = fitter._fitNuts()['nuts2']
+    fit = fitter._fit_nuts()['nuts2']
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **{k: v for k, v in fit.items() if k != 'nuts2_rfx'})
     print(f'saved {path}')
@@ -86,4 +86,4 @@ if __name__ == '__main__':
     if args.tasks:
         tasks()
     else:
-        fitReduced(args.family, args.size, args.idx)
+        fit_reduced(args.family, args.size, args.idx)

@@ -1,8 +1,8 @@
 import numpy as np
 import torch
 from dataclasses import dataclass
-from metabeta.utils.preprocessing import checkContinuous
-from metabeta.utils.sampling import counts2groups, wishartCorrelation
+from metabeta.utils.preprocessing import check_continuous
+from metabeta.utils.sampling import counts2groups, wishart_correlation
 from metabeta.simulation.distributions import (
     Normal,
     Student,
@@ -27,7 +27,7 @@ class Scammer:
         if isinstance(self.rng, np.random.SeedSequence):
             self.rng = np.random.default_rng(self.rng)
 
-    def _sampleHyperparams(self, d: int) -> dict:
+    def _sample_hyperparams(self, d: int) -> dict:
         """Sample SCM architecture hyperparameters."""
         n_features = d - 1  # exclude intercept
         return {
@@ -51,7 +51,7 @@ class Scammer:
             ) from err
 
         for _ in range(MAX_RETRIES):
-            hp = self._sampleHyperparams(d)
+            hp = self._sample_hyperparams(d)
             scamd_seed = int(self.rng.integers(0, 2**31))
             scamd_rng = np.random.default_rng(scamd_seed)
             torch.manual_seed(scamd_seed)
@@ -112,11 +112,11 @@ class Synthesizer:
         if isinstance(self.rng, np.random.SeedSequence):
             self.rng = np.random.default_rng(self.rng)
 
-    def _induceCorrelation(self, x: np.ndarray) -> np.ndarray:
+    def _induce_correlation(self, x: np.ndarray) -> np.ndarray:
         # x (n, d), L (d, d)
 
         # get continuous columns
-        cont_cols = checkContinuous(x)
+        cont_cols = check_continuous(x)
         d_ = cont_cols.sum()
         if d_ < 2:
             return x
@@ -125,7 +125,7 @@ class Synthesizer:
         x_ = out[:, cont_cols]
 
         # get lower triangular of corr matrix
-        C = wishartCorrelation(self.rng, d_, nu=d_ + 9)
+        C = wishart_correlation(self.rng, d_, nu=d_ + 9)
         L = np.linalg.cholesky(C)
 
         # standardize
@@ -167,7 +167,7 @@ class Synthesizer:
         samples = [D(self.rng).sample(n) for D in sample_dists]
         samples = np.column_stack(samples)
         if self.correlate:
-            samples = self._induceCorrelation(samples)
+            samples = self._induce_correlation(samples)
         x[..., 1:] = samples
         return x
 
@@ -209,9 +209,9 @@ if __name__ == '__main__':
     print(f'\n{t1-t0:.2f}s used for parallel sampling.')
 
     # --- outer wrapper
-    from metabeta.utils.sampling import sampleCounts
+    from metabeta.utils.sampling import sample_counts
 
     rng = np.random.default_rng(0)
-    ns = sampleCounts(rng, n, 10)
+    ns = sample_counts(rng, n, 10)
     rng = np.random.default_rng(seed)
     Synthesizer(rng).sample(d, ns)

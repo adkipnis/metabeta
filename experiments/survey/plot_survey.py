@@ -36,7 +36,7 @@ def load() -> list[dict]:
         return list(csv.DictReader(f))
 
 
-def countBars(values: list[int], lo: int) -> tuple[list[str], list[int], list[bool]]:
+def count_bars(values: list[int], lo: int) -> tuple[list[str], list[int], list[bool]]:
     """Per-value counts from lo..LUMP-1 plus one lumped bar; returns labels, counts, raw values."""
     c = Counter(values)
     labels = [str(v) for v in range(lo, LUMP)] + [f'{LUMP}+']
@@ -45,7 +45,7 @@ def countBars(values: list[int], lo: int) -> tuple[list[str], list[int], list[bo
     return labels, counts, raw
 
 
-def barPanel(ax, labels, counts, colors, title, xlabel, note=None):
+def bar_panel(ax, labels, counts, colors, title, xlabel, note=None):
     x = np.arange(len(labels))
     ax.bar(x, counts, color=colors, width=0.8, zorder=3)
     ax.set_xticks(x)
@@ -77,17 +77,17 @@ def main(out: Path) -> Path:
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5), dpi=DPI)
 
-    labels, counts, raw = countBars(d, 1)
+    labels, counts, raw = count_bars(d, 1)
     colors = [SUPPORTED if v <= MAX_D else UNSUPPORTED for v in raw]
-    barPanel(
+    bar_panel(
         axes[0], labels, counts, colors, 'Fixed effects', 'number of fixed effects $d$ (intercept included)',
         note=f'median {int(np.median(d))}, mean {np.mean(d):.1f}',
     )
     axes[0].set_ylabel('Papers', fontsize=FS_LABEL)
 
-    labels, counts, raw = countBars(q, 1)
+    labels, counts, raw = count_bars(q, 1)
     colors = [SUPPORTED if v <= MAX_Q else UNSUPPORTED for v in raw]
-    barPanel(
+    bar_panel(
         axes[1], labels, counts, colors, 'Random effects', 'number of random effects $q$',
         note=f'median {int(np.median(q))}, mean {np.mean(q):.1f}',
     )
@@ -95,7 +95,7 @@ def main(out: Path) -> Path:
     fam_labels = FAMILIES + ['Other']
     fam_counts = [fam.count(f) for f in fam_labels]
     colors = [SUPPORTED] * len(FAMILIES) + [UNSUPPORTED]
-    barPanel(axes[2], fam_labels, fam_counts, colors, 'Likelihood family', '')
+    bar_panel(axes[2], fam_labels, fam_counts, colors, 'Likelihood family', '')
     for i, n in enumerate(fam_counts):
         pct = 100 * n / len(fam)
         axes[2].text(i, n, f'{pct:.1f}%' if pct < 1 else f'{pct:.0f}%', ha='center', va='bottom', fontsize=FS_NOTE)

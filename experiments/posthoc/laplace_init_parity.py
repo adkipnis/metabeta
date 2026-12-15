@@ -24,9 +24,9 @@ from pathlib import Path
 
 import torch
 
-from metabeta.utils.posterior_eval import loadModel
-from metabeta.utils.dataloader import Dataloader, toDevice
-from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler, logMarginalLikelihoodLaplace
+from metabeta.utils.posterior_eval import load_model
+from metabeta.utils.dataloader import Dataloader, to_device
+from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler, log_marginal_likelihood_laplace
 from metabeta.posthoc.metropolis import MetropolisSampler
 
 DEV = torch.device('cpu')
@@ -40,7 +40,7 @@ DATAS = {
 }
 
 
-def zeroLocal(proposal):
+def zero_local(proposal):
     """Copy of ``proposal`` whose rfx are zeros (cold Newton start)."""
     out = copy.deepcopy(proposal)
     out.data['local']['samples'] = torch.zeros_like(out.samples_l)
@@ -48,7 +48,7 @@ def zeroLocal(proposal):
 
 
 @torch.no_grad()
-def drawProposals(model, batch, stats, s, seed):
+def draw_proposals(model, batch, stats, s, seed):
     """{start: Proposal} sharing one set of global draws; only the rfx differ."""
     torch.manual_seed(seed)
     t0 = time.perf_counter()
@@ -59,26 +59,26 @@ def drawProposals(model, batch, stats, s, seed):
     analytical = model.estimate(batch, n_samples=s, stats=stats, local=False)
     print(f'globals-only draw    [s={s}]: {(time.perf_counter()-t0)*1e3:.1f} ms\n')
     assert torch.equal(flow.samples_g, analytical.samples_g)
-    return {'flow': flow, 'analytical': analytical, 'cold': zeroLocal(flow)}
+    return {'flow': flow, 'analytical': analytical, 'cold': zero_local(flow)}
 
 
 def run(family: str, n_datasets: int, s: int, seed: int):
-    model, cfg = loadModel(CKPTS[family], 'best', DEV)
+    model, cfg = load_model(CKPTS[family], 'best', DEV)
     model.eval()
     lf = cfg.likelihood_family
     print(f'model lf={lf} | d_ffx={model.d_ffx} d_rfx={model.d_rfx} d_corr={model.d_corr}')
 
     dl = Dataloader(DATAS[family], batch_size=n_datasets)
-    batch = toDevice(next(iter(dl)), DEV)
-    stats = model._dataStatistics(batch)
+    batch = to_device(next(iter(dl)), DEV)
+    stats = model._data_statistics(batch)
     b, m, n = batch['X'].shape[:3]
     print(f'batch b={b} m={m} n(max)={n} | blup_est {tuple(stats["blup_est"].shape)}')
-    proposals = drawProposals(model, batch, stats, s, seed)
+    proposals = draw_proposals(model, batch, stats, s, seed)
 
     # shared, start-independent pieces (built from the shared globals)
     ref = LaplaceImportanceSampler(batch, likelihood_family=lf)
     flow = proposals['flow']
-    _, ffx, sigma_eps = ref._logPriorGlobals(flow)
+    _, ffx, sigma_eps = ref._log_prior_globals(flow)
     common = dict(
         ffx=ffx,
         sigma_rfx=flow.sigma_rfx,
@@ -89,14 +89,14 @@ def run(family: str, n_datasets: int, s: int, seed: int):
         mask_n=ref.mask_n,
         mask_m=ref.mask_m,
         likelihood_family=lf,
-        L_corr=ref._getLCorr(flow),
+        L_corr=ref._get_l_corr(flow),
         n_newton=5,
     )
 
     out = {}
     for name, p in proposals.items():
         t0 = time.perf_counter()
-        ll, modes, _ = logMarginalLikelihoodLaplace(init=p.rfx, **common)
+        ll, modes, _ = log_marginal_likelihood_laplace(init=p.rfx, **common)
         t = time.perf_counter() - t0
         pinned = ll <= -1e9
         out[name] = dict(ll=ll, modes=modes, pinned=pinned)

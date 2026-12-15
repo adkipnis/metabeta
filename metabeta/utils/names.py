@@ -1,11 +1,11 @@
-def datasetFilename(partition: str, epoch: int = 0) -> str:
+def dataset_filename(partition: str, epoch: int = 0) -> str:
     parts = [partition]
     if partition == 'train':
         parts.append(f'ep{epoch:05d}')
     return '_'.join(parts) + '.npz'
 
 
-def runName(cfg: dict, prefix: str = '') -> str:
+def run_name(cfg: dict, prefix: str = '') -> str:
     parts = []
     if prefix:
         parts.append(prefix)

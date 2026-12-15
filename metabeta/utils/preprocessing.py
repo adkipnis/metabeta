@@ -4,26 +4,26 @@ from dataclasses import dataclass, field
 
 
 # --- checkers
-def checkBinary(x: np.ndarray, axis: int = 0) -> np.ndarray:
+def check_binary(x: np.ndarray, axis: int = 0) -> np.ndarray:
     binary = (x == 0) + (x == 1)
     return np.all(binary, axis=axis)
 
 
-def checkContinuous(x: np.ndarray, axis: int = 0, tol: float = 1e-12) -> np.ndarray:
+def check_continuous(x: np.ndarray, axis: int = 0, tol: float = 1e-12) -> np.ndarray:
     diffs = np.abs(x - x.round())
     too_large = diffs > tol
     return np.all(too_large, axis=axis)
 
 
-def checkConstant(x: np.ndarray, axis: int = 0) -> np.ndarray:
+def check_constant(x: np.ndarray, axis: int = 0) -> np.ndarray:
     same = x[0, :] == x
     return np.all(same, axis=axis)
 
 
-def checkCountLike(x: np.ndarray, axis: int = 0, tol: float = 1e-12) -> np.ndarray:
+def check_count_like(x: np.ndarray, axis: int = 0, tol: float = 1e-12) -> np.ndarray:
     is_int = np.all(np.abs(x - x.round()) <= tol, axis=axis)
     is_nonneg = np.all(x >= -tol, axis=axis)
-    is_binary = checkBinary(x, axis=axis)
+    is_binary = check_binary(x, axis=axis)
     return is_int & is_nonneg & (~is_binary)
 
 
@@ -45,14 +45,14 @@ def moments(
 def standardize(
     x: np.ndarray, axis: int = 0, exclude_binary: bool = True, eps: float = 1e-6
 ) -> np.ndarray:
-    exclude = checkBinary(x, axis=axis) if exclude_binary else None
+    exclude = check_binary(x, axis=axis) if exclude_binary else None
     mean, std = moments(x, axis, exclude=exclude)
     bad = (~np.isfinite(std)) | (std < eps)
     std = np.where(bad, 1.0, std)
     return (x - mean) / std
 
 
-def transformPredictors(
+def transform_predictors(
     x: np.ndarray,
     axis: int = 0,
     exclude_binary: bool = True,
@@ -62,11 +62,11 @@ def transformPredictors(
     if x.ndim != 2:
         raise ValueError(f'expected 2D predictors, got shape={x.shape}')
     if axis != 0:
-        raise ValueError('transformPredictors currently supports axis=0 only')
+        raise ValueError('transform_predictors currently supports axis=0 only')
 
     out = x.astype(float, copy=True)
     if transform_counts:
-        count_like = checkCountLike(out, axis=axis)
+        count_like = check_count_like(out, axis=axis)
         if np.any(count_like):
             out[:, count_like] = np.log1p(out[:, count_like])
 
@@ -79,7 +79,7 @@ class Standardizer:
     exclude_binary: bool = True
 
     def forward(self, x: np.ndarray) -> np.ndarray:
-        exclude = checkBinary(x, axis=self.axis) if self.exclude_binary else None
+        exclude = check_binary(x, axis=self.axis) if self.exclude_binary else None
         self.mean, self.std = moments(x, self.axis, exclude=exclude)
         return (x - self.mean) / self.std
 
@@ -116,9 +116,11 @@ class NumericTransformer:
         x = x.astype(float)
         n, d = x.shape
 
-        self.is_binary_ = checkBinary(x, axis=0) if self.exclude_binary else np.zeros(d, dtype=bool)
+        self.is_binary_ = (
+            check_binary(x, axis=0) if self.exclude_binary else np.zeros(d, dtype=bool)
+        )
         self.is_count_like_ = (
-            checkCountLike(x, axis=0) & ~self.is_binary_
+            check_count_like(x, axis=0) & ~self.is_binary_
             if self.transform_counts
             else np.zeros(d, dtype=bool)
         )
@@ -135,7 +137,7 @@ class NumericTransformer:
             self.is_log1p_ = self.is_count_like_ & (np.abs(skewness) > self.log1p_skew_threshold)
 
         # apply log1p to the selected subset of count-like columns;
-        # clip to [0, inf) first as a safeguard even though checkCountLike already
+        # clip to [0, inf) first as a safeguard even though check_count_like already
         # enforces non-negativity - log1p is undefined for negative inputs.
         x_work = x.copy()
         if self.is_log1p_.any():
@@ -171,11 +173,11 @@ class NumericTransformer:
 
         return x
 
-    def fitTransform(self, x: np.ndarray) -> np.ndarray:
+    def fit_transform(self, x: np.ndarray) -> np.ndarray:
         return self.fit(x).transform(x)
 
 
-def logJacobianStandardization(data: dict[str, torch.Tensor]) -> torch.Tensor:
+def log_jacobian_standardization(data: dict[str, torch.Tensor]) -> torch.Tensor:
     """log |d y_std / d y_raw| per dataset for y_std = y_raw / sd_y over n observations.
 
     Add it to a log-evidence computed on the standardized data (the space the flow
@@ -185,7 +187,7 @@ def logJacobianStandardization(data: dict[str, torch.Tensor]) -> torch.Tensor:
     return -data['n'].to(data['sd_y'].dtype) * data['sd_y'].log()
 
 
-def rescaleData(data: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def rescale_data(data: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     data = {
         k: {sk: sv.clone() for sk, sv in v.items()} if isinstance(v, dict) else v.clone()
         for k, v in data.items()

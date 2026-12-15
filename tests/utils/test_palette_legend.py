@@ -9,7 +9,7 @@ from matplotlib import pyplot as plt
 from matplotlib.collections import PolyCollection
 from matplotlib.lines import Line2D
 
-from metabeta.utils.plot import PALETTE, legendProxy
+from metabeta.utils.plot import PALETTE, legend_proxy
 
 # largest configuration currently trained: 16 ffx + 5 sigma_rfx + sigma_eps + 5 rfx
 MAX_SERIES = 27
@@ -69,7 +69,7 @@ def test_scatter_proxy_is_opaque_and_keeps_colour_and_size():
     fig, ax = plt.subplots()
     handle = ax.scatter([0, 1], [0, 1], color='#b924f2', s=70, alpha=SCATTER_ALPHA, label='b0')
 
-    proxy = legendProxy(handle, 'b0')
+    proxy = legend_proxy(handle, 'b0')
 
     assert isinstance(proxy, Line2D)
     assert proxy.get_alpha() in (None, 1.0)
@@ -83,7 +83,7 @@ def test_proxy_does_not_disturb_the_plotted_transparency():
     fig, ax = plt.subplots()
     handle = ax.scatter([0, 1], [0, 1], color='#30e22e', s=70, alpha=SCATTER_ALPHA, label='b1')
 
-    legendProxy(handle, 'b1')
+    legend_proxy(handle, 'b1')
 
     # opaque legend, untouched points
     assert float(np.asarray(handle.get_facecolor())[0][3]) == pytest.approx(SCATTER_ALPHA)
@@ -94,7 +94,7 @@ def test_line_proxy_keeps_colour():
     fig, ax = plt.subplots()
     (handle,) = ax.plot([0, 1], [0, 1], color='#e61a41', alpha=0.75, label='cov')
 
-    proxy = legendProxy(handle, 'cov')
+    proxy = legend_proxy(handle, 'cov')
 
     assert isinstance(proxy, Line2D)
     assert mcolors.to_hex(proxy.get_color()) == '#e61a41'
@@ -106,7 +106,7 @@ def test_band_handles_pass_through_untouched():
     fig, ax = plt.subplots()
     handle = ax.fill_between([0, 1], [0, 0], [1, 1], color='grey', alpha=0.15, label='95% CB')
 
-    proxy = legendProxy(handle, '95% CB')
+    proxy = legend_proxy(handle, '95% CB')
 
     # bands must stay translucent areas, not opaque markers
     assert proxy is handle

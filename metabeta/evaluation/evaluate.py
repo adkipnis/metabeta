@@ -12,54 +12,54 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
-from numpy.lib import format as npFormat
+from numpy.lib import format as np_format
 import torch
 from tabulate import tabulate
 from tqdm import tqdm
 
-from metabeta.utils.logger import setupLogging
-from metabeta.utils.device import setDevice, synchronizeDevice
-from metabeta.utils.names import datasetFilename, runName
-from metabeta.utils.sampling import setSeed
+from metabeta.utils.logger import setup_logging
+from metabeta.utils.device import set_device, synchronize_device
+from metabeta.utils.names import dataset_filename, run_name
+from metabeta.utils.sampling import set_seed
 from metabeta.utils.config import (
-    modelFromYaml,
+    model_from_yaml,
     ApproximatorConfig,
-    assimilateConfig,
-    loadDataConfig,
+    assimilate_config,
+    load_data_config,
 )
-from metabeta.utils.templates import loadConfigFromCheckpoint
-from metabeta.utils.dataloader import Dataloader, toDevice, subsetBatch
-from metabeta.utils.fits import REFERENCE_TAG, fitPath, loadFits
-from metabeta.utils.preprocessing import rescaleData
+from metabeta.utils.templates import load_config_from_checkpoint
+from metabeta.utils.dataloader import Dataloader, to_device, subset_batch
+from metabeta.utils.fits import REFERENCE_TAG, fit_path, load_fits
+from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.evaluation import (
     EvaluationSummary,
-    dictMean,
-    referenceConverged,
-    simulatorClipped,
-    subsetProposal,
+    dict_mean,
+    reference_converged,
+    simulator_clipped,
+    subset_proposal,
 )
-from metabeta.utils.results import Proposal, concatProposalsBatch
+from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.posthoc.importance import weightsTag
+from metabeta.posthoc.importance import weights_tag
 from metabeta.utils.posterior_cache import (
-    cacheRefMtime,
-    loadProposalCache,
-    maskTag,
-    posteriorSampleCacheName,
-    saveProposalCache,
+    cache_ref_mtime,
+    load_proposal_cache,
+    mask_tag,
+    posterior_sample_cache_name,
+    save_proposal_cache,
 )
 from metabeta.utils.posterior_eval import (
     IMH_METHODS,
     fit2proposal,
-    fitBatchMask,
-    loadOrRefine,
-    posthocDefaults,
-    validMethods,
+    fit_batch_mask,
+    load_or_refine,
+    posthoc_defaults,
+    valid_methods,
 )
-from metabeta.evaluation.intervals import getCoverageErrors, getCoverages, getCredibleIntervals
-from metabeta.evaluation.point import getCorrelation, getPointEstimates, getRMSE
-from metabeta.evaluation.summary import EST_TYPE, _averageOverAlpha, getSummary, summaryTable
-from metabeta.plotting import plotComparison
+from metabeta.evaluation.intervals import get_coverage_errors, get_coverages, get_credible_intervals
+from metabeta.evaluation.point import get_correlation, get_point_estimates, get_rmse
+from metabeta.evaluation.summary import EST_TYPE, _average_over_alpha, get_summary, summary_table
+from metabeta.plotting import plot_comparison
 
 logger = logging.getLogger('evaluate.py')
 
@@ -159,7 +159,7 @@ def setup() -> argparse.Namespace:
 
     if hasattr(args, 'checkpoint') and args.checkpoint:
         checkpoint_path = Path(args.checkpoint)
-        cfg_dict = loadConfigFromCheckpoint(checkpoint_path)
+        cfg_dict = load_config_from_checkpoint(checkpoint_path)
         cfg_dict['_checkpoint_dir'] = str(checkpoint_path)
         cfg_dict['_checkpoint_prefix'] = args.prefix
         for k, v in vars(args).items():
@@ -197,8 +197,8 @@ class Evaluator:
     def __init__(self, cfg: argparse.Namespace) -> None:
         self.cfg = cfg
         self.dir = Path(__file__).resolve().parent
-        setSeed(cfg.seed)
-        self.device = setDevice(cfg.device)
+        set_seed(cfg.seed)
+        self.device = set_device(cfg.device)
 
         self.cfg.batch_size = getattr(cfg, 'batch_size', 8)
         self.cfg.save_tables = getattr(cfg, 'save_tables', False)
@@ -221,16 +221,16 @@ class Evaluator:
                 self.ckpt_dir = Path(cfg._checkpoint_dir)
                 self.run_name = self.ckpt_dir.name
             else:
-                self.run_name = runName(vars(cfg))
+                self.run_name = run_name(vars(cfg))
                 self.ckpt_dir = Path(self.dir, '..', 'outputs', 'checkpoints', self.run_name)
-            self.legacy_run_name = runName(vars(cfg))
+            self.legacy_run_name = run_name(vars(cfg))
         self.checkpoint_prefix = getattr(
             cfg,
             '_checkpoint_prefix',
             getattr(cfg, 'prefix', 'latest'),
         )
 
-        self._initData()
+        self._init_data()
         self.model_loaded = False
         self._imh_method_cache: str | None = None
 
@@ -243,46 +243,46 @@ class Evaluator:
             self.results_dir = base_dir / self.run_name
             self.results_dir.mkdir(parents=True, exist_ok=True)
 
-    def _initData(self) -> None:
+    def _init_data(self) -> None:
         if hasattr(self.cfg, 'data_path_test') or hasattr(self.cfg, 'data_path_valid'):
-            self._initDataDirect()
+            self._init_data_direct()
         else:
-            self._initDataFromConfig()
+            self._init_data_from_config()
 
     @staticmethod
-    def _maxRssMb() -> float:
+    def _max_rss_mb() -> float:
         """Maximum resident set size reported by the OS, in MiB."""
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         # macOS reports bytes; Linux reports KiB.
         return rss / (1024 * 1024) if sys.platform == 'darwin' else rss / 1024
 
-    def _logMemory(self, msg: str, *args) -> None:
-        logger.info('%s [max RSS %.1f MiB]', msg % args if args else msg, self._maxRssMb())
+    def _log_memory(self, msg: str, *args) -> None:
+        logger.info('%s [max RSS %.1f MiB]', msg % args if args else msg, self._max_rss_mb())
 
-    def _tableOnlyMode(self) -> bool:
+    def _table_only_mode(self) -> bool:
         return self.cfg.save_tables and not self.cfg.plot
 
-    def _directDataMode(self) -> bool:
+    def _direct_data_mode(self) -> bool:
         return hasattr(self.cfg, 'data_path_test') or hasattr(self.cfg, 'data_path_valid')
 
-    def _partitionDataPath(self, partition: str) -> Path:
+    def _partition_data_path(self, partition: str) -> Path:
         return self.data_path_test if partition == 'test' else self.data_path_valid
 
-    def _initDataFromConfig(self) -> None:
-        self.data_cfg_train = loadDataConfig(self.cfg.data_id)
-        assimilateConfig(self.cfg, self.data_cfg_train)
+    def _init_data_from_config(self) -> None:
+        self.data_cfg_train = load_data_config(self.cfg.data_id)
+        assimilate_config(self.cfg, self.data_cfg_train)
         self.cfg.data_id_valid = getattr(self.cfg, 'data_id_valid', self.cfg.data_id)
         self.cfg.data_id_test = getattr(self.cfg, 'data_id_test', self.cfg.data_id_valid)
-        self.data_cfg_valid = loadDataConfig(self.cfg.data_id_valid)
-        self.data_cfg_test = loadDataConfig(self.cfg.data_id_test)
+        self.data_cfg_valid = load_data_config(self.cfg.data_id_valid)
+        self.data_cfg_test = load_data_config(self.cfg.data_id_test)
         self.data_cfg = self.data_cfg_train
-        self.data_path_valid = self._getDataPath('valid')
-        self.data_path_test = self._getDataPath('test')
+        self.data_path_valid = self._get_data_path('valid')
+        self.data_path_test = self._get_data_path('test')
         self.dl_valid = None
         self.dl_test = None
         logger.info('Dataloaders will be constructed lazily for requested partitions only.')
 
-    def _initDataDirect(self) -> None:
+    def _init_data_direct(self) -> None:
         """Initialise data from explicit file paths; infers config fields from the npz."""
         test_p = Path(self.cfg.data_path_test) if hasattr(self.cfg, 'data_path_test') else None
         valid_p = Path(self.cfg.data_path_valid) if hasattr(self.cfg, 'data_path_valid') else None
@@ -290,11 +290,11 @@ class Evaluator:
         self.data_path_valid = valid_p or test_p
         self.dl_test = None
         self.dl_valid = None
-        self._inferConfigFromNpz(self.data_path_test)
+        self._infer_config_from_npz(self.data_path_test)
         self.data_cfg = {}
         logger.info('Dataloaders will be constructed lazily for requested partitions only.')
 
-    def _inferConfigFromNpz(self, path: Path) -> None:
+    def _infer_config_from_npz(self, path: Path) -> None:
         with np.load(path, allow_pickle=True) as raw:
             if not hasattr(self.cfg, 'max_d'):
                 self.cfg.max_d = int(raw['d'].max())
@@ -306,25 +306,25 @@ class Evaluator:
             if not hasattr(self.cfg, 'rescale'):
                 self.cfg.rescale = False
 
-    def _getDataPath(self, partition: str) -> Path:
+    def _get_data_path(self, partition: str) -> Path:
         data_cfg = self.data_cfg_test if partition == 'test' else self.data_cfg_valid
-        data_fname = datasetFilename(partition)
+        data_fname = dataset_filename(partition)
         data_subdir = data_cfg['data_id']
         data_path = Path(self.dir, '..', 'outputs', 'data', data_subdir, data_fname)
         assert data_path.exists(), f'data file not found: {data_path}'
         return data_path
 
-    def _getDataLoader(
+    def _get_data_loader(
         self,
         partition: str,
         batch_size: int | None = None,
         sortish: bool | None = None,
         fits: tuple[str, ...] = (),
     ) -> tuple[Dataloader, Path]:
-        data_path = self._partitionDataPath(partition)
+        data_path = self._partition_data_path(partition)
         if sortish is None:
             sortish = batch_size is not None
-        self._logMemory(
+        self._log_memory(
             'Loading %s dataloader from %s with fits %s; this loads the full npz collection',
             partition,
             data_path,
@@ -340,17 +340,17 @@ class Evaluator:
         )
         return dl, data_path
 
-    def _ensureDataloader(self, partition: str) -> None:
+    def _ensure_dataloader(self, partition: str) -> None:
         if partition == 'valid' and self.dl_valid is None:
-            self.dl_valid, self.data_path_valid = self._getDataLoader(
+            self.dl_valid, self.data_path_valid = self._get_data_loader(
                 'valid', batch_size=self.cfg.batch_size
             )
         elif partition == 'test' and self.dl_test is None:
-            self.dl_test, self.data_path_test = self._getDataLoader(
+            self.dl_test, self.data_path_test = self._get_data_loader(
                 'test', batch_size=self.cfg.batch_size
             )
 
-    def _setDataloader(
+    def _set_dataloader(
         self,
         partition: str,
         dl: Dataloader,
@@ -363,7 +363,7 @@ class Evaluator:
             self.dl_valid = dl
             self.data_path_valid = path
 
-    def _ensureFitDataloader(self, partition: str, fits: tuple[str, ...]) -> None:
+    def _ensure_fit_dataloader(self, partition: str, fits: tuple[str, ...]) -> None:
         """A file-ordered dataloader carrying at least the ``fits`` tags."""
         current = self.dl_test if partition == 'test' else self.dl_valid
         if (
@@ -372,20 +372,20 @@ class Evaluator:
             and set(fits) <= set(getattr(current.dataset, 'fits', ()))
         ):
             return
-        dl, path = self._getDataLoader(
+        dl, path = self._get_data_loader(
             partition,
             batch_size=self.cfg.batch_size,
             sortish=False,
             fits=fits,
         )
-        self._setDataloader(partition, dl, path)
+        self._set_dataloader(partition, dl, path)
 
-    def _initModel(self) -> None:
+    def _init_model(self) -> None:
         if hasattr(self.cfg, 'model_cfg') and isinstance(self.cfg.model_cfg, ApproximatorConfig):
             self.model_cfg = self.cfg.model_cfg
         else:
             model_cfg_path = Path(self.dir, '..', 'configs', 'models', f'{self.cfg.model_id}.yaml')
-            self.model_cfg = modelFromYaml(
+            self.model_cfg = model_from_yaml(
                 model_cfg_path,
                 d_ffx=self.cfg.max_d,
                 d_rfx=self.cfg.max_q,
@@ -407,10 +407,10 @@ class Evaluator:
         if self.cfg.compile and self.device.type == 'cuda':
             self.model.compile()
 
-    def _ensureModelLoaded(self) -> None:
+    def _ensure_model_loaded(self) -> None:
         if self.model_loaded:
             return
-        self._initModel()
+        self._init_model()
         self._load()
         self.model_loaded = True
 
@@ -426,7 +426,7 @@ class Evaluator:
         return proposal
 
     @staticmethod
-    def _npzArray(
+    def _npz_array(
         raw: dict[str, np.ndarray],
         key: str,
         mask: np.ndarray | None = None,
@@ -438,7 +438,7 @@ class Evaluator:
         return np.asarray(arr, dtype=dtype)
 
     @staticmethod
-    def _streamNpzArray(
+    def _stream_npz_array(
         fit_path: Path,
         key: str,
         mask: np.ndarray | None = None,
@@ -461,11 +461,11 @@ class Evaluator:
             raise ValueError(f'axes must keep the dataset axis first, got {axes}')
         with zipfile.ZipFile(fit_path) as archive:
             with archive.open(f'{key}.npy') as handle:
-                version = npFormat.read_magic(handle)
+                version = np_format.read_magic(handle)
                 if version == (1, 0):
-                    shape, fortran_order, src_dtype = npFormat.read_array_header_1_0(handle)
+                    shape, fortran_order, src_dtype = np_format.read_array_header_1_0(handle)
                 elif version == (2, 0):
-                    shape, fortran_order, src_dtype = npFormat.read_array_header_2_0(handle)
+                    shape, fortran_order, src_dtype = np_format.read_array_header_2_0(handle)
                 else:
                     raise ValueError(f'unsupported npy version {version} for {key}')
                 if fortran_order:
@@ -503,7 +503,7 @@ class Evaluator:
                     written += block.shape[0]
         return out
 
-    def _fitProposalFromNpz(
+    def _fit_proposal_from_npz(
         self,
         data_path: Path,
         method: str,
@@ -512,8 +512,8 @@ class Evaluator:
     ) -> Proposal:
         """Proposal from ``{partition}.{method}.npz`` without a Collection (``*_rfx`` streamed)."""
         prefix = _FIT_TAGS[method]
-        fit_path = fitPath(data_path, prefix)
-        self._logMemory('Loading %s samples directly from %s', prefix, fit_path)
+        fit_file = fit_path(data_path, prefix)
+        self._log_memory('Loading %s samples directly from %s', prefix, fit_file)
         small = (
             f'{prefix}_ffx',
             f'{prefix}_sigma_rfx',
@@ -521,30 +521,30 @@ class Evaluator:
             f'{prefix}_corr_rfx',
             f'{prefix}_duration',
         )
-        raw = loadFits(data_path, prefix, keys=small)
-        ffx = torch.as_tensor(self._npzArray(raw, f'{prefix}_ffx', mask)).permute(0, 2, 1)
-        sigma_rfx = torch.as_tensor(self._npzArray(raw, f'{prefix}_sigma_rfx', mask)).permute(
+        raw = load_fits(data_path, prefix, keys=small)
+        ffx = torch.as_tensor(self._npz_array(raw, f'{prefix}_ffx', mask)).permute(0, 2, 1)
+        sigma_rfx = torch.as_tensor(self._npz_array(raw, f'{prefix}_sigma_rfx', mask)).permute(
             0, 2, 1
         )
         samples_g = [ffx.contiguous(), sigma_rfx.contiguous()]
 
         has_sigma_eps = f'{prefix}_sigma_eps' in raw
         if has_sigma_eps:
-            sigma_eps = self._npzArray(raw, f'{prefix}_sigma_eps', mask)
+            sigma_eps = self._npz_array(raw, f'{prefix}_sigma_eps', mask)
             sigma_eps = np.squeeze(sigma_eps, axis=1) if sigma_eps.ndim == 3 else sigma_eps
             samples_g.append(torch.as_tensor(sigma_eps).unsqueeze(-1).contiguous())
 
         corr_rfx = None
         if f'{prefix}_corr_rfx' in raw:
-            corr = self._npzArray(raw, f'{prefix}_corr_rfx', mask)
+            corr = self._npz_array(raw, f'{prefix}_corr_rfx', mask)
             corr = np.squeeze(corr, axis=1) if corr.ndim == 5 and corr.shape[1] == 1 else corr
             corr_rfx = torch.as_tensor(corr).contiguous()
 
-        duration = self._npzArray(raw, f'{prefix}_duration', mask, dtype=np.float64)
+        duration = self._npz_array(raw, f'{prefix}_duration', mask, dtype=np.float64)
 
         # (b, q, m, s) on disk -> (b, m, s, q); streamed because this array dominates the load
         rfx = torch.from_numpy(
-            self._streamNpzArray(fit_path, f'{prefix}_rfx', mask=mask, axes=(0, 2, 3, 1))
+            self._stream_npz_array(fit_file, f'{prefix}_rfx', mask=mask, axes=(0, 2, 3, 1))
         )
 
         proposed = {
@@ -558,10 +558,10 @@ class Evaluator:
                 raise ValueError('scale is required to rescale fit proposals loaded from npz')
             # streamed into a private buffer, so nothing else aliases it
             proposal.rescale(scale, inplace=True)
-        self._logMemory('Loaded %s proposal directly from npz', prefix)
+        self._log_memory('Loaded %s proposal directly from npz', prefix)
         return proposal
 
-    def _sampleBatch(
+    def _sample_batch(
         self, batch: dict[str, torch.Tensor], n_samples: int | None = None
     ) -> Proposal:
         proposal = self.model.estimate(batch, n_samples=n_samples or self.cfg.n_samples)
@@ -569,46 +569,46 @@ class Evaluator:
             proposal.rescale(batch['sd_y'])
         return proposal
 
-    def _warmupMbBatch(self, batch: dict[str, torch.Tensor], label: str) -> None:
+    def _warmup_mb_batch(self, batch: dict[str, torch.Tensor], label: str) -> None:
         if not self.cfg.warmup:
             return
 
         cpu_rng = torch.random.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
-        synchronizeDevice(self.device)
+        synchronize_device(self.device)
         logger.info('Warming MB model on one %s batch with n_samples=1', label)
         try:
-            proposal = self._sampleBatch(batch, n_samples=1)
+            proposal = self._sample_batch(batch, n_samples=1)
             del proposal
-            synchronizeDevice(self.device)
+            synchronize_device(self.device)
         finally:
             torch.random.set_rng_state(cpu_rng)
             if cuda_rng is not None:
                 torch.cuda.set_rng_state_all(cuda_rng)
 
     @torch.no_grad()
-    def sampleMinibatched(self, dl: Dataloader, label: str) -> Proposal:
-        self._ensureModelLoaded()
+    def sample_minibatched(self, dl: Dataloader, label: str) -> Proposal:
+        self._ensure_model_loaded()
         proposals = []
         n_datasets = 0
         iterator = iter(dl)
         try:
-            first_batch = toDevice(next(iterator), self.device)
+            first_batch = to_device(next(iterator), self.device)
         except StopIteration:
             raise ValueError(f'cannot sample empty dataloader for {label}')
-        self._warmupMbBatch(first_batch, label)
-        synchronizeDevice(self.device)
+        self._warmup_mb_batch(first_batch, label)
+        synchronize_device(self.device)
         t0 = time.perf_counter()
         for batch in tqdm(chain([first_batch], iterator), total=len(dl), desc=f'  {label}'):
             if batch is not first_batch:
-                batch = toDevice(batch, self.device)
-            proposal = self._sampleBatch(batch)
+                batch = to_device(batch, self.device)
+            proposal = self._sample_batch(batch)
             proposal.to('cpu')
             proposals.append(proposal)
             n_datasets += batch['X'].shape[0]
-        synchronizeDevice(self.device)
+        synchronize_device(self.device)
         t1 = time.perf_counter()
-        merged = concatProposalsBatch(proposals)
+        merged = concat_proposals_batch(proposals)
         merged.tpd = (t1 - t0) / max(n_datasets, 1)
         return merged
 
@@ -621,23 +621,23 @@ class Evaluator:
         proposal: Proposal,
         batch: dict[str, torch.Tensor],
     ) -> EvaluationSummary:
-        batch = toDevice(batch, 'cpu')
+        batch = to_device(batch, 'cpu')
         if self.cfg.rescale:
-            batch = rescaleData(batch)
+            batch = rescale_data(batch)
         proposal.to('cpu')
         lf = self.cfg.likelihood_family
         pred_cov = getattr(self.cfg, 'pred_coverage', False)
-        eval_summary = getSummary(
+        eval_summary = get_summary(
             proposal,
             batch,
             likelihood_family=lf,
             compute_pred_coverage=pred_cov,
             dataset_chunk_size=self.cfg.summary_chunk_size,
         )
-        logger.info(summaryTable(eval_summary, lf))
+        logger.info(summary_table(eval_summary, lf))
         return eval_summary
 
-    def _summaryCachePath(
+    def _summary_cache_path(
         self,
         partition: str,
         method: str,
@@ -645,7 +645,7 @@ class Evaluator:
         run_name: str | None = None,
         prefix: str | None = None,
     ) -> Path:
-        data_path = self._partitionDataPath(partition)
+        data_path = self._partition_data_path(partition)
         if method not in _FIT_METHODS:
             # checkpoint-derived (MB and its post-hoc refinements): key by run/prefix/sampling
             run_name = run_name or self.run_name
@@ -657,28 +657,28 @@ class Evaluator:
             cache_name = (
                 f'summary_{partition}_{method}_{run_name}_{prefix}'
                 f'_s{self.cfg.n_samples}_seed{self.cfg.seed}_{_LEGACY_K_TAG}'
-                f'_predcov{int(getattr(self.cfg, "pred_coverage", False))}{weightsTag(method)}'
-                f'_{maskTag(mask)}.pt'
+                f'_predcov{int(getattr(self.cfg, "pred_coverage", False))}{weights_tag(method)}'
+                f'_{mask_tag(mask)}.pt'
             )
             return data_path.parent / cache_name
         if mask is not None:
-            return data_path.parent / f'summary_{partition}_{method}_{maskTag(mask)}.pt'
+            return data_path.parent / f'summary_{partition}_{method}_{mask_tag(mask)}.pt'
         return data_path.parent / f'summary_{partition}_{method}.pt'
 
-    def _mbSampleCachePath(
+    def _mb_sample_cache_path(
         self,
         partition: str,
         run_name: str | None = None,
         prefix: str | None = None,
     ) -> Path:
-        data_path = self._partitionDataPath(partition)
+        data_path = self._partition_data_path(partition)
         run_name = run_name or self.run_name
         prefix = prefix or getattr(
             self,
             'checkpoint_prefix',
             getattr(self.cfg, 'prefix', 'best'),
         )
-        cache_name = posteriorSampleCacheName(
+        cache_name = posterior_sample_cache_name(
             partition=partition,
             method='mb',
             checkpoint_name=run_name,
@@ -688,23 +688,23 @@ class Evaluator:
         )
         return data_path.parent / cache_name
 
-    def _mbSampleCacheCandidates(self, partition: str) -> list[Path]:
-        paths = [self._mbSampleCachePath(partition)]
+    def _mb_sample_cache_candidates(self, partition: str) -> list[Path]:
+        paths = [self._mb_sample_cache_path(partition)]
         legacy_run_name = getattr(self, 'legacy_run_name', self.run_name)
         if legacy_run_name != self.run_name:
             for prefix in (self.checkpoint_prefix, 'latest'):
                 paths.append(
-                    self._mbSampleCachePath(partition, run_name=legacy_run_name, prefix=prefix)
+                    self._mb_sample_cache_path(partition, run_name=legacy_run_name, prefix=prefix)
                 )
         return list(dict.fromkeys(paths))
 
-    def _mbSampleRefMtime(self, partition: str) -> float:
-        data_path = self._partitionDataPath(partition)
-        return cacheRefMtime(data_path, getattr(self, 'ckpt_dir', None), self.checkpoint_prefix)
+    def _mb_sample_ref_mtime(self, partition: str) -> float:
+        data_path = self._partition_data_path(partition)
+        return cache_ref_mtime(data_path, getattr(self, 'ckpt_dir', None), self.checkpoint_prefix)
 
-    def _saveMbSampleCache(self, partition: str, proposal: Proposal) -> Path:
-        cache_path = self._mbSampleCachePath(partition)
-        saveProposalCache(
+    def _save_mb_sample_cache(self, partition: str, proposal: Proposal) -> Path:
+        cache_path = self._mb_sample_cache_path(partition)
+        save_proposal_cache(
             cache_path,
             proposal,
             metadata={
@@ -717,23 +717,23 @@ class Evaluator:
         logger.info('Saved MB posterior samples to %s', cache_path)
         return cache_path
 
-    def _loadMbSampleCache(self, partition: str) -> Proposal | None:
-        ref_mtime = self._mbSampleRefMtime(partition)
-        preferred = self._mbSampleCachePath(partition)
+    def _load_mb_sample_cache(self, partition: str) -> Proposal | None:
+        ref_mtime = self._mb_sample_ref_mtime(partition)
+        preferred = self._mb_sample_cache_path(partition)
         stale: list[Path] = []
-        for cache_path in self._mbSampleCacheCandidates(partition):
+        for cache_path in self._mb_sample_cache_candidates(partition):
             if not cache_path.exists():
                 continue
             if cache_path.stat().st_mtime < ref_mtime:
                 stale.append(cache_path)
                 continue
             try:
-                proposal, _ = loadProposalCache(cache_path)
+                proposal, _ = load_proposal_cache(cache_path)
             except (KeyError, ValueError) as exc:
                 logger.warning('Ignoring invalid MB sample cache %s: %s', cache_path, exc)
                 continue
             if cache_path != preferred and not preferred.exists():
-                self._saveMbSampleCache(partition, proposal)
+                self._save_mb_sample_cache(partition, proposal)
                 logger.info('Copied cached MB posterior samples to %s', preferred)
             logger.info('Loading cached MB posterior samples from %s', cache_path)
             return proposal
@@ -744,31 +744,33 @@ class Evaluator:
             )
         return None
 
-    def _loadOrSampleMb(self, partition: str, dl: Dataloader) -> Proposal:
-        cached = self._loadMbSampleCache(partition)
+    def _load_or_sample_mb(self, partition: str, dl: Dataloader) -> Proposal:
+        cached = self._load_mb_sample_cache(partition)
         if cached is not None:
             return cached
-        proposal = self.sampleMinibatched(dl, f'MB ({partition})')
-        self._saveMbSampleCache(partition, proposal)
+        proposal = self.sample_minibatched(dl, f'MB ({partition})')
+        self._save_mb_sample_cache(partition, proposal)
         return proposal
 
-    def _summaryRefMtime(self, partition: str, method: str) -> float:
+    def _summary_ref_mtime(self, partition: str, method: str) -> float:
         # fit summaries invalidate on the data alone; checkpoint-derived ones also on the model
         ckpt_dir = None if method in _FIT_METHODS else getattr(self, 'ckpt_dir', None)
-        return cacheRefMtime(self._partitionDataPath(partition), ckpt_dir, self.checkpoint_prefix)
+        return cache_ref_mtime(
+            self._partition_data_path(partition), ckpt_dir, self.checkpoint_prefix
+        )
 
-    def _summaryCacheCandidates(
+    def _summary_cache_candidates(
         self,
         partition: str,
         method: str,
         mask: np.ndarray | None = None,
     ) -> list[Path]:
-        paths = [self._summaryCachePath(partition, method, mask=mask)]
+        paths = [self._summary_cache_path(partition, method, mask=mask)]
         legacy_run_name = getattr(self, 'legacy_run_name', self.run_name)
         if method not in _FIT_METHODS and legacy_run_name != self.run_name:
             for prefix in (self.checkpoint_prefix, 'latest'):
                 paths.append(
-                    self._summaryCachePath(
+                    self._summary_cache_path(
                         partition,
                         method,
                         mask=mask,
@@ -778,16 +780,16 @@ class Evaluator:
                 )
         return list(dict.fromkeys(paths))
 
-    def _loadCachedSummary(
+    def _load_cached_summary(
         self,
         partition: str,
         method: str,
         mask: np.ndarray | None = None,
     ) -> EvaluationSummary | None:
-        ref_mtime = self._summaryRefMtime(partition, method)
-        preferred = self._summaryCachePath(partition, method, mask=mask)
+        ref_mtime = self._summary_ref_mtime(partition, method)
+        preferred = self._summary_cache_path(partition, method, mask=mask)
         stale: list[Path] = []
-        for cache_path in self._summaryCacheCandidates(partition, method, mask=mask):
+        for cache_path in self._summary_cache_candidates(partition, method, mask=mask):
             if cache_path.exists() and cache_path.stat().st_mtime >= ref_mtime:
                 logger.info('Loading cached %s/%s summary from %s', partition, method, cache_path)
                 try:
@@ -816,7 +818,7 @@ class Evaluator:
             )
         return None
 
-    def _loadOrComputeSummary(
+    def _load_or_compute_summary(
         self,
         proposal: Proposal,
         batch: dict[str, torch.Tensor],
@@ -824,8 +826,8 @@ class Evaluator:
         method: str,
         mask: np.ndarray | None = None,
     ) -> EvaluationSummary:
-        cache_path = self._summaryCachePath(partition, method, mask=mask)
-        cached = self._loadCachedSummary(partition, method, mask=mask)
+        cache_path = self._summary_cache_path(partition, method, mask=mask)
+        cached = self._load_cached_summary(partition, method, mask=mask)
         if cached is not None:
             if cached.tpd is None and proposal.tpd is not None:
                 cached.tpd = proposal.tpd
@@ -837,35 +839,35 @@ class Evaluator:
         logger.info('Saved %s/%s summary to %s', partition, method, cache_path)
         return result
 
-    def _datasetCountFromPath(self, path: Path) -> int:
+    def _dataset_count_from_path(self, path: Path) -> int:
         with np.load(path, allow_pickle=True) as raw:
             return int(raw['y'].shape[0])
 
-    def _referenceMask(self, partition: str, n: int) -> np.ndarray | None:
+    def _reference_mask(self, partition: str, n: int) -> np.ndarray | None:
         """Datasets where the NUTS reference converged (all with --all_datasets: the
         convergence-validation check compares the two), less the simulator-clipped ones; None
         when that leaves every dataset."""
-        data_path = Path(self._partitionDataPath(partition))
-        mask = ~simulatorClipped(data_path)
+        data_path = Path(self._partition_data_path(partition))
+        mask = ~simulator_clipped(data_path)
         if not mask.all():
             logger.info('%d / %d datasets simulator-clipped, excluded', int((~mask).sum()), n)
-        conv = None if self.cfg.all_datasets else referenceConverged(data_path)
+        conv = None if self.cfg.all_datasets else reference_converged(data_path)
         if conv is not None:
             logger.info('%s converged on %d / %d datasets', REFERENCE_TAG, int(conv.sum()), n)
             mask &= conv
         return None if mask.all() else mask
 
-    def _fitMaskFromPath(self, data_path: Path, method: str) -> np.ndarray | None:
+    def _fit_mask_from_path(self, data_path: Path, method: str) -> np.ndarray | None:
         """Success mask of a method from its fit file; None when every dataset succeeded."""
         tag = _FIT_TAGS[method]
         failed_key = f'{tag}_failed'
-        raw = loadFits(data_path, tag, keys=(failed_key,))
+        raw = load_fits(data_path, tag, keys=(failed_key,))
         if failed_key not in raw:
             return None
         mask = ~raw[failed_key].astype(bool)
         return None if mask.all() else mask
 
-    def _durationMeanFromPath(
+    def _duration_mean_from_path(
         self,
         data_path: Path,
         method: str,
@@ -873,7 +875,7 @@ class Evaluator:
     ) -> float | None:
         tag = _FIT_TAGS[method]
         duration_key = f'{tag}_duration'
-        raw = loadFits(data_path, tag, keys=(duration_key,))
+        raw = load_fits(data_path, tag, keys=(duration_key,))
         if duration_key not in raw:
             return None
         durations = np.asarray(raw[duration_key], dtype=np.float64).reshape(-1)
@@ -882,48 +884,48 @@ class Evaluator:
         durations = durations[np.isfinite(durations)]
         return float(durations.mean()) if durations.size else None
 
-    def _imhMethod(self) -> str:
+    def _imh_method(self) -> str:
         """IMH variant behind MB+IMH: --imh_method, else the presets.yaml per-family default."""
         if getattr(self, '_imh_method_cache', None) is not None:
             return self._imh_method_cache
         lf = self.cfg.likelihood_family
         method = getattr(self.cfg, 'imh_method', None)
         if method is None:
-            defaults = [m for m in posthocDefaults(lf) if m in IMH_METHODS]
+            defaults = [m for m in posthoc_defaults(lf) if m in IMH_METHODS]
             if not defaults:
                 raise ValueError(
                     f'no IMH default in presets.yaml for likelihood_family={lf}; '
                     f'pass --imh_method explicitly (one of {IMH_METHODS})'
                 )
             method = defaults[0]
-        if not validMethods([method], lf):
+        if not valid_methods([method], lf):
             raise ValueError(f'{method} is incompatible with likelihood_family={lf}')
         self._imh_method_cache = method
         logger.info('MB+IMH refinement method: %s (likelihood_family=%d)', method, lf)
         return method
 
-    def _methodName(self, model: str) -> str:
+    def _method_name(self, model: str) -> str:
         """Summary-cache method key for a model (MB+IMH resolves to its IMH variant)."""
         if model == _MB_IMH:
-            return self._imhMethod()
+            return self._imh_method()
         return _FIT_TAGS.get(model, model.lower())
 
-    def _refineMb(
+    def _refine_mb(
         self,
         partition: str,
         base: Proposal,
         full_batch: dict[str, torch.Tensor],
     ) -> Proposal:
         """Layer post-hoc IMH on the raw MB proposal (both in rescaled data space)."""
-        method = self._imhMethod()
-        # refineProposal expects proposal and batch in the same space; _loadOrSampleMb already
-        # rescaled the proposal, so the batch has to follow (rescaleData copies, no mutation).
-        refine_batch = rescaleData(full_batch) if self.cfg.rescale else full_batch
-        proposal, refine_seconds = loadOrRefine(
+        method = self._imh_method()
+        # refine_proposal expects proposal and batch in the same space; _load_or_sample_mb already
+        # rescaled the proposal, so the batch has to follow (rescale_data copies, no mutation).
+        refine_batch = rescale_data(full_batch) if self.cfg.rescale else full_batch
+        proposal, refine_seconds = load_or_refine(
             method,
             base,
             refine_batch,
-            self._partitionDataPath(partition),
+            self._partition_data_path(partition),
             self.ckpt_dir,
             self.checkpoint_prefix,
             self.cfg.n_samples,
@@ -938,14 +940,14 @@ class Evaluator:
         proposal.tpd = (base.tpd or 0.0) + refine_seconds / n
         return proposal
 
-    def _activeModels(self, partition: str, models: list[str]) -> list[str]:
-        active = [m for m in models if m in _MB_MODELS or self._hasFits(partition, m)]
+    def _active_models(self, partition: str, models: list[str]) -> list[str]:
+        active = [m for m in models if m in _MB_MODELS or self._has_fits(partition, m)]
         if not active:
             logger.warning('No active models for partition=%s (no fit file found)', partition)
         return active
 
     @staticmethod
-    def _fitSummaryMask(
+    def _fit_summary_mask(
         src_mask: np.ndarray | None,
         common_mask: np.ndarray | None,
         n: int,
@@ -954,7 +956,7 @@ class Evaluator:
         native_mask = np.ones(n, dtype=bool) if src_mask is None else src_mask
         return None if np.array_equal(native_mask, comparison_mask) else common_mask
 
-    def _cachedRowsForPartition(
+    def _cached_rows_for_partition(
         self,
         partition: str,
         models: list[str],
@@ -967,43 +969,43 @@ class Evaluator:
         comparison would require a cache that does not exist, the caller should fall back to the
         normal evaluation path.
         """
-        data_path = self._partitionDataPath(partition)
-        active = self._activeModels(partition, models)
+        data_path = self._partition_data_path(partition)
+        active = self._active_models(partition, models)
         if not active:
             return []
 
-        n = self._datasetCountFromPath(data_path)
+        n = self._dataset_count_from_path(data_path)
         masks = {
-            model: self._fitMaskFromPath(data_path, model)
+            model: self._fit_mask_from_path(data_path, model)
             for model in active
             if model in _FIT_MODELS
         }
-        common_mask = self._commonMask([*masks.values(), self._referenceMask(partition, n)], n)
+        common_mask = self._common_mask([*masks.values(), self._reference_mask(partition, n)], n)
 
         rows: list[dict] = []
         missing: list[str] = []
         for model in active:
-            method = self._methodName(model)
+            method = self._method_name(model)
             mask = common_mask
             if model in _FIT_MODELS:
-                mask = self._fitSummaryMask(masks[model], common_mask, n)
-            summary = self._loadCachedSummary(partition, method, mask=mask)
+                mask = self._fit_summary_mask(masks[model], common_mask, n)
+            summary = self._load_cached_summary(partition, method, mask=mask)
             if summary is None:
-                missing.append(f'{model}({self._summaryCachePath(partition, method, mask=mask)})')
+                missing.append(f'{model}({self._summary_cache_path(partition, method, mask=mask)})')
                 continue
             if model in _FIT_MODELS and summary.tpd is None:
-                duration = self._durationMeanFromPath(data_path, model, common_mask)
+                duration = self._duration_mean_from_path(data_path, model, common_mask)
                 if duration is not None:
                     summary.tpd = duration
-                    summary.save(self._summaryCachePath(partition, method, mask=mask))
+                    summary.save(self._summary_cache_path(partition, method, mask=mask))
                     logger.info(
                         'Updated cached %s/%s summary tpd from %s_duration',
                         partition,
                         method,
                         method,
                     )
-            label = self._displayLabel(model, partition, multi)
-            rows.append(self._makeRow(label, summary, fit_label))
+            label = self._display_label(model, partition, multi)
+            rows.append(self._make_row(label, summary, fit_label))
 
         if missing:
             logger.info(
@@ -1019,8 +1021,8 @@ class Evaluator:
         )
         return rows
 
-    def _tableOnlyCacheError(self, partition: str) -> RuntimeError:
-        data_path = self._partitionDataPath(partition)
+    def _table_only_cache_error(self, partition: str) -> RuntimeError:
+        data_path = self._partition_data_path(partition)
         return RuntimeError(
             f'Table-only evaluation for partition={partition!r} cannot continue because at least '
             'one requested summary cache is missing or stale. Refusing to fall back to full '
@@ -1029,14 +1031,14 @@ class Evaluator:
             'or run without --no-plot if full evaluation is intentional.'
         )
 
-    def _canFallbackFromTableOnly(self, partition: str, models: list[str]) -> bool:
-        active = self._activeModels(partition, models)
+    def _can_fallback_from_table_only(self, partition: str, models: list[str]) -> bool:
+        active = self._active_models(partition, models)
         return bool(active) and all(model in _MB_MODELS for model in active)
 
-    def _canLightEvaluateFromTableOnly(self, partition: str, models: list[str]) -> bool:
-        active = self._activeModels(partition, models)
+    def _can_light_evaluate_from_table_only(self, partition: str, models: list[str]) -> bool:
+        active = self._active_models(partition, models)
         need_fits = any(model in _FIT_MODELS for model in active)
-        return bool(active) and need_fits and not self._directDataMode()
+        return bool(active) and need_fits and not self._direct_data_mode()
 
     # -------------------------------------------------------------------------
     # Output
@@ -1051,42 +1053,42 @@ class Evaluator:
         plot_dir: Path | None = None,
     ) -> None:
         if self.cfg.rescale:
-            batch = rescaleData(batch)
+            batch = rescale_data(batch)
         summaries = [
-            self._summaryForPlot(summary, proposal, batch)
+            self._summary_for_plot(summary, proposal, batch)
             for summary, proposal in zip(summaries, proposals)
         ]
         target_dir = plot_dir if plot_dir is not None else self.plot_dir
-        saved_path = plotComparison(
+        saved_path = plot_comparison(
             summaries,
             proposals,
             labels,
             batch,
             plot_dir=target_dir,
-            plot_name=self._plotName(self.cfg.plot_suffix),
+            plot_name=self._plot_name(self.cfg.plot_suffix),
             show=self.cfg.show,
             legend_right=getattr(self.cfg, 'comparison_legend', 'right') == 'right',
         )
         if saved_path is not None:
             logger.info('Saved comparison plot to %s', saved_path)
 
-    def _fitLabel(self) -> str:
+    def _fit_label(self) -> str:
         return {0: 'ppR2', 1: 'ppAUC', 2: 'ppDev'}.get(self.cfg.likelihood_family, 'ppR2')
 
     @staticmethod
-    def _displayModel(model: str) -> str:
+    def _display_model(model: str) -> str:
         return {'LAPLACE': 'LA', 'PATHFINDER': 'PF'}.get(model, model)
 
     @classmethod
-    def _plotLabel(cls, model: str) -> str:
-        return _PLOT_LABELS.get(model, cls._displayModel(model))
+    def _plot_label(cls, model: str) -> str:
+        return _PLOT_LABELS.get(model, cls._display_model(model))
 
-    def _displayLabel(self, model: str, partition: str, multi: bool) -> str:
-        label = self._displayModel(model)
+    def _display_label(self, model: str, partition: str, multi: bool) -> str:
+        label = self._display_model(model)
         return f'{label}_{partition}' if multi else label
 
     @staticmethod
-    def _plotName(suffix: str = '') -> str:
+    def _plot_name(suffix: str = '') -> str:
         suffix = suffix.strip().strip('_-')
         if not suffix:
             return 'comparison'
@@ -1094,7 +1096,7 @@ class Evaluator:
         safe = safe.strip('._-')
         return f'comparison_{safe}' if safe else 'comparison'
 
-    def _plotBatch(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    def _plot_batch(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         keys = (
             'X',
             'y',
@@ -1111,36 +1113,36 @@ class Evaluator:
         return {key: batch[key] for key in keys if key in batch}
 
     @staticmethod
-    def _summaryForPlot(
+    def _summary_for_plot(
         summary: EvaluationSummary,
         proposal: Proposal,
         data: dict[str, torch.Tensor],
     ) -> EvaluationSummary:
-        estimates = getPointEstimates(proposal, EST_TYPE)
-        coverage = getCoverages(getCredibleIntervals(proposal), data)
-        coverage_error = getCoverageErrors(coverage, log_ratio=False)
-        log_coverage_ratio = getCoverageErrors(coverage, log_ratio=True)
+        estimates = get_point_estimates(proposal, EST_TYPE)
+        coverage = get_coverages(get_credible_intervals(proposal), data)
+        coverage_error = get_coverage_errors(coverage, log_ratio=False)
+        log_coverage_ratio = get_coverage_errors(coverage, log_ratio=True)
         aggregated = replace(
             summary.aggregated,
-            corr=getCorrelation(estimates, data),
-            nrmse=getRMSE(estimates, data, normalize=True),
+            corr=get_correlation(estimates, data),
+            nrmse=get_rmse(estimates, data, normalize=True),
             coverage=coverage,
-            ece=_averageOverAlpha(coverage_error),
-            eace=_averageOverAlpha(coverage_error, absolute=True),
-            lcr=_averageOverAlpha(log_coverage_ratio),
-            abs_lcr=_averageOverAlpha(log_coverage_ratio, absolute=True),
+            ece=_average_over_alpha(coverage_error),
+            eace=_average_over_alpha(coverage_error, absolute=True),
+            lcr=_average_over_alpha(log_coverage_ratio),
+            abs_lcr=_average_over_alpha(log_coverage_ratio, absolute=True),
             estimates=estimates,
         )
         return replace(summary, aggregated=aggregated)
 
-    def _makeRow(self, label: str, summary: EvaluationSummary, fit_label: str) -> dict:
+    def _make_row(self, label: str, summary: EvaluationSummary, fit_label: str) -> dict:
         ag, pd = summary.aggregated, summary.per_dataset
         return {
             'method': label,
-            'R': dictMean(ag.corr),
-            'NRMSE': dictMean(ag.nrmse),
-            'ECE': dictMean(ag.ece),
-            'EACE': dictMean(ag.eace),
+            'R': dict_mean(ag.corr),
+            'NRMSE': dict_mean(ag.nrmse),
+            'ECE': dict_mean(ag.ece),
+            'EACE': dict_mean(ag.eace),
             'RFX_joint_ECE': ag.rfx_joint_ece,
             'RFX_joint_EACE': ag.rfx_joint_eace,
             'LOO-NLL': pd.mloonll,
@@ -1153,7 +1155,7 @@ class Evaluator:
             'ppWidth90': pd.pp_width_90,
         }
 
-    def _bestIndices(
+    def _best_indices(
         self,
         rows: list[dict],
         metric_names: list[str],
@@ -1174,7 +1176,7 @@ class Evaluator:
             best[metric].add(best_idx)
         return best
 
-    def saveTables(self, rows: list[dict]) -> None:
+    def save_tables(self, rows: list[dict]) -> None:
         if self.results_dir is None:
             return
         metric_names = list(rows[0].keys())[1:]
@@ -1187,7 +1189,7 @@ class Evaluator:
             'RFX_joint_EACE': False,
             'LOO-NLL': False,
             'ppNLL': False,
-            self._fitLabel(): True,
+            self._fit_label(): True,
             'tpd': False,
             'IS_eff': True,
             'Pareto_k': False,
@@ -1195,7 +1197,7 @@ class Evaluator:
             'ppWidth90': False,
         }
         direction = {k: v for k, v in direction.items() if k in metric_names}
-        best = self._bestIndices(rows, metric_names, direction)
+        best = self._best_indices(rows, metric_names, direction)
 
         def _fmt(val: float | None, i: int, metric: str, bold: tuple[str, str]) -> str:
             if val is None:
@@ -1231,11 +1233,11 @@ class Evaluator:
     # Partition-level evaluation
     # -------------------------------------------------------------------------
 
-    def _resolvePartitions(self) -> list[str]:
+    def _resolve_partitions(self) -> list[str]:
         p = getattr(self.cfg, 'partition', 'test')
         return ['valid', 'test'] if p == 'all' else [p]
 
-    def _resolveModels(self) -> list[str]:
+    def _resolve_models(self) -> list[str]:
         m = getattr(self.cfg, 'models', 'all')
         if m == 'all':
             return list(_ALL_MODELS)
@@ -1245,44 +1247,44 @@ class Evaluator:
             raise ValueError(f'unknown model(s): {unknown}; valid: {_KNOWN_MODELS}')
         return models
 
-    def _hasFits(self, partition: str, model: str) -> bool:
+    def _has_fits(self, partition: str, model: str) -> bool:
         """Whether the fit model's ``{partition}.{method}.npz`` exists next to the data."""
         return (
             model in _FIT_MODELS
-            and fitPath(Path(self._partitionDataPath(partition)), _FIT_TAGS[model]).exists()
+            and fit_path(Path(self._partition_data_path(partition)), _FIT_TAGS[model]).exists()
         )
 
     @staticmethod
-    def _fitTags(models: list[str]) -> tuple[str, ...]:
+    def _fit_tags(models: list[str]) -> tuple[str, ...]:
         return tuple(_FIT_TAGS[m] for m in models if m in _FIT_MODELS)
 
-    def _getPartitionData(
+    def _get_partition_data(
         self, partition: str, fits: tuple[str, ...] = ()
     ) -> tuple[Dataloader, dict, Path]:
         """File-ordered dataloader with the ``fits`` tags merged in, plus its full batch."""
-        self._ensureFitDataloader(partition, fits)
+        self._ensure_fit_dataloader(partition, fits)
         dl = self.dl_test if partition == 'test' else self.dl_valid
-        path = self._partitionDataPath(partition)
-        self._logMemory('Materializing full batch for partition=%s', partition)
-        return dl, dl.fullBatch(), path
+        path = self._partition_data_path(partition)
+        self._log_memory('Materializing full batch for partition=%s', partition)
+        return dl, dl.full_batch(), path
 
-    def _getProposalAndMask(
+    def _get_proposal_and_mask(
         self, model: str, partition: str, full_batch: dict, dl: Dataloader
     ) -> tuple[Proposal, np.ndarray | None]:
         """Return (proposal, full-batch mask) - mask is None when model covers all datasets."""
         if model == 'MB':
-            return self._loadOrSampleMb(partition, dl), None
+            return self._load_or_sample_mb(partition, dl), None
         elif model == _MB_IMH:
-            base = self._loadOrSampleMb(partition, dl)
-            return self._refineMb(partition, base, full_batch), None
+            base = self._load_or_sample_mb(partition, dl)
+            return self._refine_mb(partition, base, full_batch), None
         elif model in _FIT_MODELS:
             tag = _FIT_TAGS[model]
-            mask = fitBatchMask(full_batch, prefix=tag)
-            return self._fit2proposal(subsetBatch(full_batch, mask), prefix=tag), mask
+            mask = fit_batch_mask(full_batch, prefix=tag)
+            return self._fit2proposal(subset_batch(full_batch, mask), prefix=tag), mask
         raise ValueError(f'unknown model: {model}')
 
     @staticmethod
-    def _commonMask(masks: list[np.ndarray | None], n: int) -> np.ndarray | None:
+    def _common_mask(masks: list[np.ndarray | None], n: int) -> np.ndarray | None:
         """Intersection of non-None boolean masks; returns None if all are None."""
         result = np.ones(n, dtype=bool)
         any_mask = False
@@ -1293,7 +1295,7 @@ class Evaluator:
         return result if any_mask and not result.all() else None
 
     @staticmethod
-    def _alignToCommon(
+    def _align_to_common(
         proposal: Proposal,
         src_mask: np.ndarray | None,
         common_mask: np.ndarray | None,
@@ -1302,33 +1304,33 @@ class Evaluator:
         if common_mask is None:
             return proposal
         if src_mask is None:
-            return subsetProposal(proposal, common_mask)
+            return subset_proposal(proposal, common_mask)
         # common_mask[src_mask]: which of the src positions survive in the common set
-        return subsetProposal(proposal, common_mask[src_mask])
+        return subset_proposal(proposal, common_mask[src_mask])
 
     @staticmethod
-    def _maskTensor(
+    def _mask_tensor(
         tensor: torch.Tensor,
         mask: np.ndarray | None,
     ) -> torch.Tensor:
         return tensor if mask is None else tensor[torch.from_numpy(mask)]
 
-    def _evalPartitionLight(
+    def _eval_partition_light(
         self, partition: str, active: list[str], fit_label: str, multi: bool
     ) -> list[dict]:
         """Evaluate fit comparisons without merging the fit arrays into the Collection."""
-        data_path = self._partitionDataPath(partition)
-        dl, full_batch, _ = self._getPartitionData(partition)
+        data_path = self._partition_data_path(partition)
+        dl, full_batch, _ = self._get_partition_data(partition)
         n = full_batch['X'].shape[0]
 
         masks = {
-            model: self._fitMaskFromPath(data_path, model)
+            model: self._fit_mask_from_path(data_path, model)
             for model in active
             if model in _FIT_MODELS
         }
-        common_mask = self._commonMask([*masks.values(), self._referenceMask(partition, n)], n)
+        common_mask = self._common_mask([*masks.values(), self._reference_mask(partition, n)], n)
         common_batch = (
-            subsetBatch(full_batch, common_mask) if common_mask is not None else full_batch
+            subset_batch(full_batch, common_mask) if common_mask is not None else full_batch
         )
 
         raw: dict[str, tuple[Proposal, np.ndarray | None]] = {}
@@ -1340,40 +1342,40 @@ class Evaluator:
             if model not in _FIT_MODELS:
                 continue
             src_mask = masks[model]
-            scale = self._maskTensor(full_batch['sd_y'], src_mask) if self.cfg.rescale else None
-            proposal = self._fitProposalFromNpz(data_path, model, mask=src_mask, scale=scale)
+            scale = self._mask_tensor(full_batch['sd_y'], src_mask) if self.cfg.rescale else None
+            proposal = self._fit_proposal_from_npz(data_path, model, mask=src_mask, scale=scale)
             raw[model] = (proposal, src_mask)
-            aligned[model] = self._alignToCommon(proposal, src_mask, common_mask)
+            aligned[model] = self._align_to_common(proposal, src_mask, common_mask)
 
         for model in active:
             if model in _FIT_MODELS:
-                s = self._loadOrComputeSummary(
+                s = self._load_or_compute_summary(
                     aligned[model],
                     common_batch,
                     partition,
                     _FIT_TAGS[model],
-                    mask=self._fitSummaryMask(raw[model][1], common_mask, n),
+                    mask=self._fit_summary_mask(raw[model][1], common_mask, n),
                 )
             elif model in _MB_MODELS:
-                method = self._methodName(model)
-                s = self._loadCachedSummary(partition, method, mask=common_mask)
-                raw[model] = self._getProposalAndMask(model, partition, full_batch, dl)
-                aligned[model] = self._alignToCommon(raw[model][0], raw[model][1], common_mask)
+                method = self._method_name(model)
+                s = self._load_cached_summary(partition, method, mask=common_mask)
+                raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
+                aligned[model] = self._align_to_common(raw[model][0], raw[model][1], common_mask)
                 if s is None:
-                    s = self._loadOrComputeSummary(
+                    s = self._load_or_compute_summary(
                         aligned[model], common_batch, partition, method, mask=common_mask
                     )
             else:
                 raise ValueError(f'unknown model: {model}')
             summaries[model] = s
-            label = self._displayLabel(model, partition, multi)
-            rows.append(self._makeRow(label, s, fit_label))
+            label = self._display_label(model, partition, multi)
+            rows.append(self._make_row(label, s, fit_label))
 
         if self.cfg.plot:
-            plot_batch = self._plotBatch(common_batch)
+            plot_batch = self._plot_batch(common_batch)
             del common_batch, full_batch
             gc.collect()
-            self._logMemory('Released full base batch before plotting partition=%s', partition)
+            self._log_memory('Released full base batch before plotting partition=%s', partition)
 
             plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
             plot_dir.mkdir(parents=True, exist_ok=True)
@@ -1381,35 +1383,35 @@ class Evaluator:
             self.plot(
                 [aligned[model] for model in plot_models],
                 [summaries[model] for model in plot_models],
-                [self._plotLabel(model) for model in plot_models],
+                [self._plot_label(model) for model in plot_models],
                 plot_batch,
                 plot_dir=plot_dir,
             )
         return rows
 
-    def _evalPartition(
+    def _eval_partition(
         self, partition: str, models: list[str], fit_label: str, multi: bool
     ) -> list[dict]:
-        active = self._activeModels(partition, models)
+        active = self._active_models(partition, models)
 
         if not active:
             return []
 
-        fits = self._fitTags(active)
-        if (self.cfg.plot or self._tableOnlyMode()) and fits and not self._directDataMode():
+        fits = self._fit_tags(active)
+        if (self.cfg.plot or self._table_only_mode()) and fits and not self._direct_data_mode():
             logger.info(
                 'Using light fit evaluation path for partition=%s; fit arrays are loaded '
                 'directly from npz by requested method.',
                 partition,
             )
-            return self._evalPartitionLight(partition, active, fit_label, multi)
+            return self._eval_partition_light(partition, active, fit_label, multi)
 
-        dl, full_batch, _ = self._getPartitionData(partition, fits=fits)
+        dl, full_batch, _ = self._get_partition_data(partition, fits=fits)
 
         # Collect fit-model proposals first. MB can be skipped entirely when its
         # summary cache is available and no plot/subset proposal is needed.
         raw: dict[str, tuple[Proposal, np.ndarray | None]] = {
-            model: self._getProposalAndMask(model, partition, full_batch, dl)
+            model: self._get_proposal_and_mask(model, partition, full_batch, dl)
             for model in active
             if model not in _MB_MODELS
         }
@@ -1417,14 +1419,14 @@ class Evaluator:
         # Align all proposals to their common batch: intersection of the native masks and the
         # reference's converged datasets
         n = full_batch['X'].shape[0]
-        common_mask = self._commonMask(
-            [*(mask for _, mask in raw.values()), self._referenceMask(partition, n)], n
+        common_mask = self._common_mask(
+            [*(mask for _, mask in raw.values()), self._reference_mask(partition, n)], n
         )
         common_batch = (
-            subsetBatch(full_batch, common_mask) if common_mask is not None else full_batch
+            subset_batch(full_batch, common_mask) if common_mask is not None else full_batch
         )
         aligned: dict[str, Proposal] = {
-            model: self._alignToCommon(proposal, mask, common_mask)
+            model: self._align_to_common(proposal, mask, common_mask)
             for model, (proposal, mask) in raw.items()
         }
         for model in active:
@@ -1436,45 +1438,49 @@ class Evaluator:
         rows: list[dict] = []
         for model in active:
             if model in _FIT_MODELS:
-                s = self._loadOrComputeSummary(
+                s = self._load_or_compute_summary(
                     aligned[model],
                     common_batch,
                     partition,
                     _FIT_TAGS[model],
-                    mask=self._fitSummaryMask(raw[model][1], common_mask, n),
+                    mask=self._fit_summary_mask(raw[model][1], common_mask, n),
                 )
             elif model in _MB_MODELS:
-                method = self._methodName(model)
-                s = self._loadCachedSummary(partition, method, mask=common_mask)
+                method = self._method_name(model)
+                s = self._load_cached_summary(partition, method, mask=common_mask)
                 if s is None:
-                    raw[model] = self._getProposalAndMask(model, partition, full_batch, dl)
-                    aligned[model] = self._alignToCommon(raw[model][0], raw[model][1], common_mask)
-                    s = self._loadOrComputeSummary(
+                    raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
+                    aligned[model] = self._align_to_common(
+                        raw[model][0], raw[model][1], common_mask
+                    )
+                    s = self._load_or_compute_summary(
                         aligned[model], common_batch, partition, method, mask=common_mask
                     )
             else:
                 s = self.summary(aligned[model], common_batch)
             summaries[model] = s
-            label = self._displayLabel(model, partition, multi)
-            rows.append(self._makeRow(label, s, fit_label))
+            label = self._display_label(model, partition, multi)
+            rows.append(self._make_row(label, s, fit_label))
 
         # Comparison plot
         plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
         if self.cfg.plot:
             for model in active:
                 if model in _MB_MODELS and model not in aligned:
-                    raw[model] = self._getProposalAndMask(model, partition, full_batch, dl)
-                    aligned[model] = self._alignToCommon(raw[model][0], raw[model][1], common_mask)
-            plot_batch = self._plotBatch(common_batch)
+                    raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
+                    aligned[model] = self._align_to_common(
+                        raw[model][0], raw[model][1], common_mask
+                    )
+            plot_batch = self._plot_batch(common_batch)
             del common_batch, full_batch
             gc.collect()
-            self._logMemory('Released full fit batch before plotting partition=%s', partition)
+            self._log_memory('Released full fit batch before plotting partition=%s', partition)
             plot_models = [model for model in active if model in aligned and model in summaries]
             plot_dir.mkdir(parents=True, exist_ok=True)
             self.plot(
                 [aligned[model] for model in plot_models],
                 [summaries[model] for model in plot_models],
-                [self._plotLabel(model) for model in plot_models],
+                [self._plot_label(model) for model in plot_models],
                 plot_batch,
                 plot_dir=plot_dir,
             )
@@ -1486,33 +1492,33 @@ class Evaluator:
     # -------------------------------------------------------------------------
 
     def go(self) -> None:
-        partitions = self._resolvePartitions()
-        models = self._resolveModels()
-        fit_label = self._fitLabel()
+        partitions = self._resolve_partitions()
+        models = self._resolve_models()
+        fit_label = self._fit_label()
         multi = len(partitions) > 1
         rows: list[dict] = []
         for partition in partitions:
             cached_rows = None
-            if self._tableOnlyMode():
-                cached_rows = self._cachedRowsForPartition(partition, models, fit_label, multi)
+            if self._table_only_mode():
+                cached_rows = self._cached_rows_for_partition(partition, models, fit_label, multi)
                 if (
                     cached_rows is None
-                    and not self._canFallbackFromTableOnly(partition, models)
-                    and not self._canLightEvaluateFromTableOnly(partition, models)
+                    and not self._can_fallback_from_table_only(partition, models)
+                    and not self._can_light_evaluate_from_table_only(partition, models)
                 ):
-                    raise self._tableOnlyCacheError(partition)
+                    raise self._table_only_cache_error(partition)
             if cached_rows is not None:
                 rows.extend(cached_rows)
                 continue
-            rows.extend(self._evalPartition(partition, models, fit_label, multi))
+            rows.extend(self._eval_partition(partition, models, fit_label, multi))
         if self.cfg.save_tables and rows:
-            self.saveTables(rows)
+            self.save_tables(rows)
 
 
 # =============================================================================
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     if not getattr(cfg, 'show', False):
         # batch runs must never block on a GUI window waiting to be closed
         matplotlib.use('Agg', force=True)
@@ -1526,7 +1532,7 @@ def main() -> None:
             'For cached table generation, use --no-plot --save_tables so evaluate.py can avoid '
             'loading full fit files. For uncached summaries, lower --batch_size, --n_samples, or '
             '--summary_chunk_size.',
-            Evaluator._maxRssMb(),
+            Evaluator._max_rss_mb(),
         )
         raise
     except RuntimeError as exc:
@@ -1535,7 +1541,7 @@ def main() -> None:
                 'Evaluation failed with RuntimeError out-of-memory [max RSS %.1f MiB]. '
                 'Try --summary_chunk_size 1 for predictive coverage, reduce --batch_size or '
                 '--n_samples, or generate tables from cached summaries with --no-plot.',
-                Evaluator._maxRssMb(),
+                Evaluator._max_rss_mb(),
             )
         raise
 

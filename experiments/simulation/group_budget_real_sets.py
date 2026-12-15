@@ -16,7 +16,7 @@ Predictors are transformed and Gaussian outcomes scaled on the master as Subsamp
 subsample, so the cells of a master share its standardization and its prior.
 
 Rows are selected here, not with Subsampler, whose labels do not follow its rows
-(Subsampler._subsetGrouped keeps rows in source order and labels them in member order). Each
+(Subsampler._subset_grouped keeps rows in source order and labels them in member order). Each
 cell's source row indices go to source_rows.npz beside its test.npz, and every label is checked
 to cover exactly one source group before anything is written.
 
@@ -47,21 +47,21 @@ from group_budget_sets import (
     SIZE,
     D,
     Q,
-    cellNs,
-    cellRows,
-    checkWritten,
-    printCommands,
+    cell_ns,
+    cell_rows,
+    check_written,
+    print_commands,
 )
 
 from metabeta.simulation import hypersample
 from metabeta.simulation.generate import Generator
 from metabeta.utils.constants import FAMILY_NAMES_REVERSE
 from metabeta.utils.experiments import DATA_DIR, PREPROCESSED_DATA_DIR
-from metabeta.utils.families import hasSigmaEps
-from metabeta.utils.logger import setupLogging
+from metabeta.utils.families import has_sigma_eps
+from metabeta.utils.logger import setup_logging
 from metabeta.utils.padding import aggregate
-from metabeta.utils.preprocessing import transformPredictors
-from metabeta.utils.templates import generateSimulationConfig
+from metabeta.utils.preprocessing import transform_predictors
+from metabeta.utils.templates import generate_simulation_config
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +75,12 @@ MASTER_NS = np.repeat([30, 15], 200)
 MAX_REDRAWS = 50
 
 
-def cellTag(m: int, n: int) -> str:
+def cell_tag(m: int, n: int) -> str:
     return f'gbr{m}x{n}'
 
 
-def cellIds(family: str, cells: list[tuple[int, int]] = CELLS) -> list[str]:
-    return [f'{SIZE}-{family}-{cellTag(m, n)}' for m, n in cells]
+def cell_ids(family: str, cells: list[tuple[int, int]] = CELLS) -> list[str]:
+    return [f'{SIZE}-{family}-{cell_tag(m, n)}' for m, n in cells]
 
 
 # fmt: off
@@ -97,7 +97,7 @@ def setup() -> argparse.Namespace:
 # fmt: on
 
 
-def loadSource(family: str) -> dict[str, np.ndarray]:
+def load_source(family: str) -> dict[str, np.ndarray]:
     src = dict(np.load(SOURCES[family], allow_pickle=True))
     assert np.all(np.diff(src['groups']) >= 0), 'source groups must be sorted'
     assert np.array_equal(np.unique(src['groups']), np.arange(len(src['ns'])))
@@ -107,9 +107,9 @@ def loadSource(family: str) -> dict[str, np.ndarray]:
 
 
 def cell(master: dict[str, np.ndarray], m: int, n: int) -> dict[str, np.ndarray]:
-    ns = cellNs(m, n)
+    ns = cell_ns(m, n)
     assert np.all(ns <= master['ns'][:m])
-    rows = cellRows(ns, master['ns'])
+    rows = cell_rows(ns, master['ns'])
     out = dict(master)
     out.update(
         X=master['X'][rows],
@@ -124,7 +124,7 @@ def cell(master: dict[str, np.ndarray], m: int, n: int) -> dict[str, np.ndarray]
     return out
 
 
-def sourceRows(rng: np.random.Generator, src: dict[str, np.ndarray]) -> np.ndarray:
+def source_rows(rng: np.random.Generator, src: dict[str, np.ndarray]) -> np.ndarray:
     """Source row indices of a master: 400 random groups, each its rows shuffled and cut."""
     first = rng.choice(np.flatnonzero(src['ns'] >= 30), 200, replace=False)
     rest = np.setdiff1d(np.flatnonzero(src['ns'] >= 15), first)
@@ -134,18 +134,18 @@ def sourceRows(rng: np.random.Generator, src: dict[str, np.ndarray]) -> np.ndarr
     )
 
 
-def constantCells(
+def constant_cells(
     x: np.ndarray, ns: np.ndarray, cells: list[tuple[int, int]]
 ) -> list[tuple[int, int]]:
     """The cells in which a column of x, a master's raw predictors, is constant."""
-    return [(m, n) for m, n in cells if np.any(x[cellRows(cellNs(m, n), ns)].std(0) == 0)]
+    return [(m, n) for m, n in cells if np.any(x[cell_rows(cell_ns(m, n), ns)].std(0) == 0)]
 
 
 def assemble(
     src: dict[str, np.ndarray], rows: np.ndarray, cols: np.ndarray, ns: np.ndarray, lf: int
 ) -> dict[str, np.ndarray]:
     """The data of a master from its source rows and columns, standardized on those rows."""
-    x = transformPredictors(
+    x = transform_predictors(
         src['X'][rows][:, cols], axis=0, exclude_binary=True, transform_counts=True
     )
     x = np.concatenate([np.ones((len(x), 1)), x], axis=-1)
@@ -169,7 +169,7 @@ def assemble(
     }
 
 
-def drawMaster(
+def draw_master(
     seedseq: np.random.SeedSequence, src: dict[str, np.ndarray], lf: int
 ) -> tuple[dict[str, np.ndarray], int]:
     """One master dataset and the number of redraws it took."""
@@ -177,8 +177,8 @@ def drawMaster(
         rng = np.random.default_rng(seed)
         n_cols = src['X'].shape[1]
         cols = np.sort(rng.choice(n_cols, D - 1, replace=False))
-        rows = sourceRows(rng, src)
-        constant = constantCells(src['X'][rows][:, cols], MASTER_NS, CELLS)
+        rows = source_rows(rng, src)
+        constant = constant_cells(src['X'][rows][:, cols], MASTER_NS, CELLS)
         if constant:
             logger.info('  redraw (constant predictor in cells %s)', constant)
             continue
@@ -190,14 +190,14 @@ def drawMaster(
             **{k: np.asarray(v) for k, v in hypersample(rng, D, Q, likelihood_family=lf).items()},
             **assemble(src, rows, cols, MASTER_NS, lf),
         }
-        if hasSigmaEps(lf):
+        if has_sigma_eps(lf):
             master['sigma_eps'] = np.array(np.nan)
             master['r_squared'] = np.array(np.nan)
         return master, attempt
     raise RuntimeError(f'no valid master after {MAX_REDRAWS} draws')
 
 
-def extendMaster(
+def extend_master(
     master: dict[str, np.ndarray],
     seedseq: np.random.SeedSequence,
     src: dict[str, np.ndarray],
@@ -213,7 +213,7 @@ def extendMaster(
         members = rng.choice(pool, EXT_M, replace=False)
         new = [src['start'][g] + rng.permutation(src['ns'][g])[:EXT_NI] for g in members]
         rows = np.concatenate([master['source_rows'], *new])
-        constant = constantCells(src['X'][rows][:, cols], ns, EXT_CELLS)
+        constant = constant_cells(src['X'][rows][:, cols], ns, EXT_CELLS)
         if constant:
             logger.info('  redraw extension (constant predictor in cells %s)', constant)
             continue
@@ -223,7 +223,7 @@ def extendMaster(
     raise RuntimeError(f'no valid extension after {MAX_REDRAWS} draws')
 
 
-def checkLabels(cells: list[dict[str, np.ndarray]], src: dict[str, np.ndarray]) -> None:
+def check_labels(cells: list[dict[str, np.ndarray]], src: dict[str, np.ndarray]) -> None:
     """Every label of a cell covers exactly one source group, and no source group twice."""
     for c in cells:
         pairs = np.unique(np.stack([c['groups'], src['groups'][c['source_rows']]]), axis=1)
@@ -232,18 +232,18 @@ def checkLabels(cells: list[dict[str, np.ndarray]], src: dict[str, np.ndarray]) 
         assert np.array_equal(np.bincount(c['groups']), c['ns'])
 
 
-def writeCell(
+def write_cell(
     family: str, m: int, n: int, cells: list[dict], cfg: argparse.Namespace, **meta
 ) -> None:
-    data_id = f'{SIZE}-{family}-{cellTag(m, n)}'
+    data_id = f'{SIZE}-{family}-{cell_tag(m, n)}'
     out_dir = DATA_DIR / data_id
     path = out_dir / 'test.npz'
     if path.exists():
         raise FileExistsError(f'{path} exists; this script never overwrites a test set')
     side = {k: np.stack([c.pop(k) for c in cells]) for k in ('source_rows', 'source_cols')}
-    batch = Generator._castCompactTypes(aggregate(cells))
-    config = generateSimulationConfig(
-        size=SIZE, family=FAMILY_NAMES_REVERSE[family], ds_type=cellTag(m, n)
+    batch = Generator._cast_compact_types(aggregate(cells))
+    config = generate_simulation_config(
+        size=SIZE, family=FAMILY_NAMES_REVERSE[family], ds_type=cell_tag(m, n)
     )
     config.update(
         data_id=data_id,
@@ -261,50 +261,50 @@ def writeCell(
     logger.info('%s: %d datasets -> %s', data_id, len(cells), path)
 
 
-def generateFamily(family: str, cfg: argparse.Namespace) -> None:
+def generate_family(family: str, cfg: argparse.Namespace) -> None:
     lf = FAMILY_NAMES_REVERSE[family]
-    src = loadSource(family)
+    src = load_source(family)
     root = np.random.SeedSequence([cfg.seed, lf])
     masters = []
     for i, seedseq in enumerate(root.spawn(cfg.n_datasets)):
-        master, redraws = drawMaster(seedseq, src, lf)
+        master, redraws = draw_master(seedseq, src, lf)
         logger.info('%s master %d: %d redraw(s)', family, i, redraws)
         masters.append(master)
     if cfg.extend:
-        extendFamily(family, lf, src, masters, cfg)
+        extend_family(family, lf, src, masters, cfg)
         return
     for m, n in CELLS:
         cells = [cell(master, m, n) for master in masters]
-        checkLabels(cells, src)
+        check_labels(cells, src)
         if cfg.dry_run:
             logger.info('%s cell (%d, %d): ok (dry run)', family, m, n)
             continue
-        writeCell(family, m, n, cells, cfg, group_budget_master_ns=[[200, 30], [200, 15]])
+        write_cell(family, m, n, cells, cfg, group_budget_master_ns=[[200, 30], [200, 15]])
 
 
-def extendFamily(
+def extend_family(
     family: str, lf: int, src: dict[str, np.ndarray], masters: list[dict], cfg: argparse.Namespace
 ) -> None:
-    for data_id, (m, n) in zip(cellIds(family), CELLS):
+    for data_id, (m, n) in zip(cell_ids(family), CELLS):
         cells = [cell(master, m, n) for master in masters]
         side = {k: np.stack([c.pop(k) for c in cells]) for k in ('source_rows', 'source_cols')}
-        checkWritten(data_id, cells)
+        check_written(data_id, cells)
         with np.load(DATA_DIR / data_id / 'source_rows.npz', allow_pickle=True) as z:
             assert all(np.array_equal(z[k], v) for k, v in side.items()), data_id
     logger.info('%s: rebuilt masters reproduce the written sets', family)
     root = np.random.SeedSequence([cfg.seed, lf, EXT_ENTROPY])
     extended = []
     for i, seedseq in enumerate(root.spawn(cfg.n_datasets)):
-        ext, redraws = extendMaster(masters[i], seedseq, src, lf)
+        ext, redraws = extend_master(masters[i], seedseq, src, lf)
         logger.info('%s extension %d: %d redraw(s)', family, i, redraws)
         extended.append(ext)
     for m, n in EXT_CELLS:
         cells = [cell(ext, m, n) for ext in extended]
-        checkLabels(cells, src)
+        check_labels(cells, src)
         if cfg.dry_run:
             logger.info('%s cell (%d, %d): ok (dry run)', family, m, n)
             continue
-        writeCell(
+        write_cell(
             family,
             m,
             n,
@@ -317,16 +317,16 @@ def extendFamily(
 
 def main() -> None:
     cfg = setup()
-    setupLogging(cfg.verbosity)
+    setup_logging(cfg.verbosity)
     cells = EXT_CELLS if cfg.extend else CELLS
-    ids = [data_id for family in cfg.families for data_id in cellIds(family, cells)]
+    ids = [data_id for family in cfg.families for data_id in cell_ids(family, cells)]
     if cfg.print_commands:
-        printCommands(ids, cfg.n_datasets)
+        print_commands(ids, cfg.n_datasets)
         return
     for family in cfg.families:
-        generateFamily(family, cfg)
+        generate_family(family, cfg)
     if not cfg.dry_run:
-        printCommands(ids, cfg.n_datasets)
+        print_commands(ids, cfg.n_datasets)
 
 
 if __name__ == '__main__':

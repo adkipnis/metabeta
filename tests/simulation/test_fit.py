@@ -8,16 +8,16 @@ import pytest
 
 from metabeta.simulation.fit import (
     Fitter,
-    aggregateFits,
-    markNonFinite,
-    methodTags,
-    tagMethodLevel,
+    aggregate_fits,
+    mark_non_finite,
+    method_tags,
+    tag_method_level,
 )
 from metabeta.utils.dataloader import Collection
-from metabeta.utils.fits import FIT_TAGS, loadFits
+from metabeta.utils.fits import FIT_TAGS, load_fits
 
 
-def _writeBatch(root: Path, data_id: str = 'fit-n') -> Path:
+def _write_batch(root: Path, data_id: str = 'fit-n') -> Path:
     data_dir = root / data_id
     data_dir.mkdir(parents=True)
     B, n_max, d_max, q_max, m_max = 2, 5, 3, 2, 4
@@ -65,17 +65,17 @@ def _cfg(**kwargs) -> argparse.Namespace:
 
 
 def test_method_tags_round_trip():
-    assert methodTags('nuts', 2) == ('nuts2',)
-    assert methodTags('advi', 0) == ('advi0', 'advi1')
-    assert methodTags('pathfinder', 1) == ('pathfinder1',)
-    assert methodTags('laplace', 0) == ('laplace',)
+    assert method_tags('nuts', 2) == ('nuts2',)
+    assert method_tags('advi', 0) == ('advi0', 'advi1')
+    assert method_tags('pathfinder', 1) == ('pathfinder1',)
+    assert method_tags('laplace', 0) == ('laplace',)
     for tag in FIT_TAGS:
         if tag != 'nuts':
-            assert tag in methodTags(*tagMethodLevel(tag))
+            assert tag in method_tags(*tag_method_level(tag))
     with pytest.raises(ValueError, match='levels 0..2'):
-        methodTags('nuts', 3)
+        method_tags('nuts', 3)
     with pytest.raises(ValueError, match='unknown method'):
-        methodTags('vi', 0)
+        method_tags('vi', 0)
 
 
 def test_aggregate_pads_and_fills_failed_fits():
@@ -88,7 +88,7 @@ def test_aggregate_pads_and_fills_failed_fits():
     failed = {'advi1_failed': np.array(True), 'advi1_error': np.array('FloatingPointError: nan')}
     big = {**ok, 'advi1_ffx': np.full((3, 5), 2.0), 'advi1_names': np.array(['a', 'bb', 'ccc'])}
 
-    out = aggregateFits([ok, failed, big])
+    out = aggregate_fits([ok, failed, big])
 
     assert out['advi1_ffx'].shape == (3, 3, 5)
     assert np.isnan(out['advi1_ffx'][1]).all()
@@ -107,7 +107,7 @@ def test_mark_non_finite_counts_nan_and_absurd_draws_as_failed():
         'laplace_error': np.array(['', '', '', '']),
         'laplace_duration': np.array([1.0, 2.0, 3.0, 4.0]),
     }
-    out = markNonFinite(fits, 'laplace')
+    out = mark_non_finite(fits, 'laplace')
     np.testing.assert_array_equal(out['laplace_failed'], [False, True, True, True])
     assert out['laplace_error'].tolist() == ['', *['degenerate draws'] * 3]
     assert np.isnan(out['laplace_ffx'][1:]).all() and np.isnan(out['laplace_rfx'][1:]).all()
@@ -116,16 +116,16 @@ def test_mark_non_finite_counts_nan_and_absurd_draws_as_failed():
 
 
 def test_reintegrate_writes_checksummed_fit_files(tmp_path):
-    path = _writeBatch(tmp_path)
+    path = _write_batch(tmp_path)
     fitter = Fitter(_cfg(method='advi'), srcdir=tmp_path)
     assert fitter.tags == ('advi0', 'advi1')
-    assert fitter.outPath('advi0') == tmp_path / 'fit-n' / 'fits' / 'test_advi0_000.npz'
+    assert fitter.out_path('advi0') == tmp_path / 'fit-n' / 'fits' / 'test_advi0_000.npz'
 
     s = 6
     for idx, (d, q, m) in enumerate([(2, 1, 2), (3, 2, 3)]):
         for tag in fitter.tags:
             np.savez(
-                fitter.outPath(tag, idx),
+                fitter.out_path(tag, idx),
                 **{
                     f'{tag}_ffx': np.full((d, s), idx + 1.0),
                     f'{tag}_sigma_rfx': np.ones((q, s)),
@@ -139,7 +139,7 @@ def test_reintegrate_writes_checksummed_fit_files(tmp_path):
             )
     fitter.reintegrate()
 
-    fits = loadFits(path, 'advi1')
+    fits = load_fits(path, 'advi1')
     assert fits['advi1_ffx'].shape == (2, 3, s)
     assert fits['advi1_ffx'][0, 2].tolist() == [0.0] * s
     np.testing.assert_array_equal(fits['advi1_duration'], [1.5, 1.5])
@@ -149,14 +149,14 @@ def test_reintegrate_writes_checksummed_fit_files(tmp_path):
 
 
 def test_reintegrate_requires_every_dataset(tmp_path):
-    _writeBatch(tmp_path)
+    _write_batch(tmp_path)
     fitter = Fitter(_cfg(method='laplace'), srcdir=tmp_path)
-    np.savez(fitter.outPath('laplace', 0), laplace_failed=np.array(True))
+    np.savez(fitter.out_path('laplace', 0), laplace_failed=np.array(True))
     with pytest.raises(FileNotFoundError, match='1/2 laplace fits missing'):
         fitter.reintegrate()
 
 
-def _nutsFit(tag: str, level: int, s: int, rhat: float, duration: float) -> dict[str, np.ndarray]:
+def _nuts_fit(tag: str, level: int, s: int, rhat: float, duration: float) -> dict[str, np.ndarray]:
     d, q, m = 2, 1, 2
     return {
         f'{tag}_ffx': np.arange(d * s, dtype=np.float64).reshape(d, s),
@@ -177,7 +177,7 @@ def _nutsFit(tag: str, level: int, s: int, rhat: float, duration: float) -> dict
 
 
 def test_compose_nuts_picks_the_cheapest_converged_level(tmp_path):
-    path = _writeBatch(tmp_path)
+    path = _write_batch(tmp_path)
     fitter = Fitter(_cfg(method='nuts', level=0), srcdir=tmp_path)
     draws = {0: 4000, 1: 4000, 2: 8000}
     # dataset 0 converges at level 0; dataset 1 never converges and falls back to level 2
@@ -185,12 +185,12 @@ def test_compose_nuts_picks_the_cheapest_converged_level(tmp_path):
         for idx in range(2):
             r = 1.0 if idx == 0 else 1.5
             np.savez(
-                fitter.outPath(f'nuts{level}', idx),
-                **_nutsFit(f'nuts{level}', level, draws[level], r, duration=10.0 * (level + 1)),
+                fitter.out_path(f'nuts{level}', idx),
+                **_nuts_fit(f'nuts{level}', level, draws[level], r, duration=10.0 * (level + 1)),
             )
-    fitter.composeNuts()
+    fitter.compose_nuts()
 
-    nuts = loadFits(path, 'nuts')
+    nuts = load_fits(path, 'nuts')
     np.testing.assert_array_equal(nuts['nuts_level'], [0, 2])
     np.testing.assert_array_equal(nuts['nuts_converged'], [True, False])
     np.testing.assert_array_equal(nuts['nuts_duration'], [10.0, 60.0])

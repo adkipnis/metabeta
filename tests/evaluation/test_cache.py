@@ -2,28 +2,28 @@ import pytest
 import torch
 
 from metabeta.evaluation.cache import (
-    _buildProposal,
-    _fitBatchMask,
-    _mergeSummaries,
-    _parseMethods,
-    _subsetBatch,
+    _build_proposal,
+    _fit_batch_mask,
+    _merge_summaries,
+    _parse_methods,
+    _subset_batch,
 )
 from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
 
 
 def test_parse_methods_accepts_comma_separated_methods():
-    assert _parseMethods('nuts, advi1,laplace') == ('nuts', 'advi1', 'laplace')
+    assert _parse_methods('nuts, advi1,laplace') == ('nuts', 'advi1', 'laplace')
 
 
 def test_parse_methods_rejects_unknown_method():
     with pytest.raises(ValueError, match='unknown cache method'):
-        _parseMethods('nuts,bogus')
+        _parse_methods('nuts,bogus')
 
 
 def test_fit_batch_mask_keeps_all_without_failed_key():
     batch = {'y': torch.zeros(3, 2)}
 
-    mask = _fitBatchMask(batch, 'nuts')
+    mask = _fit_batch_mask(batch, 'nuts')
 
     assert mask.tolist() == [True, True, True]
 
@@ -34,7 +34,7 @@ def test_fit_batch_mask_drops_failed_rows():
         'advi_failed': torch.tensor([False, True, False, True]),
     }
 
-    mask = _fitBatchMask(batch, 'advi')
+    mask = _fit_batch_mask(batch, 'advi')
 
     assert mask.tolist() == [True, False, True, False]
 
@@ -49,7 +49,7 @@ def test_subset_batch_only_indexes_dataset_axis_tensors():
     }
     mask = torch.tensor([True, False, True, False])
 
-    out = _subsetBatch(batch, mask)
+    out = _subset_batch(batch, mask)
 
     assert out['y'].shape == (2, 3)
     assert out['advi_ffx'].shape == (2, 2)
@@ -66,7 +66,7 @@ def test_build_proposal_sets_time_per_dataset_from_duration():
         'laplace_duration': torch.tensor([0.1, 0.3]),
     }
 
-    proposal = _buildProposal(batch, 'laplace', d_corr=0)
+    proposal = _build_proposal(batch, 'laplace', d_corr=0)
 
     assert proposal.tpd == pytest.approx(0.2)
 
@@ -96,10 +96,10 @@ def _summary(values: list[float]) -> EvaluationSummary:
 
 
 def test_merge_summaries_restores_original_dataset_order(monkeypatch):
-    monkeypatch.setattr('metabeta.evaluation.cache.getCorrelation', lambda *args, **kwargs: {})
-    monkeypatch.setattr('metabeta.evaluation.cache.getRMSE', lambda *args, **kwargs: {})
+    monkeypatch.setattr('metabeta.evaluation.cache.get_correlation', lambda *args, **kwargs: {})
+    monkeypatch.setattr('metabeta.evaluation.cache.get_rmse', lambda *args, **kwargs: {})
 
-    merged = _mergeSummaries(
+    merged = _merge_summaries(
         partials=[_summary([30.0, 10.0]), _summary([20.0])],
         small_data_list=[
             {
@@ -135,19 +135,19 @@ def test_merge_summaries_restores_original_dataset_order(monkeypatch):
 
 def test_force_refresh_env_switch(monkeypatch):
     """METABETA_REFRESH_METHODS bypasses caches for the listed methods only."""
-    from metabeta.utils.posterior_eval import _forceRefresh
+    from metabeta.utils.posterior_eval import _force_refresh
 
     monkeypatch.delenv('METABETA_REFRESH_METHODS', raising=False)
-    assert not _forceRefresh('imhLaplace')
+    assert not _force_refresh('imhLaplace')
 
     monkeypatch.setenv('METABETA_REFRESH_METHODS', 'imhLaplace, isLaplace')
-    assert _forceRefresh('imhLaplace')
-    assert _forceRefresh('isLaplace')
-    assert not _forceRefresh('mb')
-    assert not _forceRefresh('nuts')
+    assert _force_refresh('imhLaplace')
+    assert _force_refresh('isLaplace')
+    assert not _force_refresh('mb')
+    assert not _force_refresh('nuts')
 
     monkeypatch.setenv('METABETA_REFRESH_METHODS', 'all')
-    assert _forceRefresh('mb')
+    assert _force_refresh('mb')
 
     monkeypatch.setenv('METABETA_REFRESH_METHODS', '')
-    assert not _forceRefresh('imhLaplace')
+    assert not _force_refresh('imhLaplace')

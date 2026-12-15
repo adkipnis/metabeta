@@ -16,7 +16,7 @@ Current status:
 
 ## Public Interface
 
-- `[done] joinCheckpoints(checkpoints, output_path, *, prefixes=None, ids=None) -> Path`
+- `[done] join_checkpoints(checkpoints, output_path, *, prefixes=None, ids=None) -> Path`
   - Accept checkpoint directories, checkpoint files, or named checkpoint records.
   - Load only checkpoint metadata and `model_state`.
   - Write a versioned joint checkpoint containing submodel entries.
@@ -167,7 +167,7 @@ Supported prior inputs:
 
 - `None`: Bambi-style defaults, with the scales outside the trained range lowered into it
   and the Poisson intercept centered at log(mean(y)), clipped to that range
-  (`apiDefaultPriors`).
+  (`api_default_priors`).
 - Canonical fit-style keys:
   - `nu_ffx`
   - `tau_ffx`
