@@ -45,7 +45,7 @@ summary.metabetafit <- function(object, priors = FALSE, prob = 0.95, robust = FA
   }
 
   # split into sections, with brms' row names: sd(Days), cor(Intercept,Days), Days, sigma
-  g <- object$metabeta$design$group
+  g <- object$metabeta$model$group
   rows <- rownames(table)
   sd_prefix <- paste0("sd_", g, "__")
   cor_prefix <- paste0("cor_", g, "__")
@@ -140,7 +140,7 @@ print.metabetafit <- function(x, digits = 2, short = getOption("brms.short_summa
 
 #' @export
 fixef.metabetafit <- function(object, summary = TRUE, robust = FALSE, probs = c(0.025, 0.975), pars = NULL, ...) {
-  b <- as.matrix(object, variable = paste0("b_", object$metabeta$design$b_names))
+  b <- as.matrix(object, variable = grep("^b_", variables(object), value = TRUE))
   colnames(b) <- sub("^b_", "", colnames(b))
   if (!is.null(pars)) b <- b[, pars, drop = FALSE]
   if (summary) summarise_matrix(b, probs, robust) else b
@@ -148,12 +148,13 @@ fixef.metabetafit <- function(object, summary = TRUE, robust = FALSE, probs = c(
 
 # The group-level effects as an array [draws, levels, coefficients].
 ranef_draws <- function(object) {
-  design <- object$metabeta$design
-  levels <- gsub("[ \t\r\n]", ".", design$levels)
-  out <- array(NA_real_, c(ndraws(object), length(levels), length(design$re_names)),
-    dimnames = list(NULL, design$levels, design$re_names))
-  for (k in design$re_names) {
-    out[, , k] <- as.matrix(object, variable = paste0("r_", design$group, "[", levels, ",", k, "]"))
+  model <- object$metabeta$model
+  terms <- object$ranef$coef
+  levels <- gsub("[ \t\r\n]", ".", model$levels)
+  out <- array(NA_real_, c(ndraws(object), length(levels), length(terms)),
+    dimnames = list(NULL, model$levels, terms))
+  for (k in terms) {
+    out[, , k] <- as.matrix(object, variable = paste0("r_", model$group, "[", levels, ",", k, "]"))
   }
   out
 }
@@ -164,7 +165,7 @@ ranef.metabetafit <- function(object, summary = TRUE, robust = FALSE, probs = c(
   r <- ranef_draws(object)
   if (!is.null(pars)) r <- r[, , pars, drop = FALSE]
   if (summary) r <- posterior_summary(r, probs = probs, robust = robust)
-  stats::setNames(list(r), object$metabeta$design$group)
+  stats::setNames(list(r), object$metabeta$model$group)
 }
 
 # coef() = population-level effect + group-level effect, for every coefficient
@@ -180,20 +181,20 @@ coef.metabetafit <- function(object, summary = TRUE, robust = FALSE, probs = c(0
     if (k %in% colnames(b)) out[, , k] <- out[, , k] + b[, k]
   }
   if (summary) out <- posterior_summary(out, probs = probs, robust = robust)
-  stats::setNames(list(out), object$metabeta$design$group)
+  stats::setNames(list(out), object$metabeta$model$group)
 }
 
 #' @export
 VarCorr.metabetafit <- function(x, sigma = 1, summary = TRUE, robust = FALSE, probs = c(0.025, 0.975), ...) {
-  design <- x$metabeta$design
-  g <- design$group
-  names <- design$re_names
+  model <- x$metabeta$model
+  g <- model$group
+  names <- x$ranef$coef
   q <- length(names)
   sd <- as.matrix(x, variable = paste0("sd_", g, "__", names))
   colnames(sd) <- names
   summarise <- function(draws) if (summary) posterior_summary(draws, probs = probs, robust = robust) else draws
   group <- list(sd = summarise(sd))
-  if (design$correlated) {
+  if (model$correlated && q > 1) {
     cor <- array(diag(q), c(q, q, nrow(sd))) |> aperm(c(3, 1, 2))
     for (p in cor_pairs(q)) {
       r <- as.matrix(x, variable = paste0("cor_", g, "__", names[p[1]], "__", names[p[2]]))
@@ -206,7 +207,7 @@ VarCorr.metabetafit <- function(x, sigma = 1, summary = TRUE, robust = FALSE, pr
     group$cov <- summarise(cov)
   }
   out <- stats::setNames(list(group), g)
-  if (design$likelihood == "gaussian") {
+  if (model$likelihood == "gaussian") {
     residual <- as.matrix(x, variable = "sigma")
     colnames(residual) <- x$formula$resp
     out$residual__ <- list(sd = summarise(residual))
@@ -229,7 +230,7 @@ ngrps <- function(object, ...) UseMethod("ngrps")
 #' @rdname ngrps
 #' @export
 ngrps.metabetafit <- function(object, ...) {
-  stats::setNames(list(length(object$metabeta$design$levels)), object$metabeta$design$group)
+  stats::setNames(list(length(object$metabeta$model$levels)), object$metabeta$model$group)
 }
 
 #' @export
@@ -246,7 +247,7 @@ model.frame.metabetafit <- function(formula, ...) formula$data
 #' @param resp,sort,warn,... Accepted for compatibility.
 #' @return The response vector.
 #' @export
-get_y <- function(x, resp = NULL, sort = FALSE, warn = FALSE, ...) x$metabeta$design$y
+get_y <- function(x, resp = NULL, sort = FALSE, warn = FALSE, ...) x$metabeta$model$y
 
 #' Update a fitted model
 #'
