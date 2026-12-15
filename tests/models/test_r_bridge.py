@@ -1,16 +1,28 @@
 """The calls R-package/R/python.R makes into metabeta, so that a change that breaks the R package
-fails here first: it builds a model dataset, routes it, samples it and reads the fields below."""
+fails here first: brm() hands Api.sample a DataFrame with priors in the data's units, reads the
+draws back by name, and lists the preprocessing audit and the prior table."""
 
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
 from metabeta.models.api import Api
 from metabeta.posthoc import metropolis
-from metabeta.utils.api import coercePriors, padModelDataset
 from test_router import _write_tiny_approximator_checkpoint
+
+# what brm() hands Python for y ~ x * dose + diet + (x | g) with brms priors on a slope, a random
+# slope's SD, sigma and the correlation; the family as its code
+FORMULA = 'Reaction ~ Days*Dose + Diet + (Days | Subject)'
+PRIORS = {
+    'fixed': {'family': 'student', 'Days': {'nu': 10.0, 'tau': 5.0}},
+    'random_sd': {'Days': {'tau': 3.0}},
+    'sigma_eps': {'tau': 20.0},
+    'corr_rfx': {'eta': 2.0},
+}
+N_SAMPLES = 200
 
 
 @pytest.fixture(scope='module')
@@ -18,67 +30,46 @@ def api(tmp_path_factory: pytest.TempPathFactory) -> Api:
     path: Path = tmp_path_factory.mktemp('r-bridge') / 'joint.pt'
     torch.manual_seed(0)
     _write_tiny_approximator_checkpoint(
-        path, max_d=4, max_q=2, likelihood_family=0, analytical_refinement='light'
+        path, max_d=8, max_q=2, likelihood_family=0, analytical_refinement='light'
     )
     return Api(path, warmup=False)
 
 
-def _modelDataset(api: Api, m: int, n_i: int) -> dict[str, np.ndarray]:
-    """What model_dataset() in python.R builds: a standardized design with the random slope
-    first, rows ordered by group, placeholder generating parameters, padded to the submodel."""
-    rng = np.random.default_rng(0)
-    d, q, n = 2, 2, m * n_i
-    X = np.column_stack([np.ones(n), rng.standard_normal(n)])  # (n, d)
-    groups = np.repeat(np.arange(m), n_i)
-    hyper = {
-        'nu_ffx': np.zeros(d),
-        'tau_ffx': np.ones(d),
-        'family_ffx': 0,
-        'tau_rfx': np.ones(q),
-        'family_sigma_rfx': 0,
-        'eta_rfx': 1.0,
-        'tau_eps': 1.0,
-        'family_sigma_eps': 0,
-    }
-    dataset = {
-        'X': X,
-        'Z': X[:, :q].copy(),
-        'y': rng.standard_normal(n),
-        'groups': groups,
-        'd': np.array(d),
-        'q': np.array(q),
-        'n': np.array(n),
-        'm': np.array(m),
-        'ns': np.bincount(groups, minlength=m),
-        'sd_y': np.array(1.0),
-        'ffx': np.zeros(d),
-        'sigma_rfx': np.ones(q),
-        'corr_rfx': np.eye(q),
-        'rfx': np.zeros((m, q)),
-        'sigma_eps': np.array(1.0),
-        **coercePriors(hyper, d=d, q=q, likelihood_family=0),
-    }
-    model = api.model(api.route(dataset)[0])
-    return padModelDataset(dataset, max_d=model.d_ffx, max_q=model.d_rfx)
+def _study(m: int = 12, n_i: int = 10, seed: int = 0) -> pd.DataFrame:
+    """sleepstudy with a Dose and a Diet whose levels R passes as they are, one with a space."""
+    rng = np.random.default_rng(seed)
+    n = m * n_i
+    days = np.tile(np.arange(n_i, dtype=float), m)
+    reaction = 250 + 10 * days + np.repeat(rng.normal(0, 25, m), n_i) + rng.normal(0, 25, n)
+    return pd.DataFrame(
+        {
+            'Reaction': reaction,
+            'Days': days,
+            'Dose': rng.normal(2.0, 0.5, n),
+            'Diet': rng.choice(['none', 'low fat', 'high'], size=n, p=[0.5, 0.25, 0.25]),
+            'Subject': np.repeat([f's{i:02d}' for i in range(m)], n_i),
+        }
+    )
 
 
-@pytest.mark.filterwarnings('ignore::UserWarning')  # python.R silences them too
-def test_sample_returns_the_fields_the_r_bridge_reads(api: Api):
-    m, n_samples = 12, 200
-    result = api.sample(
-        _modelDataset(api, m=m, n_i=10),
-        n_samples=n_samples,
+@pytest.fixture(scope='module')
+def fit(api: Api):
+    return api.sample(
+        _study(),
+        formula=FORMULA,
+        priors=PRIORS,
+        prior_scale='original',
+        likelihood_family=0,
+        n_samples=N_SAMPLES,
         refine=True,
         random_walk=False,
         evidence=True,
         seed=1,
     )
-    p = result.proposal
-    assert p.ffx.shape[:2] == (1, n_samples)
-    assert p.sigma_rfx.shape[:2] == (1, n_samples)
-    assert p.rfx.shape[:3] == (1, m, n_samples)
-    assert p.corr_rfx.shape[:2] == (1, n_samples)
-    assert p.sigma_eps.shape == (1, n_samples)
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')  # python.R silences them too
+def test_sample_on_a_dataframe_returns_the_safeguards_and_evidence_the_r_bridge_reads(fit):
     read = {
         'accept_rate',
         'accept_flag',
@@ -93,8 +84,101 @@ def test_sample_returns_the_fields_the_r_bridge_reads(api: Api):
         'size_flag',
         'size_outside',
     }
-    assert read <= set(result.safeguards)
-    assert {'log_evidence', 'psis_k', 'pool_psis_k'} <= set(result.evidence)
+    assert read <= set(fit.safeguards)
+    assert {'log_evidence', 'psis_k', 'pool_psis_k'} <= set(fit.evidence)
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_posterior_draws_name_every_parameter_as_r_renames_it(api: Api, fit):
+    draws = api.posteriorDraws(fit)
+
+    # R respells these as b_*, sd_Subject__*, sigma and cor_Subject__*__*
+    assert list(draws.columns) == [
+        'Intercept',
+        'Days',
+        'Dose',
+        'Diet_high',
+        'Diet_low fat',
+        'Days:Dose',
+        'σ_Intercept',
+        'σ_Days',
+        'σ_Residual',
+        'Corr(Intercept, Days)',
+    ]
+    assert len(draws) == N_SAMPLES
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_group_draws_hold_each_groups_coefficients_by_group_and_term(api: Api, fit):
+    groups = api.groupDraws(fit)
+
+    # R subtracts the fixed effect to get r_Subject[level,term]
+    assert groups.columns.names == ['group', 'term']
+    assert list(groups.columns.get_level_values('group').unique()) == [
+        f's{i:02d}' for i in range(12)
+    ]
+    assert list(groups.columns.get_level_values('term').unique()) == ['Intercept', 'Days']
+    assert len(groups) == N_SAMPLES
+
+
+def test_prior_table_lists_every_prior_in_the_data_units(api: Api):
+    table = api.priorTable(
+        _study(), formula=FORMULA, priors=PRIORS, prior_scale='original', likelihood_family=0
+    )
+
+    assert list(table.columns) == [
+        'prior',
+        'parameter',
+        'family',
+        'location',
+        'scale',
+        'df',
+        'eta',
+        'at',
+    ]
+    days = table.set_index('parameter').loc['Days']
+    assert (days.family, days.location, days.scale, days.df) == ('student', 10.0, 5.0, 5.0)
+    assert list(table.parameter) == [
+        'Intercept',
+        'Days',
+        'Dose',
+        'Diet_high',
+        'Diet_low fat',
+        'Days:Dose',
+        'σ_Intercept',
+        'σ_Days',
+        'σ_Residual',
+        'Corr(Intercept, Days)',
+    ]
+
+
+def test_the_dry_run_audit_names_the_columns_it_changes(api: Api):
+    df = _study()
+    df.loc[3, 'Dose'] = np.nan
+    df.loc[5, 'Dose'] = 40.0  # far beyond the mean + 4 SD
+    df['Cohort'] = [f'c{i % 12}' if i < 24 else 'c0' for i in range(len(df))]  # 12 levels
+
+    report = api.prepareData(
+        df,
+        formula='Reaction ~ Days + Dose + Cohort + (1 | Subject)',
+        likelihood_family=0,
+        dry_run=True,
+    )
+
+    # the audit names the columns in lower case, which R matches to its own
+    assert 'dose' in report.imputed_columns
+    assert 'dose' in report.winsorized_columns
+    assert 'cohort' in report.lumped_categories
+    for field in (
+        'count_transformed_columns',
+        'dropped_heavy_missing',
+        'dropped_near_constant',
+        'dropped_correlated',
+        'dropped_rare_category_rows',
+        'dropped_nonfinite_y_rows',
+        'dropped_missing_group_rows',
+    ):
+        assert hasattr(report, field)
 
 
 def test_the_imh_constants_the_r_bridge_assumes():
@@ -103,6 +187,6 @@ def test_the_imh_constants_the_r_bridge_assumes():
     assert isinstance(metropolis.IMH_BURNIN, int)
 
 
-def test_a_dataset_outside_the_limits_raises_the_message_the_r_bridge_parses(api: Api):
+def test_a_dataframe_outside_the_limits_raises_the_message_the_r_bridge_parses(api: Api):
     with pytest.raises(ValueError, match="outside the checkpoint's limits: "):
-        _modelDataset(api, m=2, n_i=10)
+        api.sample(_study(m=2), formula=FORMULA, likelihood_family=0, n_samples=8)
