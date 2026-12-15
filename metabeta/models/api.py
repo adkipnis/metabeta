@@ -35,7 +35,13 @@ from metabeta.posthoc.metropolis import (
 )
 from metabeta.posthoc.warmnuts import nutsRows
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.constants import LIKELIHOOD_FAMILIES, hasSigmaEps
+from metabeta.utils.constants import (
+    FFX_FAMILIES,
+    LIKELIHOOD_FAMILIES,
+    SIGMA_FAMILIES,
+    STUDENT_DF,
+    hasSigmaEps,
+)
 from metabeta.utils.dataloader import (
     Dataloader,
     chunkRows,
@@ -64,6 +70,7 @@ from metabeta.utils.api import (
     preprocessedSdY,
     resolveFixedIndices,
     resolveLikelihoodFamily,
+    resolveOriginalPriors,
     resolvePriors,
     restoreColumnCase,
     routeValue,
@@ -358,6 +365,7 @@ class Api:
         *,
         formula: str | None = None,
         priors: Any = None,
+        prior_scale: str = 'standardized',
         preprocessor: DataPreprocessor | str | Path | None = None,
         fit_preprocessor: bool = True,
         group_name: str | None = None,
@@ -384,6 +392,7 @@ class Api:
             data,
             formula=formula,
             priors=priors,
+            prior_scale=prior_scale,
             preprocessor=preprocessor,
             fit_preprocessor=fit_preprocessor,
             group_name=group_name,
@@ -401,6 +410,7 @@ class Api:
         *,
         formula: str | None = None,
         priors: Any = None,
+        prior_scale: str = 'standardized',
         preprocessor: DataPreprocessor | str | Path | None = None,
         fit_preprocessor: bool = True,
         group_name: str | None = None,
@@ -413,6 +423,15 @@ class Api:
         formula) and its notes, the warnings about its data, which the caller emits."""
         if stage not in {'preprocessed', 'dataset', 'batch'}:
             raise ValueError(f'unknown prepareData stage: {stage}')
+        if prior_scale not in ('standardized', 'original'):
+            raise ValueError(
+                f"prior_scale must be 'standardized' or 'original', got {prior_scale!r}"
+            )
+        if prior_scale == 'original' and not _hasUnits(data):
+            raise ValueError(
+                "prior_scale='original' needs a DataFrame, a parquet path or preprocessed data "
+                'that carry the means and SDs of the data, not a model dataset or a batch'
+            )
 
         if isinstance(data, Dataloader):
             batch = data.fullBatch()
@@ -465,6 +484,7 @@ class Api:
                 data,
                 formula=formula,
                 priors=priors,
+                prior_scale=prior_scale,
                 likelihood_family=likelihood_family,
                 q=q,
             )
@@ -487,6 +507,37 @@ class Api:
         routes, validation = self._routeBatch(batch)
         self._warnSafeguards(_routingFlags(validation), None, _priorLabels(validation), notes)
         return routes
+
+    def priorTable(self, data: Any, **prepare_kwargs: Any) -> pd.DataFrame:
+        """Every parameter's prior in the data's units, one row per prior and parameter, as
+        ``sample`` with the same arguments would use them; no network runs.
+
+        Parameters are named as ``posteriorDraws`` names its columns.  Each row gives the
+        family, its location and scale in the data's units, the degrees of freedom ``df`` of a
+        Student-t, η of the LKJ prior on the correlations and ``at``, where the prior
+        applies.  A prior sits on the model's parameter, which the networks center at the
+        predictors' means: the intercept is the response at the means with dummies at 0, a main
+        effect of ``a:b`` the slope at the mean of ``b``, and beside random slopes the random
+        intercept's SD and the correlations hold at their means.  Passing these values back
+        with ``prior_scale='original'`` gives the same priors.  The summary's prior lines push
+        a normal prior on the intercept and on a product's main effects to the predictors at 0
+        instead, to describe the parameters it prints there.
+        """
+        if not _hasUnits(data):
+            raise ValueError(
+                'priorTable needs a DataFrame, a parquet path or preprocessed data that carry '
+                'the means and SDs of the data'
+            )
+        datasets, metadata, notes = self._prepare(data, stage='dataset', **prepare_kwargs)
+        _warnNotes(notes)
+        datasets = [datasets] if isinstance(datasets, dict) else datasets
+        rows = [
+            row for k, dataset in enumerate(datasets) for row in _priorRows(dataset, k, metadata)
+        ]
+        return pd.DataFrame(
+            rows,
+            columns=['prior', 'parameter', 'family', 'location', 'scale', 'df', 'eta', 'at'],
+        )
 
     @overload
     def sample(
@@ -546,6 +597,17 @@ class Api:
         model's coefficients: a prior on ``a`` is one on its slope at the mean of ``b``.
         ``(x || g)`` makes the random effects uncorrelated at the mean of ``x``, not at
         ``x = 0`` as in lme4, so the default summary shows their correlation at ``x = 0``.
+
+        ``priors`` are on the standardized scale by default: per SD of each predictor, and of
+        the response for the normal family.  ``prior_scale='original'`` takes them in the data's
+        units, as brms does, and divides each location and scale by the factor that takes the
+        model's coefficient there; it needs a DataFrame, a parquet path or preprocessed data.
+        A prior on a slope, a product, a random slope's SD or ``σ_Residual`` then means what it
+        means in lme4's parameterization, and η has no units.  The rest stay on the model's
+        parameters, which the networks center at the predictors' means: the intercept is the
+        response at the means with dummies at 0, a main effect of ``a:b`` the slope at the mean
+        of ``b``, and beside random slopes the random intercept's SD and the correlations hold
+        at the means.  ``priorTable`` lists every prior in the data's units before a fit.
 
         By default (``refine=True``, i.e. ``refine='imh'``) the flow posterior is refined
         by Independence Metropolis-Hastings: the flow serves as the proposal of a Markov
@@ -1586,6 +1648,7 @@ class Api:
         *,
         formula: str | None,
         priors: Any,
+        prior_scale: str,
         likelihood_family: int | str | None,
         q: int | None,
     ) -> tuple[list[dict[str, np.ndarray]], _Metadata, list[Note]]:
@@ -1683,18 +1746,19 @@ class Api:
 
         si_means = [0.0 if idx < 0 else float(x_means_meta[idx]) for idx in user_columns]
         si_stds = [1.0 if idx < 0 else float(x_stds_meta[idx]) for idx in user_columns]
+        scale_info = ScaleInfo(
+            y_mean=y_mean_meta,
+            y_std=y_std_meta,
+            x_means=np.array(si_means),
+            x_stds=np.array(si_stds),
+            param_names=list(fixed_names),
+            random_names=list(random_names),
+            has_intercept=spec.intercept,
+            products=products,
+        )
         metadata = _Metadata(
             param_names={'ffx': list(fixed_names), 'sigma_rfx': list(random_names)},
-            scale_info=ScaleInfo(
-                y_mean=y_mean_meta,
-                y_std=y_std_meta,
-                x_means=np.array(si_means),
-                x_stds=np.array(si_stds),
-                param_names=list(fixed_names),
-                random_names=list(random_names),
-                has_intercept=spec.intercept,
-                products=products,
-            ),
+            scale_info=scale_info,
             group_names=None if levels is None else [str(v) for v in levels],
             ffx_order=ffx_order,
         )
@@ -1711,16 +1775,21 @@ class Api:
         sd_y = preprocessedSdY(preprocessed)
         # priors are given in the user's order, by name or by position; the model takes its own
         to_model = [user_columns.index(idx) for idx in model_columns]
+        prior_kwargs = dict(
+            fixed_names=fixed_names,
+            random_names=random_names,
+            likelihood_family=likelihood,
+            y=y if spec.intercept else None,
+            correlated=spec.correlated,
+        )
+        resolved = (
+            resolveOriginalPriors(priors, scale_info, **prior_kwargs)
+            if prior_scale == 'original'
+            else resolvePriors(priors, **prior_kwargs)
+        )
         prior_variants = [
             (name, values | {key: values[key][to_model] for key in ('nu_ffx', 'tau_ffx')})
-            for name, values in resolvePriors(
-                priors,
-                fixed_names=fixed_names,
-                random_names=random_names,
-                likelihood_family=likelihood,
-                y=y if spec.intercept else None,
-                correlated=spec.correlated,
-            )
+            for name, values in resolved
         ]
 
         groups = groups.astype(np.int64, copy=False)
@@ -2485,6 +2554,59 @@ class Api:
             ]
 
         return '\n'.join(parts)
+
+
+def _priorRows(dataset: Mapping[str, Any], index: int, metadata: _Metadata) -> list[tuple]:
+    """priorTable's rows of one model dataset: its priors in the formula's order, mapped to
+    the data's units (ScaleInfo.priorToOriginal), and the means each holds at (_heldAt)."""
+    si = metadata.scale_info
+    ffx_names, rfx_names = metadata.param_names['ffx'], metadata.param_names['sigma_rfx']
+    keys = ('nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps')
+    values = {key: np.asarray(dataset[key], dtype=float) for key in keys if key in dataset}
+    for key in ('nu_ffx', 'tau_ffx'):  # the model's order -> the formula's
+        values[key] = values[key][metadata.ffx_order]
+    values = si.priorToOriginal(values)
+    label = dataset['_router_prior_name'].item() if '_router_prior_name' in dataset else index
+
+    def row(name, family, loc, scale, held=(), eta=np.nan) -> tuple:
+        df = STUDENT_DF if family in ('student', 'halfstudent') else np.nan
+        at = f'mean {", ".join(held)}' if held else ''
+        return (label, name, family, loc, scale, df, eta, at)
+
+    M, A = si.ffxMap(), si.rfxMap()
+    family = FFX_FAMILIES[int(dataset['family_ffx'])]
+    rows = [
+        row(name, family, values['nu_ffx'][i], values['tau_ffx'][i], _heldAt(M[i], i, ffx_names))
+        for i, name in enumerate(ffx_names)
+    ]
+    family = SIGMA_FAMILIES[int(dataset['family_sigma_rfx'])]
+    held_rfx = [_heldAt(A[j], j, rfx_names) for j in range(len(rfx_names))]
+    rows += [
+        row(f'σ_{name}', family, 0.0, values['tau_rfx'][j], held_rfx[j])
+        for j, name in enumerate(rfx_names)
+    ]
+    if 'tau_eps' in values:
+        family = SIGMA_FAMILIES[int(dataset['family_sigma_eps'])]
+        rows.append(row('σ_Residual', family, 0.0, float(values['tau_eps'])))
+    eta = float(dataset['eta_rfx'])
+    if eta > 0 and len(rfx_names) > 1:
+        corr_held = {name for names in held_rfx for name in names}
+        held = [name for name in rfx_names if name in corr_held]
+        rows += [
+            row(f'Corr({a}, {b})', 'lkj', np.nan, np.nan, held, eta)
+            for j, a in enumerate(rfx_names)
+            for b in rfx_names[j + 1 :]
+        ]
+    return rows
+
+
+def _hasUnits(data: Any) -> bool:
+    """Whether ``data`` carries the scale information that priors in its units need."""
+    if isinstance(data, pd.DataFrame):
+        return True
+    if isinstance(data, (str, Path)):
+        return Path(data).suffix == '.parquet'
+    return isinstance(data, Mapping) and isPreprocessedDict(data) and 'x_means' in data
 
 
 def _resolveXScale(x_scale: str, scale_info: 'ScaleInfo | None') -> str:
