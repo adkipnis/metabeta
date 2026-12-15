@@ -73,7 +73,8 @@ mock_sample <- function(data, formula, priors, family, n_samples, refine, random
       map_z_flag = FALSE, prior_flag = FALSE, prior_outside = "", size_flag = FALSE,
       size_outside = ""),
     evidence = if (evidence) list(log_evidence = -100 - length(ffx) - length(rfx), psis_k = 0.3, pool_psis_k = 0.2),
-    report = list()
+    report = list(),
+    result = list(n_samples = S, n = nrow(data))
   )
   mock_env$call <- list(data = data, formula = formula, priors = priors, family = family,
     n_samples = n_samples, refine = refine, random_walk = random_walk, evidence = evidence, seed = seed)
@@ -114,7 +115,26 @@ mock_prior_table <- function(data, formula, priors, family) {
   out
 }
 
-mock_python <- list(sample = mock_sample, prior_table = mock_prior_table)
+# Api.predict and Api.logLik: one value per draw and row (data = NULL: the fitted rows), named by
+# the rows' 0-based positions; log-likelihoods are negative.
+mock_predict <- function(result, data, kind, random, seed) {
+  set.seed(seed)
+  n <- if (is.null(data)) result$n else nrow(data)
+  out <- matrix(rnorm(result$n_samples * n), result$n_samples, n, dimnames = list(NULL, seq_len(n) - 1))
+  mock_env$predict_call <- list(result = result, data = data, kind = kind, random = random, seed = seed)
+  mock_env$predict_calls <- c(mock_env$predict_calls, list(mock_env$predict_call))
+  mock_env$predicted <- out
+  out
+}
+
+mock_log_lik <- function(result, data, random, seed) {
+  out <- -1 - abs(mock_predict(result, data, "loglik", random, seed))
+  mock_env$predicted <- out
+  out
+}
+
+mock_python <- list(sample = mock_sample, prior_table = mock_prior_table, predict = mock_predict,
+  log_lik = mock_log_lik)
 
 with_sampler <- function(sampler, code) {
   old <- options(metabeta.sampler = sampler)
