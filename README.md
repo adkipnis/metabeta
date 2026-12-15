@@ -19,9 +19,10 @@ Bayesian inference for GLMMs (generalized linear mixed-effects models) in under 
   Bayes factors.
 - **Asymptotically exact**: Metropolis-Hastings refines the networks' posterior samples against the exact unnormalized posterior.
 - **Diagnostics included**: every fit reports diagnostics and suggests a remedy.
-- **A familiar workflow**: [lme4](https://github.com/lme4/lme4/)-style tables, per-group effects, pair plots and
+- **A familiar workflow**: Results tables, per-group effects, pair plots and
   posterior predictive checks.
-- **Also in R**: a [drop-in replacement](#use-from-r-as-a-drop-in-replacement-for-brms) for brms.
+
+[Also available in R](#if-you-prefer-working-in-r) with [brms](https://github.com/paul-buerkner/brms) syntax.
 
 ## Installation
 
@@ -38,7 +39,7 @@ The pretrained checkpoints download from [Hugging Face](https://huggingface.co/a
 | [01-quickstart](https://github.com/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) | First fit: summaries, plots and diagnostics | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/01-quickstart.ipynb) |
 | [02-families](https://github.com/adkipnis/metabeta/blob/main/demos/02-families.ipynb) | Bernoulli and Poisson outcomes | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/02-families.ipynb) |
 | [03-priors](https://github.com/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) | Custom priors and Bayes factors | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/03-priors.ipynb) |
-| [04-r-interface](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) | The R package with the interface of [brms](https://github.com/paul-buerkner/brms) | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) |
+| [04-r-interface](https://github.com/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) | The R package with the interface of brms | [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adkipnis/metabeta/blob/main/demos/04-r-interface.ipynb) |
 
 ## Quick start
 
