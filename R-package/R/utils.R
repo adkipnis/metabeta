@@ -55,16 +55,6 @@ cor_pairs <- function(q) {
   pairs
 }
 
-# One draw from N(0, diag(sd) R diag(sd)) per row of 'sd' (S x q), with R = cor[s, , ].
-draw_mvn <- function(sd, cor) {
-  out <- matrix(0, nrow(sd), ncol(sd))
-  for (s in seq_len(nrow(sd))) {
-    L <- t(chol(matrix(cor[s, , ], ncol(sd))))
-    out[s, ] <- sd[s, ] * drop(L %*% rnorm(ncol(sd)))
-  }
-  out
-}
-
 log_mean_exp <- function(x) {
   m <- max(x)
   m + log(mean(exp(x - m)))
