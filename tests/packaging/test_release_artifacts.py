@@ -113,7 +113,7 @@ def _notebook_cells() -> list[tuple[str, dict]]:
     return [
         (notebook.name, cell)
         for notebook in notebooks
-        for cell in json.loads(notebook.read_text())['cells']
+        for cell in json.loads(notebook.read_text(encoding='utf-8'))['cells']
     ]
 
 

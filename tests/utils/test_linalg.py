@@ -27,7 +27,8 @@ def test_no_module_calls_torch_cholesky_solve_or_inverse():
     offenders = [
         p.relative_to(PACKAGE.parent)
         for p in PACKAGE.rglob('*.py')
-        if 'cholesky_solve(' in p.read_text() or 'cholesky_inverse(' in p.read_text()
+        if 'cholesky_solve(' in p.read_text(encoding='utf-8')
+        or 'cholesky_inverse(' in p.read_text(encoding='utf-8')
     ]
 
     assert offenders == []
