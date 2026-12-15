@@ -59,30 +59,21 @@ standata <- function(object, ...) UseMethod("standata")
 
 #' @rdname stancode
 #' @export
-standata.default <- function(object, data, family = gaussian(), prior = NULL, ...) {
-  stan_data(prepare_model(object, data, family)$design)
-}
+standata.default <- function(object, data, family = gaussian(), prior = NULL, ...) no_stan_data()
 
 #' @rdname stancode
 #' @export
 standata.metabetafit <- function(object, newdata = NULL, re_formula = NULL, newdata2 = NULL,
                                  new_objects = NULL, incl_autocor = TRUE, ...) {
-  if (!is.null(newdata)) stop2("standata() with 'newdata' is not supported by metabeta.")
-  stan_data(object$metabeta$design)
+  no_stan_data()
 }
 
 #' @rdname stancode
 #' @export
 make_standata <- function(formula, ...) standata(formula, ...)
 
-stan_data <- function(design) {
-  out <- list(N = length(design$y), Y = design$y, K = ncol(design$X), X = design$X)
-  for (k in seq_along(design$re_names)) out[[paste0("Z_1_", k)]] <- design$Z[, k]
-  q <- length(design$re_names)
-  c(out, list(
-    J_1 = design$observed[design$groups + 1], N_1 = length(design$levels), M_1 = q,
-    NC_1 = if (design$correlated) choose(q, 2) else 0, prior_only = 0L
-  ))
+no_stan_data <- function() {
+  stop2("standata() is not available for metabeta models, whose design metabeta's Python package builds. Use brms::standata() instead.")
 }
 
 #' Functions that need a Stan model
