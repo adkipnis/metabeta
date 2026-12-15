@@ -1,8 +1,7 @@
 # Marginal likelihoods, Bayes factors and posterior model probabilities.
 #
 # metabeta's evidence pass estimates log p(y) by importance sampling from a Student-t
-# fitted to the posterior draws. Python returns it for the design on the network's
-# scale; R adds the Jacobian of the outcome scaling.
+# fitted to the posterior draws, in the data's units.
 
 #' Log marginal likelihood of a model
 #'
@@ -54,10 +53,11 @@ bridge_sampler.metabetafit <- function(samples, ...) {
   evidence <- mb$evidence
   if (is.null(evidence)) {
     # the same call as the fit, so the same draws, with the evidence pass
+    model <- mb$model
     evidence <- tryCatch(
-      sample_network(mb$design$model, mb$hyper, mb$design$likelihood, n_samples,
-        refine = samples$algorithm == "sampling", seed = mb$seed, evidence = TRUE,
-        random_walk = isTRUE(mb$random_walk)),
+      python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
+        refine = samples$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
+        evidence = TRUE, seed = mb$seed),
       error = explain_python_error
     )$evidence
   }
@@ -68,11 +68,8 @@ bridge_sampler.metabetafit <- function(samples, ...) {
       "so the estimate of the marginal likelihood is unreliable. More draws (iter) may help."
     )
   }
-  # Gaussian outcomes were divided by y_sd; the Jacobian gives the density of y itself
-  design <- mb$design
-  logml <- evidence$log_evidence - length(design$y) * log(design$y_sd)
   structure(
-    list(logml = logml, niter = n_samples, method = "importance sampling", repetitions = 1, pareto_k = k),
+    list(logml = evidence$log_evidence, niter = n_samples, method = "importance sampling", repetitions = 1, pareto_k = k),
     class = c("metabeta_bridge", "bridge")
   )
 }
@@ -90,7 +87,7 @@ print.metabeta_bridge <- function(x, ...) {
 
 # The fits must model the same response for their marginal likelihoods to be comparable.
 check_same_response <- function(models) {
-  y <- lapply(models, function(m) m$metabeta$design$y)
+  y <- lapply(models, function(m) m$metabeta$model$y)
   if (!all(vapply(y[-1], function(v) isTRUE(all.equal(v, y[[1]], check.attributes = FALSE)), TRUE))) {
     stop2("Responses do not match. Model comparisons are only valid if the response is the same in all models.")
   }
