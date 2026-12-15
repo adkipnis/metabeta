@@ -121,6 +121,34 @@ def test_group_draws_hold_each_groups_coefficients_by_group_and_term(api: Api, f
     assert len(groups) == N_SAMPLES
 
 
+@pytest.mark.filterwarnings('ignore::UserWarning')
+@pytest.mark.parametrize('kind', ['linear', 'mean', 'response'])
+def test_predict_on_the_fitted_data_gives_each_draw_of_each_row_by_its_position(
+    api: Api, fit, kind: str
+):
+    draws = api.predict(fit, None, kind=kind, random=True, seed=2)
+
+    # R reads the columns as the 0-based positions of its rows
+    assert draws.shape == (N_SAMPLES, 120)
+    assert list(draws.columns) == list(range(120))
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_predict_and_loglik_take_new_rows_with_a_new_subject_in_their_order(api: Api, fit):
+    new = _study().iloc[[13, 2, 40]].reset_index(drop=True)  # R resets its row names
+    new.loc[2, 'Subject'] = 'new'
+    unseen = new.assign(Subject='new')
+
+    epred = api.predict(fit, new, kind='mean', random=True, seed=2)
+    loglik = api.logLik(fit, new, random=True, seed=2)
+    fixed = api.predict(fit, new, kind='linear', random=False, seed=2)
+
+    assert list(epred.columns) == list(loglik.columns) == [0, 1, 2]
+    assert loglik.shape == (N_SAMPLES, 3) and np.isfinite(loglik.to_numpy()).all()
+    # random=False leaves the group effects out, so the subject does not matter
+    np.testing.assert_allclose(fixed, api.predict(fit, unseen, kind='linear', random=False, seed=2))
+
+
 def test_prior_table_lists_every_prior_in_the_data_units(api: Api):
     table = api.priorTable(
         _study(), formula=FORMULA, priors=PRIORS, prior_scale='original', likelihood_family=0
