@@ -385,14 +385,15 @@ def make_prior_pdfs(
     # sigma_rfx and correlations: Σ ↦ A Σ Aᵀ (ScaleInfo.sd_corr_to_original). An effect whose row
     # of A has one entry keeps its prior family, its SD scaled by |A_kk| (1/s_k for a slope).
     # A row that mixes effects (the random intercept once a random slope sits on a centered
-    # predictor) has no closed form: its SD and correlations are pushed through A by Monte Carlo.
+    # predictor) has no closed form: its SD and correlations are pushed through A from prior draws.
     A = si.rfx_map()  # (q, q)
     mixed = (A != 0).sum(axis=1) > 1  # (q,)
     if mixed.any():
-        sd_mc, corr_mc = _push_rfx_prior(si, tau_r, fam_rfx_id, float(pp['eta_rfx'].ravel()[bi]))
+        sigma_mc, corr_mc = _draw_rfx_prior(tau_r, fam_rfx_id, float(pp['eta_rfx'].ravel()[bi]))
+        _, corr_orig = si.sd_corr_to_original(torch.from_numpy(sigma_mc), torch.from_numpy(corr_mc))
     for j in range(q):
         if mixed[j]:
-            pdfs.append(_kde_pdf(sd_mc[:, j], n_grid, 'positive'))
+            pdfs.append(_mixed_sd_pdf(A, j, sigma_mc, corr_mc, float(tau_r[j]), fam_rfx_id))
         else:
             pdfs.append(_half_pdf(float(tau_r[j] * abs(A[j, j])), fam_rfx))
 
@@ -418,20 +419,20 @@ def make_prior_pdfs(
         pdf_lkj = beta_dist.pdf((1 + xg) / 2, alpha, alpha) / 2
         for i, j in pairs:
             if mixed[i] or mixed[j]:
-                pdfs.append(_kde_pdf(corr_mc[:, i, j], n_grid, 'unit'))
+                pdfs.append(_corr_kde_pdf(corr_orig[:, i, j].numpy(), n_grid))
             else:
                 pdfs.append((xg, pdf_lkj))
 
     return pdfs
 
 
-def _push_rfx_prior(
-    si: 'ScaleInfo', tau: np.ndarray, family: int, eta: float, n: int = 20_000
+def _draw_rfx_prior(
+    tau: np.ndarray, family: int, eta: float, n: int = 200_000
 ) -> tuple[np.ndarray, np.ndarray]:
     """Random-effect SDs (n, q) and correlations (n, q, q) drawn from the prior (SDs from
-    `family` with scales `tau`, correlations LKJ(eta), or none for eta = 0) and mapped to the
-    original scale. A fixed seed on a forked generator keeps the overlay reproducible and
-    leaves the caller's random stream untouched."""
+    `family` with scales `tau`, correlations LKJ(eta), or none for eta = 0). A fixed seed on a
+    forked generator keeps the overlay reproducible and leaves the caller's random stream
+    untouched."""
     q = len(tau)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(0)
@@ -442,26 +443,69 @@ def _push_rfx_prior(
             corr = L @ L.mT  # (n, q, q)
         else:
             corr = torch.eye(q, dtype=torch.float64).expand(n, q, q)
-    sd, corr = si.sd_corr_to_original(sigma, corr.double())
-    return sd.numpy(), corr.numpy()
+    return sigma.numpy(), corr.double().numpy()
 
 
-def _kde_pdf(draws: np.ndarray, n_grid: int, support: str) -> tuple[np.ndarray, np.ndarray]:
-    """Density of Monte Carlo draws on their support, 'positive' (0, ∞) or 'unit' (-1, 1).
+def _mixed_sd_pdf(
+    A: np.ndarray,
+    j: int,
+    sigma: np.ndarray,
+    corr: np.ndarray,
+    tau: float,
+    family: int,
+    cells: int = 100,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Density of the original-scale SD s_j = √(A Σ Aᵀ)_jj, with Σ = diag(σ) R diag(σ), for a
+    row j of A that mixes effects, from prior draws of the SDs `sigma` and correlations `corr`.
 
-    The Gaussian KDE runs on the unbounded scale z = log x or atanh x, so mass piled at a bound
-    is resolved, and maps back with the Jacobian dz/dx; the grid is uniform in z over the draws'
+    Given the other SDs and the correlations, s_j² = a σ_j² + 2 b σ_j + c is quadratic in σ_j.
+    Thus, P(s_j <= s) is the prior mass of σ_j between the two roots, in closed form. We average
+    this conditional CDF over the draws (Rao-Blackwellization) and difference it on `cells`
+    cells, uniform in log s over the draws' 0.05%-99.95% quantiles. Note that each draw still
+    adds a narrow spike where its σ_j reaches the floor of s_j, so the curve is smooth only with
+    many draws (e.g. 200,000) on coarse cells (e.g. 100).
+    """
+    from scipy.stats import expon, halfnorm, t as student_t
+    from metabeta.utils.constants import STUDENT_DF
+
+    # the prior CDF of σ_j at x >= 0, in the order of SIGMA_FAMILIES
+    prior_cdf = (
+        lambda x: halfnorm.cdf(x, scale=tau),
+        lambda x: 2 * student_t.cdf(x, df=STUDENT_DF, scale=tau) - 1,
+        lambda x: expon.cdf(x, scale=tau),
+    )[family]
+    a = A[j, j] ** 2
+    u = A[j] * sigma  # (n, q)
+    u[:, j] = 0.0
+    b = A[j, j] * np.einsum('nk,nk->n', corr[:, j], u)  # (n,)
+    c = np.einsum('nk,nkl,nl->n', u, corr, u)  # (n,)
+    m = np.maximum(c - b**2 / a, 0.0)  # (n,) the floor of s_j² over σ_j
+    s = np.sqrt(a * sigma[:, j] ** 2 + 2 * b * sigma[:, j] + c)  # (n,)
+    edges = np.exp(np.linspace(*np.log(np.quantile(s, [0.0005, 0.9995])), cells + 1))
+    cdf = np.zeros(cells + 1)
+    # chunks of draws keep the (draws, edges) arrays near a million entries
+    for rows in np.array_split(np.arange(len(s)), max(1, len(s) * len(edges) // 2**20)):
+        half_width = np.sqrt(np.maximum(edges**2 - m[rows, None], 0.0) / a)  # (r, e)
+        center = -b[rows, None] / a  # (r, 1)
+        lo = np.maximum(center - half_width, 0.0)
+        hi = np.maximum(center + half_width, 0.0)
+        cdf += (prior_cdf(hi) - prior_cdf(lo)).sum(axis=0)
+    cdf /= len(s)
+    return np.sqrt(edges[1:] * edges[:-1]), np.diff(cdf) / np.diff(edges)
+
+
+def _corr_kde_pdf(draws: np.ndarray, n_grid: int) -> tuple[np.ndarray, np.ndarray]:
+    """Density of Monte Carlo draws of a correlation on (-1, 1).
+
+    The Gaussian KDE runs on the unbounded scale z = atanh x, so mass piled at a bound is
+    resolved, and maps back with the Jacobian dz/dx; the grid is uniform in z over the draws'
     0.05%-99.95% quantiles."""
     from scipy.stats import gaussian_kde
 
-    to_z, from_z, dz_dx = {
-        'positive': (np.log, np.exp, lambda x: 1 / x),
-        'unit': (np.arctanh, np.tanh, lambda x: 1 / (1 - x**2)),
-    }[support]
-    z = to_z(draws)
+    z = np.arctanh(draws)
     zg = np.linspace(*np.quantile(z, [0.0005, 0.9995]), n_grid)
-    xg = from_z(zg)
-    return xg, gaussian_kde(z)(zg) * dz_dx(xg)
+    xg = np.tanh(zg)
+    return xg, gaussian_kde(z)(zg) / (1 - xg**2)
 
 
 def dict_mean(td: dict[str, torch.Tensor]) -> float:
