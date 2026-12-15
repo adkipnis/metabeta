@@ -5,7 +5,8 @@
 # The data and the population-level terms of a fit (emmeans' recover_data generic).
 #' @exportS3Method emmeans::recover_data
 recover_data.metabetafit <- function(object, data = NULL, ...) {
-  needs_api_predict()
+  trms <- stats::delete.response(population_terms(object$formula$formula))
+  emmeans::recover_data(call("brm"), trms, NULL, data = data %||% object$data, ...)
 }
 
 # Posterior draws of the linear predictor (or, with `epred = TRUE`, of the expected
