@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import stats
+from scipy import special, stats
 import torch
 
 from metabeta.datasets.preprocessor import DataPreprocessor
@@ -2547,3 +2547,222 @@ def test_sample_documents_priors_in_the_data_units_and_where_they_apply():
     assert 'the response at the means with dummies at 0' in doc
     assert 'the slope at the mean of ``b``' in doc
     assert "the random intercept's SD and the correlations hold at the means" in doc
+
+
+# ----------------------------------------------------------------------------------------
+# Predictions and log-likelihood
+# ----------------------------------------------------------------------------------------
+
+
+def _shuffled(df: pd.DataFrame) -> pd.DataFrame:
+    """The rows out of group order, as a user's data may come."""
+    return df.sample(frac=1.0, random_state=0)
+
+
+def _originalPredictor(api: Api, result, df: pd.DataFrame, group: str) -> np.ndarray:
+    """(S, n) linear predictors of df's rows from the raw columns and the draws in the data's
+    units: the fixed effects plus, per row, its group's deviation on each random term."""
+    names, terms = result.param_names['ffx'], result.param_names['sigma_rfx']
+    draws = api.posteriorDraws(result)
+    coef = api.groupDraws(result)
+    X = np.column_stack([_rawColumn(df, name) for name in names])  # (n, d)
+    Z = np.column_stack([_rawColumn(df, term) for term in terms])  # (n, q)
+    linear = X @ draws[names].to_numpy(dtype=float).T  # (n, S)
+    for label in result.group_names:
+        rows = (df[group] == label).to_numpy()
+        deviation = coef[label][terms].to_numpy(dtype=float) - draws[terms].to_numpy(dtype=float)
+        linear[rows] += Z[rows] @ deviation.T
+    return linear.T
+
+
+def test_linear_predictor_is_the_raw_design_times_the_draws_plus_the_group_effects(api: Api):
+    df = _shuffled(_interactionStudy())
+    # the random slope on Days puts it first in the model's layout, before Dose
+    result = api.sample(df, formula='Reaction ~ Dose*Days + (1 + Days | Subject)', n_samples=64)
+
+    linear = api.predict(result, kind='linear')
+
+    assert list(linear.columns) == list(df.index)
+    np.testing.assert_allclose(
+        linear.to_numpy(), _originalPredictor(api, result, df, 'Subject'), rtol=1e-4
+    )
+
+
+@pytest.fixture(scope='module')
+def bernoulli_api(tmp_path_factory: pytest.TempPathFactory) -> Api:
+    path: Path = tmp_path_factory.mktemp('api-bernoulli') / 'joint.pt'
+    torch.manual_seed(0)
+    _write_tiny_approximator_checkpoint(
+        path, max_d=4, max_q=2, likelihood_family=1, analytical_refinement='light'
+    )
+    return Api(path, warmup=False)
+
+
+# each family's checkpoint and response, with a random slope
+_FAMILY_FITS = {
+    'gaussian': ('api', 'Reaction ~ Days + (1 + Days | Subject)'),
+    'bernoulli': ('bernoulli_api', 'Slow ~ Days + (1 + Days | Subject)'),
+    'poisson': ('poisson_api', 'Count ~ Days + (1 + Days | Subject)'),
+}
+
+
+def _familyFit(request: pytest.FixtureRequest, family: str) -> tuple[Api, object, pd.DataFrame]:
+    """A family's fit of sleepstudy with a binary Slow and a Count, rows out of group order."""
+    df = _sleepstudy()
+    rng = np.random.default_rng(1)
+    df['Slow'] = (df['Reaction'] > df['Reaction'].median()).astype(float)
+    df['Count'] = rng.poisson(np.exp(0.5 + 0.1 * df['Days']))
+    df = _shuffled(df)
+    name, formula = _FAMILY_FITS[family]
+    api = request.getfixturevalue(name)
+    return api, api.sample(df, formula=formula, n_samples=64, seed=0), df
+
+
+@pytest.mark.parametrize(
+    ('family', 'inverse_link'),
+    [('gaussian', lambda eta: eta), ('bernoulli', special.expit), ('poisson', np.exp)],
+)
+def test_mean_is_the_inverse_link_of_the_linear_predictor(
+    request: pytest.FixtureRequest, family: str, inverse_link
+):
+    api, result, _ = _familyFit(request, family)
+
+    linear = api.predict(result, kind='linear')
+    mean = api.predict(result, kind='mean')
+
+    np.testing.assert_allclose(mean.to_numpy(), inverse_link(linear.to_numpy()), rtol=1e-5)
+
+
+@pytest.mark.parametrize('family', ['gaussian', 'bernoulli', 'poisson'])
+def test_response_draws_from_the_family_at_the_mean_under_the_seed(
+    request: pytest.FixtureRequest, family: str
+):
+    api, result, _ = _familyFit(request, family)
+
+    response = api.predict(result, seed=1)
+
+    assert response.equals(api.predict(result, seed=1))
+    assert not response.equals(api.predict(result, seed=2))
+    mean = api.predict(result, kind='mean').to_numpy()
+    sd = {
+        'gaussian': lambda: api.posteriorDraws(result)[['σ_Residual']].to_numpy(),
+        'bernoulli': lambda: np.sqrt(mean * (1 - mean)),
+        'poisson': lambda: np.sqrt(mean),
+    }[family]()
+    z = (response.to_numpy() - mean) / sd  # (S, n)
+    assert abs(z.mean()) < 0.05 and abs(z.std() - 1) < 0.1
+    if family != 'gaussian':
+        assert np.isin(response.to_numpy(), np.arange(2 if family == 'bernoulli' else 1000)).all()
+
+
+@pytest.mark.parametrize('family', ['gaussian', 'bernoulli', 'poisson'])
+def test_logLik_is_the_family_log_density_at_the_response_in_its_units(
+    request: pytest.FixtureRequest, family: str
+):
+    api, result, df = _familyFit(request, family)
+    y = df[_FAMILY_FITS[family][1].split(' ~')[0]].to_numpy(dtype=float)  # (n,)
+
+    log_lik = api.logLik(result)
+
+    mean = api.predict(result, kind='mean').to_numpy()
+    expected = {
+        'gaussian': lambda: stats.norm.logpdf(
+            y, mean, api.posteriorDraws(result)[['σ_Residual']].to_numpy()
+        ),
+        'bernoulli': lambda: stats.bernoulli.logpmf(y, mean),
+        'poisson': lambda: stats.poisson.logpmf(y, mean),
+    }[family]()
+    assert list(log_lik.columns) == list(df.index)
+    np.testing.assert_allclose(log_lik.to_numpy(), expected, rtol=1e-4, atol=1e-5)
+
+
+def test_new_rows_give_what_the_same_rows_give_within_the_fitted_data(wide_api: Api):
+    df = _shuffled(_interactionStudy())
+    result = wide_api.sample(
+        df, formula='Reaction ~ Dose*Days + Diet + (1 + Days | Subject)', n_samples=64
+    )
+    # a subset in another order and without one subject, so its group codes are not the fit's
+    new = df[df['Subject'] != 's0'].sample(n=30, random_state=1)
+
+    for call in (functools.partial(wide_api.predict, kind='linear'), wide_api.logLik):
+        values = call(result, new)
+
+        assert list(values.columns) == list(new.index)
+        np.testing.assert_allclose(values.to_numpy(), call(result)[new.index].to_numpy(), rtol=1e-5)
+
+
+def test_a_new_group_draws_its_effects_and_random_false_drops_every_groups(api: Api):
+    df = _shuffled(_sleepstudy())
+    result = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', n_samples=256, seed=0)
+    new = df[df['Subject'] == 's0'].assign(Subject='new')
+
+    linear = api.predict(result, new, kind='linear', seed=0).to_numpy()  # (S, n_new)
+    fixed = api.predict(result, new, kind='linear', random=False).to_numpy()
+
+    # one draw of the new group's intercept per posterior draw, from N(0, σ²) of that draw
+    effect = linear - fixed
+    np.testing.assert_allclose(effect, effect[:, :1].repeat(effect.shape[1], 1), atol=1e-3)
+    z = effect[:, 0] / api.posteriorDraws(result)['σ_Intercept'].to_numpy()
+    assert abs(np.mean(z**2) - 1) < 0.35
+    draws = api.posteriorDraws(result)[['Intercept', 'Days']].to_numpy(dtype=float)
+    np.testing.assert_allclose(
+        api.predict(result, kind='linear', random=False).to_numpy(),
+        draws @ np.column_stack([np.ones(len(df)), df['Days']]).T,
+        rtol=1e-4,
+    )
+
+
+def test_a_level_the_fit_did_not_see_raises_naming_it(wide_api: Api):
+    df = _interactionStudy()
+    result = wide_api.sample(df, formula='Reaction ~ Days + Diet + (1 | Subject)', n_samples=8)
+
+    with pytest.raises(ValueError, match=r"level\(s\) the fit did not see: \['extreme'\]"):
+        wide_api.predict(result, df.head(3).assign(Diet=['none', 'extreme', 'low']))
+
+
+@pytest.mark.parametrize(
+    'drop', [lambda df: df.drop(columns='Reaction'), lambda df: df.assign(Reaction=np.nan)]
+)
+def test_logLik_without_the_response_raises(api: Api, drop):
+    df = _sleepstudy()
+    result = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', n_samples=8)
+
+    with pytest.raises(ValueError, match='logLik needs the response Reaction in every row'):
+        api.logLik(result, drop(df.head(5)))
+
+
+def test_a_missing_value_in_new_rows_takes_its_groups_fitted_median(api: Api):
+    df = _sleepstudy()
+    df['Dose'] = df['Subject'].str[1:].astype(float) + np.random.default_rng(2).normal(0, 0.1, 120)
+    df.loc[55, 'Dose'] = np.nan  # subject s5
+    result = api.sample(df, formula='Reaction ~ Days + Dose + (1 | Subject)', n_samples=8)
+    # without s0, the new rows' group codes are not the fit's
+    new = df[df['Subject'] != 's0']
+
+    np.testing.assert_allclose(
+        api.predict(result, new, kind='linear')[55],
+        api.predict(result, kind='linear')[55],
+        rtol=1e-5,
+    )
+
+
+def test_a_result_of_a_batch_scores_its_own_rows_and_refuses_new_data(api: Api):
+    df = _sleepstudy()
+    batch = api.prepareData(df, formula='Reaction ~ Days + (1 | Subject)')
+    result = api.sample(batch, n_samples=8)
+
+    assert api.predict(result).shape == (8, len(df))
+    assert api.logLik(result).shape == (8, len(df))
+    with pytest.raises(ValueError, match='new data need a result of a DataFrame call'):
+        api.predict(result, df)
+
+
+def test_predict_and_logLik_document_the_kinds_new_groups_and_units():
+    predict = ' '.join(inspect.getdoc(Api.predict).split())
+    log_lik = ' '.join(inspect.getdoc(Api.logLik).split())
+
+    assert all(f"``'{kind}'``" in predict for kind in ('linear', 'mean', 'response'))
+    for doc in (predict, log_lik):
+        assert 'a group the fit did not see draws its effects from N(0, Σ)' in doc
+        assert "in the data's units" in doc
+    assert '-log s_y' in log_lik
