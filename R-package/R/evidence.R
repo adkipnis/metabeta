@@ -53,13 +53,7 @@ bridge_sampler.metabetafit <- function(samples, ...) {
   evidence <- mb$evidence
   if (is.null(evidence)) {
     # the same call as the fit, so the same draws, with the evidence pass
-    model <- mb$model
-    evidence <- tryCatch(
-      python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
-        refine = samples$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
-        evidence = TRUE, seed = mb$seed),
-      error = explain_python_error
-    )$evidence
+    evidence <- sample_fit(samples, n_samples, evidence = TRUE)$evidence
   }
   k <- max(evidence$psis_k, evidence$pool_psis_k, na.rm = TRUE)
   if (!is.finite(k) || k > 0.7) {
