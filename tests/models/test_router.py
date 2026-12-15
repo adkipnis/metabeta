@@ -10,7 +10,7 @@ import torch
 from metabeta.models.api import MetaBeta
 from metabeta.posthoc.metropolis import LocalMoves
 from metabeta.utils.dataloader import Dataloader
-from metabeta.utils.api import joinCheckpoints
+from metabeta.utils.api import join_checkpoints
 
 
 def _write_checkpoint(path: Path, *, max_d: int, max_q: int, seed: int) -> None:
@@ -67,7 +67,7 @@ def test_join_checkpoints_writes_weights_only_joint_payload(tmp_path: Path):
     _write_checkpoint(small_path, max_d=4, max_q=2, seed=1)
     _write_checkpoint(medium_path, max_d=8, max_q=3, seed=1)
 
-    output_path = joinCheckpoints(
+    output_path = join_checkpoints(
         {'small': small_path, 'medium': medium_path},
         tmp_path / 'joint.pt',
     )
@@ -99,7 +99,7 @@ def test_join_checkpoints_resolves_directory_prefixes(tmp_path: Path):
     _write_checkpoint(small_dir / 'best.pt', max_d=4, max_q=2, seed=1)
     _write_checkpoint(medium_dir / 'latest.pt', max_d=8, max_q=3, seed=1)
 
-    output_path = joinCheckpoints(
+    output_path = join_checkpoints(
         [small_dir, medium_dir],
         tmp_path / 'joint.pt',
         ids=['small', 'medium'],
@@ -119,7 +119,7 @@ def test_join_checkpoints_uses_default_name_in_output_directory(tmp_path: Path):
     _write_checkpoint(small_path, max_d=4, max_q=2, seed=1)
     _write_checkpoint(medium_path, max_d=8, max_q=3, seed=1)
 
-    output_path = joinCheckpoints(
+    output_path = join_checkpoints(
         {'small': small_path, 'medium': medium_path},
         tmp_path,
     )
@@ -133,7 +133,7 @@ def test_join_checkpoints_rejects_missing_model_state(tmp_path: Path):
     torch.save({'optimizer_state': {}}, checkpoint_path)
 
     with pytest.raises(KeyError, match='model_state'):
-        joinCheckpoints({'bad': checkpoint_path}, tmp_path / 'joint.pt')
+        join_checkpoints({'bad': checkpoint_path}, tmp_path / 'joint.pt')
 
 
 def _write_joint_checkpoint(path: Path) -> None:
@@ -333,10 +333,10 @@ def test_router_selects_smallest_compatible_submodel(tmp_path: Path):
     _write_joint_checkpoint(joint_path)
     router = MetaBeta(joint_path, warmup=False)
 
-    routes, _ = router._routeBatch(_batch(d=4, q=2))
+    routes, _ = router._route_batch(_batch(d=4, q=2))
     assert routes == ['small']
 
-    routes, _ = router._routeBatch(_batch(d=5, q=3))
+    routes, _ = router._route_batch(_batch(d=5, q=3))
     assert routes == ['medium']
 
 
@@ -346,7 +346,7 @@ def test_router_rejects_dataset_outside_training_dimensions(tmp_path: Path):
     router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match=r'9 fixed effects \(supported: 1 to 8\)'):
-        router._routeBatch(_batch(d=9, q=3))
+        router._route_batch(_batch(d=9, q=3))
 
 
 def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_path: Path):
@@ -355,7 +355,7 @@ def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_pa
     router = MetaBeta(joint_path, warmup=False)
 
     # 250 groups: beyond small's max_m but within medium's, so medium takes it unflagged
-    routes, validation = router._routeBatch(_batch(d=5, q=3, m=250))
+    routes, validation = router._route_batch(_batch(d=5, q=3, m=250))
     assert routes == ['medium']
     assert validation[0]['size_outside'] == ''
     assert validation[0]['failures_by_submodel'] == {
@@ -363,14 +363,14 @@ def test_router_takes_a_dataset_larger_than_every_submodel_was_trained_on(tmp_pa
     }
 
     # beyond every submodel's max_m and max_n_total: the smallest that fits otherwise takes it
-    routes, validation = router._routeBatch(_batch(d=4, q=2, m=400))
+    routes, validation = router._route_batch(_batch(d=4, q=2, m=400))
     assert routes == ['small']
     assert validation[0]['size_outside'] == 'm=400 > max_m=200; n=4000 > max_n_total=3000'
     assert 'small' not in validation[0]['failures_by_submodel']
 
     # a size excess does not lift the hard limits
     with pytest.raises(ValueError, match=r'9 fixed effects \(supported: 1 to 8\)$'):
-        router._routeBatch(_batch(d=9, q=3, m=400))
+        router._route_batch(_batch(d=9, q=3, m=400))
 
 
 def test_router_names_the_failing_row_of_a_batch_of_several_datasets(tmp_path: Path):
@@ -383,7 +383,7 @@ def test_router_names_the_failing_row_of_a_batch_of_several_datasets(tmp_path: P
     batch['mask_n'] = torch.arange(10) < batch['ns'][..., None]  # (2, m, n_i)
 
     with pytest.raises(ValueError, match=r'^dataset 1 is outside .* 3 rows per group'):
-        router._routeBatch(batch)
+        router._route_batch(batch)
 
 
 def test_router_checks_between_and_within_group_degrees_of_freedom(tmp_path: Path):
@@ -392,11 +392,11 @@ def test_router_checks_between_and_within_group_degrees_of_freedom(tmp_path: Pat
     router = MetaBeta(joint_path, warmup=False)
 
     with pytest.raises(ValueError, match='min_bg_df'):
-        router._routeBatch(_batch(d=4, q=2, m=6, n_i=10))
+        router._route_batch(_batch(d=4, q=2, m=6, n_i=10))
 
     # min_n = 5 binds before q + min_within_df = 4, so the error names the rows per group
     with pytest.raises(ValueError, match=r'3 rows per group \(supported: 5 to 250\)'):
-        router._routeBatch(_batch(d=4, q=2, m=12, n_i=3))
+        router._route_batch(_batch(d=4, q=2, m=12, n_i=3))
 
 
 def test_router_prepares_preprocessed_numpy_dict_with_formula_and_default_priors(
@@ -508,7 +508,7 @@ def test_router_expands_multiple_named_term_priors_per_dataset(
     assert torch.equal(batch['_router_prior_index'], torch.tensor([0, 1]))
     assert batch['_router_prior_name'] == ['weak', 'tight']
 
-    _, validation = router._routeBatch(batch)
+    _, validation = router._route_batch(batch)
     assert [row['prior_name'] for row in validation] == ['weak', 'tight']
     assert [row['prior_index'] for row in validation] == [0, 1]
 
@@ -708,7 +708,7 @@ def test_router_rejects_tabular_input_without_preprocessor_or_fit_flag(
 
 
 def _full_batch(*, d: int, q: int, m: int = 12, n_i: int = 10, family: int = 1):
-    """Like _batch but includes all keys required by _validateBatchFormat."""
+    """Like _batch but includes all keys required by _validate_batch_format."""
     b = _batch(d=d, q=q, m=m, n_i=n_i, family=family)
     max_d, max_q = b['X'].shape[-1], b['Z'].shape[-1]
     b['nu_ffx'] = torch.zeros(1, max_d)
@@ -740,7 +740,7 @@ def test_router_validates_mask_d_width(tmp_path: Path):
     bad['mask_d'] = bad['mask_d'][..., :3]  # wrong width (3 instead of 8)
 
     with pytest.raises(ValueError, match='mask_d width'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_mask_q_width(tmp_path: Path):
@@ -752,7 +752,7 @@ def test_router_validates_mask_q_width(tmp_path: Path):
     bad['mask_q'] = bad['mask_q'][..., :2]  # wrong width (2 instead of 3)
 
     with pytest.raises(ValueError, match='mask_q width'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_mask_m_active_count(tmp_path: Path):
@@ -768,7 +768,7 @@ def test_router_validates_mask_m_active_count(tmp_path: Path):
     bad['mask_m'] = mask_m
 
     with pytest.raises(ValueError, match='mask_m active count'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_stats_beta_est_dim(tmp_path: Path):
@@ -780,7 +780,7 @@ def test_router_validates_stats_beta_est_dim(tmp_path: Path):
     bad['stats'] = {'beta_est': torch.zeros(1, 6)}  # wrong d (6 instead of 8)
 
     with pytest.raises(ValueError, match='stats.beta_est'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_stats_sigma_rfx_est_dim(tmp_path: Path):
@@ -792,7 +792,7 @@ def test_router_validates_stats_sigma_rfx_est_dim(tmp_path: Path):
     bad['stats'] = {'sigma_rfx_est': torch.zeros(1, 5)}  # wrong q (5 instead of 3)
 
     with pytest.raises(ValueError, match='stats.sigma_rfx_est'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 # ---------------------------------------------------------------------------
@@ -876,7 +876,7 @@ def test_router_validates_active_group_ns_positive(tmp_path: Path):
     bad['n'] = bad['ns'][bad['mask_m']].sum().unsqueeze(0)
 
     with pytest.raises(ValueError, match='active groups must have ns > 0'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_inactive_group_ns_zero(tmp_path: Path):
@@ -919,7 +919,7 @@ def test_router_validates_inactive_group_ns_zero(tmp_path: Path):
     }
 
     with pytest.raises(ValueError, match='inactive groups must have ns == 0'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_mask_mq_agreement(tmp_path: Path):
@@ -933,7 +933,7 @@ def test_router_validates_mask_mq_agreement(tmp_path: Path):
     bad['mask_mq'][0, 0, 0] = not bad['mask_mq'][0, 0, 0].item()
 
     with pytest.raises(ValueError, match='mask_mq must equal'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_validates_stats_non_finite(tmp_path: Path):
@@ -945,7 +945,7 @@ def test_router_validates_stats_non_finite(tmp_path: Path):
     bad['stats'] = {'beta_est': torch.full((1, 8), float('nan'))}
 
     with pytest.raises(ValueError, match='stats.beta_est contains non-finite'):
-        router._validateBatchFormat(bad)
+        router._validate_batch_format(bad)
 
 
 def test_router_warns_unstandardized_continuous_y(tmp_path: Path):
@@ -959,7 +959,7 @@ def test_router_warns_unstandardized_continuous_y(tmp_path: Path):
     # y with large mean -> unstandardized
     bad['y'] = bad['y'] + 100.0
 
-    ((category, message),) = router._validateBatchFormat(bad)
+    ((category, message),) = router._validate_batch_format(bad)
     assert category is RuntimeWarning and 'unstandardized' in message
 
 
@@ -1290,7 +1290,7 @@ def test_estimate_without_local_seeds_rfx_from_analytical_estimate(tmp_path: Pat
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
     model = MetaBeta(joint_path, warmup=False).model('tiny')
     batch = _glmm_batch(d=4, q=2)
-    stats = model._dataStatistics(batch)
+    stats = model._data_statistics(batch)
 
     def _no_local(*args, **kwargs):
         raise AssertionError('the local posterior must not be sampled')
@@ -1358,7 +1358,7 @@ def test_router_evidence_is_opt_in_and_flags_k_hat(tmp_path: Path):
     _write_tiny_approximator_checkpoint(joint_path, max_d=4, max_q=2, analytical_refinement='light')
     router = MetaBeta(joint_path, warmup=False)
     batch = _glmm_batch(d=4, q=2)
-    with mock.patch.object(api_module, 'tEvidence', wraps=api_module.tEvidence) as t_evidence:
+    with mock.patch.object(api_module, 't_evidence', wraps=api_module.t_evidence) as t_evidence:
         assert router.sample(batch, n_samples=64).evidence is None
         t_evidence.assert_not_called()  # no t fit unless asked for
         ev = router.sample(batch, n_samples=64, evidence=True).evidence
@@ -1389,13 +1389,13 @@ def test_router_evidence_flags_the_flow_pool_k_hat(tmp_path: Path):
     assert ev['pool_psis_k'] is None
 
     # a pool k-hat above the threshold flags the evidence however good the t pass looks
-    def badPool(log_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def bad_pool(log_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return log_w, np.full(log_w.shape[:-1], 2.0)
 
     t_ok = {'log_ev': np.zeros(1), 'k': np.zeros(1), 'eff': np.ones(1)}
     with (
-        mock.patch.object(metropolis_module, 'psislw', badPool),
-        mock.patch.object(api_module, 'tEvidence', return_value=t_ok),
+        mock.patch.object(metropolis_module, 'psislw', bad_pool),
+        mock.patch.object(api_module, 't_evidence', return_value=t_ok),
         pytest.warns(UserWarning, match=r'Evidence reliability .* = 2\.00 > 0\.7\)'),
     ):
         ev = router.sample(batch, n_samples=64, evidence=True).evidence

@@ -8,10 +8,10 @@ from metabeta.simulation.emulator import (
     PATHS,
     TEST_PATHS,
     _Y_TYPE_FAMILIES,
-    _loadMeta,
-    getDatabase,
-    getTestDatabase,
-    loadDataset,
+    _load_meta,
+    get_database,
+    get_test_database,
+    load_dataset,
 )
 
 
@@ -35,62 +35,62 @@ def isolated_caches():
 
 
 # ---------------------------------------------------------------------------
-# _loadMeta
+# _load_meta
 # ---------------------------------------------------------------------------
 
 
-def test_loadMeta_excludes_large_arrays():
+def test_load_meta_excludes_large_arrays():
     path = TEST_PATHS[0]
-    meta = _loadMeta(path)
+    meta = _load_meta(path)
     assert 'X' not in meta
     assert 'y' not in meta
     assert 'groups' not in meta
 
 
-def test_loadMeta_includes_scalar_fields():
+def test_load_meta_includes_scalar_fields():
     path = TEST_PATHS[0]
-    meta = _loadMeta(path)
+    meta = _load_meta(path)
     assert 'd' in meta
     assert 'n' in meta
     assert meta['source'] == path
 
 
-def test_loadMeta_grouped_has_m_and_ns():
+def test_load_meta_grouped_has_m_and_ns():
     # test/ partition only contains grouped datasets
     path = TEST_PATHS[0]
-    meta = _loadMeta(path)
+    meta = _load_meta(path)
     assert 'm' in meta
     assert 'ns' in meta
 
 
-def test_loadMeta_y_families_from_y_type():
+def test_load_meta_y_families_from_y_type():
     path = TEST_PATHS[0]
-    meta = _loadMeta(path)
+    meta = _load_meta(path)
     y_type = meta.get('y_type', '')
     expected = _Y_TYPE_FAMILIES.get(str(y_type), set())
     assert meta['y_families'] == expected
 
 
-def test_loadMeta_validation_no_groups():
+def test_load_meta_validation_no_groups():
     from metabeta.simulation.emulator import VAL_PATHS
 
     # find a non-grouped validation file
     non_grouped = [p for p in VAL_PATHS if '__grp_' not in p.stem]
     if not non_grouped:
         pytest.skip('no non-grouped validation datasets present')
-    meta = _loadMeta(non_grouped[0])
+    meta = _load_meta(non_grouped[0])
     assert 'm' not in meta
     assert 'ns' not in meta
     assert 'groups' not in meta
 
 
 # ---------------------------------------------------------------------------
-# getDatabase / getTestDatabase - metadata only until dataset selected
+# get_database / get_test_database - metadata only until dataset selected
 # ---------------------------------------------------------------------------
 
 
-def test_getDatabase_returns_metadata_only():
-    db = getDatabase()
+def test_get_database_returns_metadata_only():
+    db = get_database()
     assert isinstance(db, list)
     assert len(db) == len(PATHS)
     for meta in db:
@@ -98,48 +98,48 @@ def test_getDatabase_returns_metadata_only():
         assert 'y' not in meta
 
 
-def test_getTestDatabase_returns_metadata_only():
-    db = getTestDatabase()
+def test_get_test_database_returns_metadata_only():
+    db = get_test_database()
     assert len(db) == len(TEST_PATHS)
     for meta in db:
         assert 'X' not in meta
 
 
-def test_getDatabase_cache_is_populated_but_data_cache_empty():
-    getDatabase()
+def test_get_database_cache_is_populated_but_data_cache_empty():
+    get_database()
     assert emu_mod._META_DB is not None
     assert len(emu_mod._DATA_CACHE) == 0, 'full datasets should not be loaded yet'
 
 
 # ---------------------------------------------------------------------------
-# loadDataset - on-demand, cached
+# load_dataset - on-demand, cached
 # ---------------------------------------------------------------------------
 
 
-def test_loadDataset_returns_full_arrays():
+def test_load_dataset_returns_full_arrays():
     path = TEST_PATHS[0]
-    ds = loadDataset(path)
+    ds = load_dataset(path)
     assert 'X' in ds
     assert 'y' in ds
     assert 'groups' in ds
 
 
-def test_loadDataset_populates_data_cache():
+def test_load_dataset_populates_data_cache():
     assert len(emu_mod._DATA_CACHE) == 0
     path = TEST_PATHS[0]
-    loadDataset(path)
+    load_dataset(path)
     assert path in emu_mod._DATA_CACHE
 
 
-def test_loadDataset_only_loads_selected():
-    loadDataset(TEST_PATHS[0])
+def test_load_dataset_only_loads_selected():
+    load_dataset(TEST_PATHS[0])
     assert len(emu_mod._DATA_CACHE) == 1, 'only one dataset should be in cache'
 
 
-def test_loadDataset_cache_returns_same_object():
+def test_load_dataset_cache_returns_same_object():
     path = TEST_PATHS[0]
-    ds1 = loadDataset(path)
-    ds2 = loadDataset(path)
+    ds1 = load_dataset(path)
+    ds2 = load_dataset(path)
     assert ds1 is ds2
 
 
@@ -155,9 +155,9 @@ def rng():
 
 @pytest.fixture
 def ns_small(rng):
-    from metabeta.utils.sampling import sampleCounts
+    from metabeta.utils.sampling import sample_counts
 
-    return sampleCounts(rng, 50, 4)
+    return sample_counts(rng, 50, 4)
 
 
 def test_emulator_sample_specific_source(rng, ns_small):

@@ -1,8 +1,8 @@
 import numpy as np
 import torch
 
-from metabeta.evaluation.point import getCorrelation
-from metabeta.utils.regularization import corrToLower
+from metabeta.evaluation.point import get_correlation
+from metabeta.utils.regularization import corr_to_lower
 
 
 def test_get_correlation_corr_rfx_uses_active_q_count_not_fixed_slot() -> None:
@@ -37,9 +37,9 @@ def test_get_correlation_corr_rfx_uses_active_q_count_not_fixed_slot() -> None:
         'mask_mq': mask_q.unsqueeze(-2),
         'corr_rfx': torch.as_tensor(np.stack(corr_true), dtype=torch.float32),
     }
-    locs = {'corr_rfx': corrToLower(torch.as_tensor(np.stack(corr_est), dtype=torch.float32))}
+    locs = {'corr_rfx': corr_to_lower(torch.as_tensor(np.stack(corr_est), dtype=torch.float32))}
 
-    out = getCorrelation(locs, data)
+    out = get_correlation(locs, data)
     active_pair_idx = [1, 6, 8]
 
     assert out['corr_rfx'].shape == (q_max * (q_max - 1) // 2,)

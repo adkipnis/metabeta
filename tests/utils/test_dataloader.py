@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from metabeta.utils.dataloader import Collection, Dataloader, chunkRows
-from metabeta.utils.fits import saveFits
+from metabeta.utils.dataloader import Collection, Dataloader, chunk_rows
+from metabeta.utils.fits import save_fits
 
 
 @pytest.fixture(scope='session')
@@ -81,7 +81,7 @@ def dataset_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
         'laplace_duration': np.ones(n_datasets, dtype=np.float32),
         'laplace_failed': np.zeros(n_datasets, dtype=bool),
     }
-    saveFits(path, 'laplace', laplace)
+    save_fits(path, 'laplace', laplace)
     return path
 
 
@@ -125,7 +125,7 @@ def test_getitem_shapes_and_permutations(dataset_path: Path):
     assert np.array_equal(np.sort(ds['dperm']), np.arange(d_max))
     assert np.array_equal(np.sort(ds['qperm']), np.arange(q_max))
 
-    # intercept fixed (assumed by your samplePermutation)
+    # intercept fixed (assumed by your sample_permutation)
     assert int(ds['dperm'][0]) == 0
     assert int(ds['qperm'][0]) == 0
 
@@ -166,7 +166,7 @@ def test_dataloader_wrapper_shapes_and_dtypes(dataset_path: Path):
 
 def test_full_batch_exposes_original_dataset_indices(dataset_path: Path):
     dl = Dataloader(dataset_path, batch_size=3, sortish=False)
-    batch = dl.fullBatch()
+    batch = dl.full_batch()
 
     torch.testing.assert_close(batch['_idx'], torch.arange(len(dl.dataset)))
 
@@ -309,10 +309,10 @@ def test_collection_rejects_too_small_overrides(dataset_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# trimBatchPadding / Proposal.resizeGroups
+# trim_batch_padding / Proposal.resize_groups
 
 
-def _paddedBatch():
+def _padded_batch():
     """Two datasets (m=2/ns=[3,2] and m=3/ns=[4,1,2]) collated with split-wide padding
     (m_pad=6, n_pad=9) - i.e. what slicing a larger collation leaves behind."""
     import torch
@@ -344,10 +344,10 @@ def _paddedBatch():
 
 
 def test_trim_batch_padding_shrinks_to_own_maxima():
-    from metabeta.utils.dataloader import trimBatchPadding
+    from metabeta.utils.dataloader import trim_batch_padding
 
-    batch = _paddedBatch()
-    out = trimBatchPadding(batch)
+    batch = _padded_batch()
+    out = trim_batch_padding(batch)
     assert out['X'].shape == (2, 3, 4, 3)
     assert out['Z'].shape == (2, 3, 4, 2)
     assert out['y'].shape == (2, 3, 4)
@@ -363,21 +363,21 @@ def test_trim_batch_padding_shrinks_to_own_maxima():
     assert torch.equal(out['X'], batch['X'][:, :3, :4])
     assert torch.equal(out['nuts_rfx'], batch['nuts_rfx'][:, :3])
     # already-tight batches pass through
-    assert trimBatchPadding(out) is out
+    assert trim_batch_padding(out) is out
 
 
 def test_trim_batch_padding_refuses_nonzero_padding():
     import pytest
 
-    from metabeta.utils.dataloader import trimBatchPadding
+    from metabeta.utils.dataloader import trim_batch_padding
 
-    batch = _paddedBatch()
+    batch = _padded_batch()
     batch['rfx'][0, 5, 0] = 1.0  # a "padding" group that holds data
     with pytest.raises(ValueError):
-        trimBatchPadding(batch)
+        trim_batch_padding(batch)
 
 
-def _ownPaddingBatch(ns: list[int], s: int, q: int = 2) -> dict:
+def _own_padding_batch(ns: list[int], s: int, q: int = 2) -> dict:
     """One dataset with groups of sizes `ns`, collated at its own padding, with a NUTS fit of
     `s` draws and analytical stats."""
     m, n = len(ns), max(ns)
@@ -402,26 +402,26 @@ def _ownPaddingBatch(ns: list[int], s: int, q: int = 2) -> dict:
     }
 
 
-def _assertSameBatch(a: dict, b: dict) -> None:
+def _assert_same_batch(a: dict, b: dict) -> None:
     assert a.keys() == b.keys()
     for key in a:
         if isinstance(a[key], dict):
-            _assertSameBatch(a[key], b[key])
+            _assert_same_batch(a[key], b[key])
         else:
             assert torch.equal(a[key], b[key]), key
 
 
 @pytest.mark.parametrize('s', [3, 4], ids=['fewer-draws-than-groups', 'draws-equal-groups'])
 def test_concatenated_batches_slice_and_trim_back_to_each_batch(s: int):
-    from metabeta.utils.dataloader import concatBatches, sliceBatch, trimBatchPadding
+    from metabeta.utils.dataloader import concat_batches, slice_batch, trim_batch_padding
 
     torch.manual_seed(0)
-    parts = [_ownPaddingBatch([4, 2], s), _ownPaddingBatch([1, 3, 2, 2], s)]
+    parts = [_own_padding_batch([4, 2], s), _own_padding_batch([1, 3, 2, 2], s)]
 
-    joined = concatBatches(parts)
+    joined = concat_batches(parts)
 
     for i, part in enumerate(parts):
-        _assertSameBatch(trimBatchPadding(sliceBatch(joined, i, i + 1)), part)
+        _assert_same_batch(trim_batch_padding(slice_batch(joined, i, i + 1)), part)
 
 
 def test_proposal_resize_groups_round_trip():
@@ -439,26 +439,26 @@ def test_proposal_resize_groups_round_trip():
         },
         has_sigma_eps=False,
     )
-    trimmed = p.resizeGroups(3)
+    trimmed = p.resize_groups(3)
     assert trimmed.samples_l.shape == (b, 3, s, q) and trimmed.log_prob_l.shape == (b, 3, s)
     assert torch.equal(trimmed.samples_g, p.samples_g)
-    padded = trimmed.resizeGroups(m)
+    padded = trimmed.resize_groups(m)
     assert torch.equal(padded.samples_l, samples_l)
-    assert p.resizeGroups(m) is p
+    assert p.resize_groups(m) is p
     # trailing groups are padding for the target batch by construction - dropped even when
     # they hold draws (legacy hybrid caches); the source proposal is untouched
-    dropped = p.resizeGroups(2)
+    dropped = p.resize_groups(2)
     assert dropped.samples_l.shape == (b, 2, s, q)
     assert torch.equal(dropped.samples_l, samples_l[:, :2])
     assert torch.equal(p.samples_l, samples_l)
 
 
-def test_chunkRows_fills_each_chunk_up_to_the_row_cap_or_the_element_budget():
+def test_chunk_rows_fills_each_chunk_up_to_the_row_cap_or_the_element_budget():
     rng = np.random.default_rng(0)
     m, n = rng.integers(1, 60, 200), rng.integers(1, 40, 200)
     draws, max_rows, budget = 10, 16, 20_000  # some rows alone exceed the budget
 
-    chunks = chunkRows(m, n, draws=draws, max_rows=max_rows, max_elements=budget)
+    chunks = chunk_rows(m, n, draws=draws, max_rows=max_rows, max_elements=budget)
 
     def elements(start: int, end: int) -> int:
         return (end - start) * m[start:end].max() * n[start:end].max() * draws

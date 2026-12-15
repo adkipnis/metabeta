@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from metabeta.simulation import Prior, Synthesizer, Emulator, hypersample, simulate, Simulator
-from metabeta.utils.sampling import sampleCounts
+from metabeta.utils.sampling import sample_counts
 
 
 @pytest.fixture(scope='function')
@@ -23,7 +23,7 @@ def dims():
 @pytest.fixture(scope='function')
 def ns(rng, dims):
     n, m, _, _ = dims
-    ns = sampleCounts(rng, n, m)
+    ns = sample_counts(rng, n, m)
     return np.asarray(ns, dtype=int)
 
 
@@ -106,7 +106,7 @@ def test_normal_residual_share_calibration_scales_sigma_and_tau(rng):
     hyperparams['tau_eps'] = np.array(0.1)
     prior = Prior(rng, hyperparams)
     sim = Simulator(rng=rng, prior=prior, design=Synthesizer(rng), ns=np.array([10, 10]))
-    sim._sampleNormalR2Cap = lambda: 0.70  # type: ignore[method-assign]
+    sim._sample_normal_r2_cap = lambda: 0.70  # type: ignore[method-assign]
 
     obs = {
         'X': np.column_stack([np.ones(20), np.linspace(-2.0, 2.0, 20)]),
@@ -120,7 +120,9 @@ def test_normal_residual_share_calibration_scales_sigma_and_tau(rng):
         'rfx': np.zeros((2, 1)),
     }
 
-    calibrated, calibrated_hyper = sim._calibrateNormalResidualShare(params, dict(hyperparams), obs)
+    calibrated, calibrated_hyper = sim._calibrate_normal_residual_share(
+        params, dict(hyperparams), obs
+    )
 
     assert float(calibrated['sigma_eps']) > float(params['sigma_eps'])
     assert float(calibrated_hyper['tau_eps']) > float(hyperparams['tau_eps'])

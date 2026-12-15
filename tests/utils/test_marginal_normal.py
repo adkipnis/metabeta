@@ -1,5 +1,5 @@
-"""Tests for logMarginalLikelihoodNormal (incl. correlated Σ_rfx) and its
-conjugate dual sampleRfxConditionalNormal."""
+"""Tests for log_marginal_likelihood_normal (incl. correlated Σ_rfx) and its
+conjugate dual sample_rfx_conditional_normal."""
 
 import math
 from pathlib import Path
@@ -10,14 +10,14 @@ import torch
 from torch import distributions as D
 
 from metabeta.utils.families import (
-    logMarginalLikelihoodNormal,
-    sampleFfxConditionalNormal,
-    sampleRfxConditionalNormal,
+    log_marginal_likelihood_normal,
+    sample_ffx_conditional_normal,
+    sample_rfx_conditional_normal,
 )
-from metabeta.utils.regularization import unconstrainedToCholesky
+from metabeta.utils.regularization import unconstrained_to_cholesky
 
 
-def _makeProblem(b=2, m=3, n=6, d=2, q=2, s=4, seed=0):
+def _make_problem(b=2, m=3, n=6, d=2, q=2, s=4, seed=0):
     g = torch.Generator().manual_seed(seed)
     X = torch.randn(b, m, n, d, generator=g)
     Z = torch.randn(b, m, n, q, generator=g)
@@ -30,7 +30,7 @@ def _makeProblem(b=2, m=3, n=6, d=2, q=2, s=4, seed=0):
     return X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m
 
 
-def _bruteForceMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps, L_corr=None):
+def _brute_force_marginal(X, Z, y, ffx, sigma_rfx, sigma_eps, L_corr=None):
     """Direct MVN evaluation of V_i = Z_i Σ Z_iᵀ + σ² I per group."""
     b, m, n, _ = X.shape
     s = ffx.shape[1]
@@ -51,31 +51,31 @@ def _bruteForceMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps, L_corr=None):
 
 
 def test_marginal_diagonal_matches_mvn():
-    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem()
-    got = logMarginalLikelihoodNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
-    want = _bruteForceMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem()
+    got = log_marginal_likelihood_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+    want = _brute_force_marginal(X, Z, y, ffx, sigma_rfx, sigma_eps)
     assert torch.allclose(got, want, atol=1e-3)
 
 
 def test_marginal_correlated_matches_mvn():
-    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=1)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=1)
     b, s, q = sigma_rfx.shape
     g = torch.Generator().manual_seed(2)
     z_corr = torch.randn(b, s, q * (q - 1) // 2, generator=g)
-    L_corr = unconstrainedToCholesky(z_corr, q)
-    got = logMarginalLikelihoodNormal(
+    L_corr = unconstrained_to_cholesky(z_corr, q)
+    got = log_marginal_likelihood_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, L_corr=L_corr
     )
-    want = _bruteForceMarginal(X, Z, y, ffx, sigma_rfx, sigma_eps, L_corr=L_corr)
+    want = _brute_force_marginal(X, Z, y, ffx, sigma_rfx, sigma_eps, L_corr=L_corr)
     assert torch.allclose(got, want, atol=1e-3)
 
 
 def test_marginal_identity_corr_reduces_to_diagonal():
-    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=3)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=3)
     b, s, q = sigma_rfx.shape
     L_eye = torch.eye(q).expand(b, s, q, q)
-    diag = logMarginalLikelihoodNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
-    corr = logMarginalLikelihoodNormal(
+    diag = log_marginal_likelihood_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+    corr = log_marginal_likelihood_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, L_corr=L_eye
     )
     assert torch.allclose(diag, corr, atol=1e-4)
@@ -84,30 +84,30 @@ def test_marginal_identity_corr_reduces_to_diagonal():
 def test_marginal_padded_dim_invariance():
     """Appending a masked q-dim (zero Z column, zero sigma, identity L_corr row)
     must not change the marginal likelihood."""
-    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=4)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=4)
     b, s, q = sigma_rfx.shape
     g = torch.Generator().manual_seed(5)
     z_corr = torch.randn(b, s, q * (q - 1) // 2, generator=g)
-    L_corr = unconstrainedToCholesky(z_corr, q)
-    base = logMarginalLikelihoodNormal(
+    L_corr = unconstrained_to_cholesky(z_corr, q)
+    base = log_marginal_likelihood_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, L_corr=L_corr
     )
 
     # pad q -> q+1: zero Z column, zero sigma (clamped internally), identity L row
     Z_pad = torch.cat([Z, torch.zeros(b, Z.shape[1], Z.shape[2], 1)], dim=-1)
     sigma_pad = torch.cat([sigma_rfx, torch.zeros(b, s, 1)], dim=-1)
-    # z_corr entries involving the padded dim are 0 -> unconstrainedToCholesky
+    # z_corr entries involving the padded dim are 0 -> unconstrained_to_cholesky
     # yields an identity row/col for it
     z_pad = torch.cat([z_corr, torch.zeros(b, s, q)], dim=-1)
-    L_pad = unconstrainedToCholesky(z_pad, q + 1)
-    padded = logMarginalLikelihoodNormal(
+    L_pad = unconstrained_to_cholesky(z_pad, q + 1)
+    padded = log_marginal_likelihood_normal(
         ffx, sigma_pad, sigma_eps, y, X, Z_pad, mask_n, mask_m, L_corr=L_pad
     )
     assert torch.allclose(base, padded, atol=1e-3)
 
 
 def test_conditional_moments_match_conjugate():
-    """Empirical mean/cov of sampleRfxConditionalNormal draws must match the
+    """Empirical mean/cov of sample_rfx_conditional_normal draws must match the
     analytic Normal-Normal conditional moments."""
     torch.manual_seed(6)
     b, m, n, d, q, s = 1, 2, 40, 2, 2, 4000
@@ -122,9 +122,9 @@ def test_conditional_moments_match_conjugate():
     sigma_rfx1 = torch.rand(b, 1, q) * 0.9 + 0.3
     sigma_eps1 = torch.rand(b, 1) * 0.5 + 0.5
     z_corr1 = torch.randn(b, 1, q * (q - 1) // 2)
-    L_corr1 = unconstrainedToCholesky(z_corr1, q)
+    L_corr1 = unconstrained_to_cholesky(z_corr1, q)
 
-    rfx = sampleRfxConditionalNormal(
+    rfx = sample_rfx_conditional_normal(
         ffx1.expand(b, s, d),
         sigma_rfx1.expand(b, s, q),
         sigma_eps1.expand(b, s),
@@ -162,7 +162,7 @@ def test_conditional_mean_at_tiny_sigma_eps_matches_float64():
     ffx, sigma_rfx = torch.zeros(1, 2, 1), torch.full((1, 2, 2), 3.0)
     sigma_eps = torch.tensor([[0.5, 2e-19]])  # σ²_eps 4e-38, a normal float32
     mask_n, mask_m = torch.ones(1, 1, 5, 1), torch.ones(1, 1, 1)
-    rfx = sampleRfxConditionalNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+    rfx = sample_rfx_conditional_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
     assert torch.isfinite(rfx).all()
     Zd, yd, s2e = Z[0, 0].double(), y[0, 0, :, 0].double(), 4e-38
     precision = torch.eye(2, dtype=torch.float64) / 9.0 + Zd.T @ Zd / s2e
@@ -171,20 +171,20 @@ def test_conditional_mean_at_tiny_sigma_eps_matches_float64():
 
 
 def test_conditional_masked_groups_zero():
-    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _makeProblem(seed=7)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, mask_n, mask_m = _make_problem(seed=7)
     mask_m = mask_m.clone()
     mask_m[:, -1] = 0.0
-    rfx = sampleRfxConditionalNormal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
+    rfx = sample_rfx_conditional_normal(ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m)
     assert (rfx[:, -1] == 0).all()
     assert (rfx[:, :-1] != 0).any()
 
 
 # ---------------------------------------------------------------------------
-# sampleFfxConditionalNormal: ffx | Sigma_rfx, sigma_eps, y with the rfx integrated out
+# sample_ffx_conditional_normal: ffx | Sigma_rfx, sigma_eps, y with the rfx integrated out
 # ---------------------------------------------------------------------------
 
 
-def _glsPosterior(X, Z, y, sigma_rfx, sigma_eps, nu, tau, L_corr=None):
+def _gls_posterior(X, Z, y, sigma_rfx, sigma_eps, nu, tau, L_corr=None):
     """Brute force: precision Σ_j X_jᵀ V_j⁻¹ X_j + diag(1/τ²), mean from the matching rhs, for
     the one state (sigma_rfx (q,), sigma_eps scalar) of dataset 0."""
     m, n, d = X.shape
@@ -205,7 +205,7 @@ def _glsPosterior(X, Z, y, sigma_rfx, sigma_eps, nu, tau, L_corr=None):
     return cov @ rhs, cov
 
 
-def _ffxProblem(d=2, q=2, m=3, n=6, s=200000, seed=5, corr=False):
+def _ffx_problem(d=2, q=2, m=3, n=6, s=200000, seed=5, corr=False):
     g = torch.Generator().manual_seed(seed)
     X = torch.randn(1, m, n, d, generator=g, dtype=torch.float64)
     Z = torch.randn(1, m, n, q, generator=g, dtype=torch.float64)
@@ -218,24 +218,24 @@ def _ffxProblem(d=2, q=2, m=3, n=6, s=200000, seed=5, corr=False):
     L_corr = None
     if corr:
         z_corr = torch.randn(1, 1, q * (q - 1) // 2, generator=g, dtype=torch.float64)
-        L_corr = unconstrainedToCholesky(z_corr, q).expand(1, s, q, q)
+        L_corr = unconstrained_to_cholesky(z_corr, q).expand(1, s, q, q)
     masks = (torch.ones(1, m, n, 1, dtype=torch.float64), torch.ones(1, m, 1, dtype=torch.float64))
     return X, Z, y, ffx, sigma_rfx, sigma_eps, nu, tau, L_corr, masks
 
 
 @pytest.mark.parametrize('corr', [False, True])
 def test_ffx_conditional_normal_prior_matches_gls_posterior(corr):
-    from metabeta.utils.families import sampleFfxConditionalNormal
+    from metabeta.utils.families import sample_ffx_conditional_normal
 
-    X, Z, y, ffx, sigma_rfx, sigma_eps, nu, tau, L_corr, (mask_n, mask_m) = _ffxProblem(corr=corr)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, nu, tau, L_corr, (mask_n, mask_m) = _ffx_problem(corr=corr)
     torch.manual_seed(0)
     family = torch.zeros(1, dtype=torch.long)
     mask_d = torch.ones(1, 1, 2, dtype=torch.bool)
-    draw, accepted = sampleFfxConditionalNormal(
+    draw, accepted = sample_ffx_conditional_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, nu, tau, family, mask_d, L_corr=L_corr
     )
     assert bool(accepted.all())  # the normal-prior draw is exact: no rejection
-    want_mean, want_cov = _glsPosterior(
+    want_mean, want_cov = _gls_posterior(
         X[0], Z[0], y[0], sigma_rfx[0, 0], sigma_eps[0, 0], nu[0, 0], tau[0, 0],
         L_corr=None if L_corr is None else L_corr[0, 0],
     )  # fmt: skip
@@ -248,14 +248,14 @@ def test_ffx_conditional_normal_prior_matches_gls_posterior(corr):
 
 
 def test_ffx_conditional_keeps_padded_dims():
-    from metabeta.utils.families import sampleFfxConditionalNormal
+    from metabeta.utils.families import sample_ffx_conditional_normal
 
-    X, Z, y, ffx, sigma_rfx, sigma_eps, nu, tau, L_corr, (mask_n, mask_m) = _ffxProblem(s=50)
+    X, Z, y, ffx, sigma_rfx, sigma_eps, nu, tau, L_corr, (mask_n, mask_m) = _ffx_problem(s=50)
     X = X.clone()
     X[..., 1] = 0.0  # padded ffx column
     mask_d = torch.tensor([[[True, False]]])
     torch.manual_seed(1)
-    draw, _ = sampleFfxConditionalNormal(
+    draw, _ = sample_ffx_conditional_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, nu, tau,
         torch.zeros(1, dtype=torch.long), mask_d,
     )  # fmt: skip
@@ -269,7 +269,7 @@ def test_ffx_conditional_keeps_states_whose_precision_does_not_factor():
     moves' start refresh raised under priors far outside the trained range). Whether rounding
     breaks the factor varies with sigma_eps and the platform, so states may or may not be kept
     here; test_degenerate_state_has_zero_mass_in_all_three keeps one for sure."""
-    from metabeta.utils.families import sampleFfxConditionalNormal
+    from metabeta.utils.families import sample_ffx_conditional_normal
 
     g = torch.Generator().manual_seed(0)
     b, m, n, d, s = 1, 20, 8, 3, 6
@@ -281,7 +281,7 @@ def test_ffx_conditional_keeps_states_whose_precision_does_not_factor():
     sigma_eps = torch.full((b, s), 1e-8)
     sigma_eps[:, 0] = 0.5  # state 0 ordinary
     torch.manual_seed(2)
-    draw, accepted = sampleFfxConditionalNormal(
+    draw, accepted = sample_ffx_conditional_normal(
         ffx, sigma_rfx, sigma_eps, y, X, Z, torch.ones(b, m, n, 1), torch.ones(b, m, 1),
         torch.zeros(b, 1, d), torch.full((b, 1, d), 88.0), torch.zeros(b, dtype=torch.long),
         torch.ones(b, 1, d, dtype=torch.bool),
@@ -297,7 +297,7 @@ def test_ffx_conditional_student_prior_targets_the_t_posterior():
     the Student-t prior, not the normal-prior GLS law (a tight prior at 0 against data at 2:
     the grid means are 1.94 and 1.73, the step accepts about a third)."""
     from metabeta.utils.constants import STUDENT_DF
-    from metabeta.utils.families import sampleFfxConditionalNormal
+    from metabeta.utils.families import sample_ffx_conditional_normal
 
     g = torch.Generator().manual_seed(8)
     m, n, s = 4, 8, 4000
@@ -314,7 +314,7 @@ def test_ffx_conditional_student_prior_targets_the_t_posterior():
     )
     # grid posterior under the t prior
     beta = torch.linspace(-1.0, 4.0, 2001, dtype=torch.float64)
-    ll = logMarginalLikelihoodNormal(
+    ll = log_marginal_likelihood_normal(
         beta.view(1, -1, 1), sigma_rfx[:, :1].expand(1, beta.numel(), 1),
         sigma_eps[:, :1].expand(1, beta.numel()), y, X, Z, mask_n, mask_m,
     )[0]  # fmt: skip
@@ -328,7 +328,7 @@ def test_ffx_conditional_student_prior_targets_the_t_posterior():
     mask_d = torch.ones(1, 1, 1, dtype=torch.bool)
     acc = []
     for _ in range(300):
-        ffx, accepted = sampleFfxConditionalNormal(
+        ffx, accepted = sample_ffx_conditional_normal(
             ffx, sigma_rfx, sigma_eps, y, X, Z, mask_n, mask_m, nu, tau, family, mask_d
         )
         acc.append(accepted.double().mean().item())
@@ -344,14 +344,14 @@ def test_ffx_conditional_student_prior_targets_the_t_posterior():
 GOLDEN = Path(__file__).parent / 'data' / 'normal_golden.pt'
 
 
-def _runNormal(t: dict, sigma_eps: torch.Tensor, L_corr: torch.Tensor | None) -> dict:
+def _run_normal(t: dict, sigma_eps: torch.Tensor, L_corr: torch.Tensor | None) -> dict:
     """The marginal and both conditionals on the golden inputs, each sampler after seed 0."""
     base = (t['sigma_rfx'], sigma_eps, t['y'], t['X'], t['Z'], t['mask_n'], t['mask_m'])
-    ll = logMarginalLikelihoodNormal(t['ffx'], *base, L_corr=L_corr)
+    ll = log_marginal_likelihood_normal(t['ffx'], *base, L_corr=L_corr)
     torch.manual_seed(0)
-    rfx = sampleRfxConditionalNormal(t['ffx'], *base, L_corr=L_corr)
+    rfx = sample_rfx_conditional_normal(t['ffx'], *base, L_corr=L_corr)
     torch.manual_seed(0)
-    ffx, acc = sampleFfxConditionalNormal(
+    ffx, acc = sample_ffx_conditional_normal(
         t['ffx'], *base, t['nu_ffx'], t['tau_ffx'], t['family_ffx'], t['mask_d'], L_corr=L_corr
     )
     return {'ll': ll, 'rfx': rfx, 'ffx': ffx, 'acc': acc}
@@ -366,7 +366,7 @@ def test_normal_functions_match_their_recorded_outputs(label):
     and the fixture comes from another (Mac vs Linux CI), so the tolerance covers twice that."""
     golden = torch.load(GOLDEN)
     t, want = golden['inputs'], golden['outputs']
-    got = _runNormal(t, t['sigma_eps'], None if label == 'diag' else t['L_corr'])
+    got = _run_normal(t, t['sigma_eps'], None if label == 'diag' else t['L_corr'])
     for key in ('ll', 'rfx', 'ffx'):
         torch.testing.assert_close(got[key], want[f'{key}_{label}'], rtol=1e-5, atol=5e-5)
     assert torch.equal(got['acc'], want[f'acc_{label}'])
@@ -380,7 +380,7 @@ def test_normal_functions_stay_defined_as_sigma_eps_vanishes(sigma_eps):
     s_eps = t['sigma_eps'].clone()
     s_eps[:, ::2] = sigma_eps
     for L_corr in (None, t['L_corr']):
-        got = _runNormal(t, s_eps, L_corr)
+        got = _run_normal(t, s_eps, L_corr)
         assert torch.isfinite(got['rfx']).all() and torch.isfinite(got['ffx']).all()
         assert not got['ll'].isnan().any() and (got['ll'] < math.inf).all()
 
@@ -391,7 +391,7 @@ def test_degenerate_state_has_zero_mass_in_all_three():
     t = torch.load(GOLDEN)['inputs']
     s_eps = t['sigma_eps'].clone()
     s_eps[:, 3] = math.inf
-    got = _runNormal(t, s_eps, t['L_corr'])
+    got = _run_normal(t, s_eps, t['L_corr'])
     assert (got['ll'][:, 3] == -math.inf).all() and torch.isfinite(got['ll'][:, :3]).all()
     assert (got['rfx'][:, :, 3] == 0).all() and torch.isfinite(got['rfx']).all()
     assert not got['acc'][:, 3].any() and torch.equal(got['ffx'][:, 3], t['ffx'][:, 3])

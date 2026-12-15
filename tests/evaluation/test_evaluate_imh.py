@@ -6,7 +6,7 @@ import torch
 
 from metabeta.evaluation.evaluate import _ALL_MODELS, Evaluator
 from metabeta.posthoc.importance import WEIGHTS_VERSION
-from metabeta.utils.fits import fitPath
+from metabeta.utils.fits import fit_path
 from metabeta.utils.results import Proposal
 
 
@@ -33,13 +33,13 @@ def _proposal(tpd: float | None = None) -> Proposal:
 def test_resolve_models_accepts_mb_imh():
     evaluator = _evaluator(models='MB,MB+IMH,NUTS,ADVI')
 
-    assert evaluator._resolveModels() == ['MB', 'MB+IMH', 'NUTS', 'ADVI']
+    assert evaluator._resolve_models() == ['MB', 'MB+IMH', 'NUTS', 'ADVI']
 
 
 def test_all_excludes_mb_imh():
     evaluator = _evaluator(models='all')
 
-    assert evaluator._resolveModels() == list(_ALL_MODELS)
+    assert evaluator._resolve_models() == list(_ALL_MODELS)
     assert 'MB+IMH' not in _ALL_MODELS
 
 
@@ -47,7 +47,7 @@ def test_resolve_models_rejects_unknown():
     evaluator = _evaluator(models='MB,IMH')
 
     with pytest.raises(ValueError, match='unknown model'):
-        evaluator._resolveModels()
+        evaluator._resolve_models()
 
 
 @pytest.mark.parametrize(
@@ -56,28 +56,28 @@ def test_resolve_models_rejects_unknown():
 def test_imh_method_defaults_come_from_presets(lf, expected):
     evaluator = _evaluator(likelihood_family=lf)
 
-    assert evaluator._imhMethod() == expected
+    assert evaluator._imh_method() == expected
 
 
 def test_imh_method_honours_explicit_override():
     evaluator = _evaluator(likelihood_family=0, imh_method='imhGlobal')
 
-    assert evaluator._imhMethod() == 'imhGlobal'
+    assert evaluator._imh_method() == 'imhGlobal'
 
 
 def test_imh_method_rejects_family_mismatch():
     evaluator = _evaluator(likelihood_family=1, imh_method='imhGlobal')
 
     with pytest.raises(ValueError, match='incompatible with likelihood_family'):
-        evaluator._imhMethod()
+        evaluator._imh_method()
 
 
 def test_method_name_maps_mb_imh_to_its_variant():
     evaluator = _evaluator(likelihood_family=0)
 
-    assert evaluator._methodName('MB') == 'mb'
-    assert evaluator._methodName('NUTS') == 'nuts'
-    assert evaluator._methodName('MB+IMH') == 'imhMarginal+moves'
+    assert evaluator._method_name('MB') == 'mb'
+    assert evaluator._method_name('NUTS') == 'nuts'
+    assert evaluator._method_name('MB+IMH') == 'imhMarginal+moves'
 
 
 def test_mb_imh_stays_active_without_fit_file(tmp_path):
@@ -85,7 +85,7 @@ def test_mb_imh_stays_active_without_fit_file(tmp_path):
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    assert evaluator._activeModels('test', ['MB', 'MB+IMH', 'NUTS']) == ['MB', 'MB+IMH']
+    assert evaluator._active_models('test', ['MB', 'MB+IMH', 'NUTS']) == ['MB', 'MB+IMH']
 
 
 def test_imh_summary_cache_is_keyed_by_checkpoint(tmp_path):
@@ -95,8 +95,8 @@ def test_imh_summary_cache_is_keyed_by_checkpoint(tmp_path):
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    imh_path = evaluator._summaryCachePath('test', 'imhMarginal', mask=None)
-    nuts_path = evaluator._summaryCachePath('test', 'nuts', mask=None)
+    imh_path = evaluator._summary_cache_path('test', 'imhMarginal', mask=None)
+    nuts_path = evaluator._summary_cache_path('test', 'nuts', mask=None)
 
     assert 'summary_test_imhMarginal_data=small-n-mixed_model=large_seed=13_latest' in imh_path.name
     # refined methods also carry the IS/IMH weight-definition version (WEIGHTS_VERSION)
@@ -113,7 +113,7 @@ def test_mb_summary_cache_name_is_unchanged(tmp_path):
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    path = evaluator._summaryCachePath('test', 'mb', mask=None)
+    path = evaluator._summary_cache_path('test', 'mb', mask=None)
 
     assert path.name == 'summary_test_mb_run_best_s1000_seed7_k0_predcov1_all.pt'
 
@@ -142,11 +142,11 @@ def test_mb_imh_proposal_adds_refinement_time_per_dataset(monkeypatch, tmp_path)
         seen['batch'] = batch
         return refined, 8.0
 
-    monkeypatch.setattr(evaluator, '_loadOrSampleMb', lambda partition, dl: base)
-    monkeypatch.setattr('metabeta.evaluation.evaluate.loadOrRefine', fake_refine)
+    monkeypatch.setattr(evaluator, '_load_or_sample_mb', lambda partition, dl: base)
+    monkeypatch.setattr('metabeta.evaluation.evaluate.load_or_refine', fake_refine)
 
     full_batch = {'X': torch.zeros(4, 3), 'sd_y': torch.ones(4)}
-    proposal, mask = evaluator._getProposalAndMask('MB+IMH', 'test', full_batch, object())
+    proposal, mask = evaluator._get_proposal_and_mask('MB+IMH', 'test', full_batch, object())
 
     assert proposal is refined
     assert mask is None
@@ -176,8 +176,8 @@ def test_mb_imh_refines_in_rescaled_space(monkeypatch, tmp_path):
         seen['batch'] = batch
         return _proposal(), 0.0
 
-    monkeypatch.setattr(evaluator, '_loadOrSampleMb', lambda partition, dl: _proposal(tpd=0.1))
-    monkeypatch.setattr('metabeta.evaluation.evaluate.loadOrRefine', fake_refine)
+    monkeypatch.setattr(evaluator, '_load_or_sample_mb', lambda partition, dl: _proposal(tpd=0.1))
+    monkeypatch.setattr('metabeta.evaluation.evaluate.load_or_refine', fake_refine)
 
     full_batch = {
         'X': torch.zeros(2, 3),
@@ -185,7 +185,7 @@ def test_mb_imh_refines_in_rescaled_space(monkeypatch, tmp_path):
         'ffx': torch.ones(2, 1),
         'sd_y': torch.tensor([2.0, 4.0]),
     }
-    evaluator._getProposalAndMask('MB+IMH', 'test', full_batch, object())
+    evaluator._get_proposal_and_mask('MB+IMH', 'test', full_batch, object())
 
     # the batch handed to the sampler is rescaled, and the caller's batch is left untouched
     torch.testing.assert_close(seen['batch']['y'], torch.tensor([[2.0] * 5, [4.0] * 5]))
@@ -225,31 +225,33 @@ def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         evaluator,
-        '_getPartitionData',
+        '_get_partition_data',
         lambda *args, **kwargs: (object(), batch, tmp_path / 'test.npz'),
     )
-    monkeypatch.setattr(evaluator, '_fitMaskFromPath', lambda *args, **kwargs: None)
-    monkeypatch.setattr(evaluator, '_referenceMask', lambda *args, **kwargs: None)
-    monkeypatch.setattr(evaluator, '_fitProposalFromNpz', lambda *args, **kwargs: object())
-    monkeypatch.setattr(evaluator, '_getProposalAndMask', lambda *args, **kwargs: (object(), None))
+    monkeypatch.setattr(evaluator, '_fit_mask_from_path', lambda *args, **kwargs: None)
+    monkeypatch.setattr(evaluator, '_reference_mask', lambda *args, **kwargs: None)
+    monkeypatch.setattr(evaluator, '_fit_proposal_from_npz', lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        evaluator, '_get_proposal_and_mask', lambda *args, **kwargs: (object(), None)
+    )
     monkeypatch.setattr(
         evaluator,
-        '_loadCachedSummary',
+        '_load_cached_summary',
         lambda partition, method, mask=None: methods_seen.append(method) or None,
     )
     monkeypatch.setattr(
         evaluator,
-        '_loadOrComputeSummary',
-        lambda proposal, batch, partition, method, mask=None: _lightSummary(),
+        '_load_or_compute_summary',
+        lambda proposal, batch, partition, method, mask=None: _light_summary(),
     )
-    monkeypatch.setattr(evaluator, '_alignToCommon', lambda proposal, *args: proposal)
+    monkeypatch.setattr(evaluator, '_align_to_common', lambda proposal, *args: proposal)
     monkeypatch.setattr(
         evaluator,
         'plot',
         lambda proposals, summaries, labels, batch, plot_dir=None: labels_seen.extend(labels),
     )
 
-    evaluator._evalPartitionLight(
+    evaluator._eval_partition_light(
         'test',
         ['MB', 'MB+IMH', 'NUTS'],
         fit_label='ppR2',
@@ -262,7 +264,7 @@ def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
     assert methods_seen == ['mb', 'imhMarginal+moves']
 
 
-def _lightSummary():
+def _light_summary():
     from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
 
     return EvaluationSummary(
@@ -310,7 +312,7 @@ def test_common_mask_alignment_handles_unmasked_mb_imh():
     proposal = _proposal()
     common = np.array([True, False])
 
-    aligned = Evaluator._alignToCommon(proposal, None, common)
+    aligned = Evaluator._align_to_common(proposal, None, common)
 
     assert aligned.samples_g.shape[0] == 1
 
@@ -322,14 +324,14 @@ def test_plot_does_not_block_on_a_gui_window(monkeypatch):
     seen = {}
 
     monkeypatch.setattr(
-        'metabeta.evaluation.evaluate.plotComparison',
+        'metabeta.evaluation.evaluate.plot_comparison',
         lambda *a, **k: seen.update(k) or None,
     )
     monkeypatch.setattr(
-        Evaluator, '_summaryForPlot', staticmethod(lambda summary, proposal, batch: summary)
+        Evaluator, '_summary_for_plot', staticmethod(lambda summary, proposal, batch: summary)
     )
 
-    evaluator.plot([_proposal()], [_lightSummary()], ['MB'], {'X': torch.zeros(1, 1)})
+    evaluator.plot([_proposal()], [_light_summary()], ['MB'], {'X': torch.zeros(1, 1)})
 
     assert seen['show'] is False
 
@@ -340,10 +342,10 @@ def test_mb_imh_is_usable_without_a_raw_mb_row(tmp_path):
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
     for tag in ('nuts', 'advi1'):
-        fitPath(evaluator.data_path_test, tag).touch()
+        fit_path(evaluator.data_path_test, tag).touch()
 
-    models = evaluator._resolveModels()
+    models = evaluator._resolve_models()
 
     assert models == ['MB+IMH', 'NUTS', 'ADVI']
-    assert evaluator._activeModels('test', models) == ['MB+IMH', 'NUTS', 'ADVI']
-    assert evaluator._displayLabel('MB+IMH', 'test', multi=False) == 'MB+IMH'
+    assert evaluator._active_models('test', models) == ['MB+IMH', 'NUTS', 'ADVI']
+    assert evaluator._display_label('MB+IMH', 'test', multi=False) == 'MB+IMH'

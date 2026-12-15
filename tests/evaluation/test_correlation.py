@@ -2,13 +2,13 @@ import numpy as np
 import torch
 
 from metabeta.evaluation.correlation import (
-    _corrSamplingDistribution,
-    evaluateCorrelation,
+    _corr_sampling_distribution,
+    evaluate_correlation,
 )
 
 
 def test_corr_sampling_distribution_tracks_target_rho():
-    rs = _corrSamplingDistribution(m=60, rho=0.65, n_sim=4000, seed=0)
+    rs = _corr_sampling_distribution(m=60, rho=0.65, n_sim=4000, seed=0)
     assert abs(rs.mean() - 0.65) < 0.05
 
 
@@ -34,7 +34,7 @@ def test_evaluate_correlation_returns_bounds_and_percentiles():
         'rfx': rfx_t[:, :, 0, :],  # (b, m, q) true rfx for oracle baseline
     }
 
-    out = evaluateCorrelation(rfx_t, data, n_sim=1200)
+    out = evaluate_correlation(rfx_t, data, n_sim=1200)
 
     assert out['corr_true'].shape == (b, 1)
     assert out['corr_mean'].shape == (b, 1)

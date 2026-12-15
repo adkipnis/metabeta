@@ -1,7 +1,7 @@
 """Tests for metabeta.analytical.glmm.glmmFull.
 
 Tests cover shape correctness, numerical validity, trivial-case recovery,
-signal-detection, and integration with Approximator._dataStatistics.
+signal-detection, and integration with Approximator._data_statistics.
 """
 
 import numpy as np
@@ -9,11 +9,16 @@ import pytest
 import torch
 
 from metabeta.simulation import Prior, Synthesizer, Simulator, hypersample
-from metabeta.analytical.glmm.pql import lmmBernoulli, lmmPoisson
+from metabeta.analytical.glmm.pql import lmm_bernoulli, lmm_poisson
 from metabeta.analytical.fit import glmm
-from metabeta.analytical.linalg import _adaptiveRidge, _adaptiveRidgeBm, _eighWithJitter, _safeSolve
-from metabeta.analytical.glmm.bernoulli import refineBernoulliLaplaceEb
-from metabeta.analytical.lmm.map import refineNormalMapSrfx
+from metabeta.analytical.linalg import (
+    _adaptive_ridge,
+    _adaptive_ridge_bm,
+    _eigh_with_jitter,
+    _safe_solve,
+)
+from metabeta.analytical.glmm.bernoulli import refine_bernoulli_laplace_eb
+from metabeta.analytical.lmm.map import refine_normal_map_srfx
 
 
 DEVICE = torch.device('cpu')
@@ -350,18 +355,18 @@ def test_glmm_normal_blups_use_beta_for_blup_without_changing_beta_est():
     X_masked = Xm * mask_n[..., None]
     XtX = torch.einsum('bmnd,bmnk->bdk', X_masked, Xm)
     Xty = torch.einsum('bmnd,bmn->bd', X_masked, ym)
-    beta_ols = _safeSolve(XtX + _adaptiveRidge(XtX), Xty)
+    beta_ols = _safe_solve(XtX + _adaptive_ridge(XtX), Xty)
     beta_for_blup = 0.35 * result['beta_est'] + 0.65 * beta_ols
 
     def blup_for(beta_value):
         ZtZ = torch.einsum('bmnq,bmnr->bmqr', Zm, Zm)
         eye_q = torch.eye(q)
-        vals, vecs = _eighWithJitter(
+        vals, vecs = _eigh_with_jitter(
             result['Psi'] + result['sigma_eps_est'].square()[:, :, None] * 1e-4 * eye_q
         )
         psi_inv = vecs @ torch.diag_embed(1.0 / vals.clamp(min=1e-30)) @ vecs.mT
         inner = result['sigma_eps_est'].square()[:, :, None, None] * psi_inv[:, None] + ZtZ
-        W_g = _safeSolve(inner + _adaptiveRidgeBm(inner), eye_q.expand(B, m, q, q))
+        W_g = _safe_solve(inner + _adaptive_ridge_bm(inner), eye_q.expand(B, m, q, q))
         resid = (ym - torch.einsum('bmnd,bd->bmn', Xm, beta_value)) * mask_n
         ztr = torch.einsum('bmnq,bmn->bmq', Zm, resid)
         return torch.einsum('bmqr,bmr->bmq', W_g, ztr).clamp(-20.0, 20.0)
@@ -440,7 +445,7 @@ def test_refine_normal_map_beta_sigma_grid_replaces_capped_report_only():
         'Psi': torch.eye(q).expand(B, q, q).clone() * 0.25,
     }
 
-    result = refineNormalMapSrfx(
+    result = refine_normal_map_srfx(
         stats,
         Xm,
         ym,
@@ -471,7 +476,7 @@ def test_refine_normal_map_beta_sigma_grid_replaces_capped_report_only():
     assert torch.all(result['normal_map_beta_for_blup'][..., 1:] > 4.0)
     assert (
         'normal_map_sigma_rfx' in result
-    ), 'pre-EB diagnostic key must be saved by refineNormalMapSrfx'
+    ), 'pre-EB diagnostic key must be saved by refine_normal_map_srfx'
     assert result['normal_map_sigma_rfx'].shape == (B, q)
     assert torch.isfinite(result['normal_map_sigma_rfx']).all()
 
@@ -521,7 +526,7 @@ def test_refine_bernoulli_laplace_eb_smoke_q1():
         _gen_dataset(rng, d, q, likelihood_family=1, m=m, n_per_group=n_per_group) for _ in range(B)
     ]
     bt = _collate(datasets, d, q)
-    stats = lmmBernoulli(
+    stats = lmm_bernoulli(
         bt['Xm'],
         bt['ym'],
         bt['Zm'],
@@ -541,7 +546,7 @@ def test_refine_bernoulli_laplace_eb_smoke_q1():
     mask_d = torch.ones(B, d, dtype=torch.bool)
     mask_q = torch.ones(B, q, dtype=torch.bool)
 
-    result = refineBernoulliLaplaceEb(
+    result = refine_bernoulli_laplace_eb(
         stats,
         bt['Xm'],
         bt['ym'],
@@ -585,7 +590,7 @@ def test_refine_bernoulli_laplace_eb_blup_fallback():
         _gen_dataset(rng, d, q, likelihood_family=1, m=m, n_per_group=n_per_group) for _ in range(B)
     ]
     bt = _collate(datasets, d, q)
-    stats = lmmBernoulli(
+    stats = lmm_bernoulli(
         bt['Xm'],
         bt['ym'],
         bt['Zm'],
@@ -595,7 +600,7 @@ def test_refine_bernoulli_laplace_eb_blup_fallback():
         bt['n_total'],
     )
 
-    result = refineBernoulliLaplaceEb(
+    result = refine_bernoulli_laplace_eb(
         stats,
         bt['Xm'],
         bt['ym'],
@@ -626,7 +631,7 @@ def test_refine_bernoulli_laplace_eb_beta_output_cap_trigger():
         _gen_dataset(rng, d, q, likelihood_family=1, m=m, n_per_group=n_per_group) for _ in range(B)
     ]
     bt = _collate(datasets, d, q)
-    stats = lmmBernoulli(
+    stats = lmm_bernoulli(
         bt['Xm'],
         bt['ym'],
         bt['Zm'],
@@ -638,7 +643,7 @@ def test_refine_bernoulli_laplace_eb_beta_output_cap_trigger():
     stats = dict(stats)
     stats['beta_est'] = torch.tensor([[12.0, -2.0], [5.0, -5.0]])
 
-    result = refineBernoulliLaplaceEb(
+    result = refine_bernoulli_laplace_eb(
         stats,
         bt['Xm'],
         bt['ym'],
@@ -668,7 +673,7 @@ def test_refine_bernoulli_laplace_eb_sigma_prior_cap_recomputes_blup():
         _gen_dataset(rng, d, q, likelihood_family=1, m=m, n_per_group=n_per_group) for _ in range(B)
     ]
     bt = _collate(datasets, d, q)
-    stats = lmmBernoulli(
+    stats = lmm_bernoulli(
         bt['Xm'],
         bt['ym'],
         bt['Zm'],
@@ -682,7 +687,7 @@ def test_refine_bernoulli_laplace_eb_sigma_prior_cap_recomputes_blup():
     stats['Psi_lap'] = torch.diag_embed(stats['sigma_rfx_est'].square())
     tau_rfx = torch.ones(B, q)
 
-    result = refineBernoulliLaplaceEb(
+    result = refine_bernoulli_laplace_eb(
         stats,
         bt['Xm'],
         bt['ym'],
@@ -872,12 +877,12 @@ def test_glmm_bernoulli_laplace_eb_auto_gate_smoke():
 
 
 # ---------------------------------------------------------------------------
-# 5. Smoke test: Approximator._dataStatistics with non-normal families
+# 5. Smoke test: Approximator._data_statistics with non-normal families
 # ---------------------------------------------------------------------------
 
 
 def _approximator_and_data(likelihood_family, analytical_refinement='light'):
-    """A minimal Approximator and a batch of B=4 simulated datasets for _dataStatistics."""
+    """A minimal Approximator and a batch of B=4 simulated datasets for _data_statistics."""
     from metabeta.models.approximator import Approximator
     from metabeta.utils.config import ApproximatorConfig, SummarizerConfig, PosteriorConfig
 
@@ -911,8 +916,8 @@ def _approximator_and_data(likelihood_family, analytical_refinement='light'):
     )
     model = Approximator(app_cfg)
 
-    # build a fake data dict that _dataStatistics expects
-    # include all keys needed by _dataStatistics (priors required for MAP refinement)
+    # build a fake data dict that _data_statistics expects
+    # include all keys needed by _data_statistics (priors required for MAP refinement)
     data = {
         'X': bt['Xm'],
         'y': bt['ym'],
@@ -946,10 +951,10 @@ def _approximator_and_data(likelihood_family, analytical_refinement='light'):
 
 @pytest.mark.parametrize('likelihood_family', [1, 2])
 def test_approximator_data_statistics_smoke(likelihood_family):
-    """glmmFull integrates correctly via Approximator._dataStatistics."""
+    """glmmFull integrates correctly via Approximator._data_statistics."""
     B, d, q = 4, 2, 1
     model, data = _approximator_and_data(likelihood_family)
-    stats = model._dataStatistics(data)
+    stats = model._data_statistics(data)
 
     assert 'beta_est' in stats
     assert 'sigma_rfx_est' in stats
@@ -970,8 +975,8 @@ def test_approximator_data_statistics_on_cuda_equal_the_cpu_path(likelihood_fami
 
     model, data = _approximator_and_data(likelihood_family, analytical_refinement='full')
     assert data['y'].numel() <= CPU_STATS_MAX_OBS
-    want = model._dataStatistics(data)
-    got = model.cuda()._dataStatistics({k: v.cuda() for k, v in data.items()})
+    want = model._data_statistics(data)
+    got = model.cuda()._data_statistics({k: v.cuda() for k, v in data.items()})
 
     assert got.keys() == want.keys()
     for key, value in want.items():
@@ -984,7 +989,7 @@ def test_approximator_data_statistics_on_cuda_equal_the_cpu_path(likelihood_fami
 # ---------------------------------------------------------------------------
 
 
-def _mixedBatch(likelihood_family):
+def _mixed_batch(likelihood_family):
     """glmm's inputs for six datasets of mixed size at one padding, with the priors of the MAP
     refiners; the last two datasets use only the random intercept. In float64: the iterative
     fits amplify the batch-size-dependent noise of the kernels to 1e-3 in float32 and up to
@@ -1023,7 +1028,7 @@ def _mixedBatch(likelihood_family):
 def test_glmm_dataset_alone_equals_its_row_in_a_batch(likelihood_family):
     """Every loop of the full refinement path stops and clips per dataset, so a dataset fitted
     alone gets the statistics of its row in a batch fit at the same padding."""
-    inputs = _mixedBatch(likelihood_family)
+    inputs = _mixed_batch(likelihood_family)
     B = inputs['Xm'].shape[0]
     batch = glmm(**inputs, likelihood_family=likelihood_family)
 

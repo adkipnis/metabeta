@@ -4,10 +4,10 @@ import pytest
 import torch
 
 from metabeta.evaluation.evaluate import Evaluator
-from metabeta.plotting.comparison import _rightLegendHandles
+from metabeta.plotting.comparison import _right_legend_handles
 from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
-from metabeta.utils.fits import fitPath, saveFits
-from metabeta.utils.posterior_cache import saveProposalCache
+from metabeta.utils.fits import fit_path, save_fits
+from metabeta.utils.posterior_cache import save_proposal_cache
 from metabeta.utils.results import Proposal
 
 
@@ -36,7 +36,7 @@ def test_evaluator_resolves_laplace_fit_model():
     evaluator = Evaluator.__new__(Evaluator)
     evaluator.cfg = argparse.Namespace(models='LAPLACE')
 
-    assert evaluator._resolveModels() == ['LAPLACE']
+    assert evaluator._resolve_models() == ['LAPLACE']
 
 
 def test_summary_for_plot_recomputes_estimates_from_live_proposal():
@@ -61,7 +61,7 @@ def test_summary_for_plot_recomputes_estimates_from_live_proposal():
         'mask_mq': torch.ones(2, 1, 1, dtype=torch.bool),
     }
 
-    plot_summary = Evaluator._summaryForPlot(summary, proposal, data)
+    plot_summary = Evaluator._summary_for_plot(summary, proposal, data)
 
     torch.testing.assert_close(
         plot_summary.aggregated.estimates['ffx'], torch.tensor([[2.0], [6.0]])
@@ -72,9 +72,9 @@ def test_summary_for_plot_recomputes_estimates_from_live_proposal():
 def test_laplace_display_label_is_la():
     evaluator = Evaluator.__new__(Evaluator)
 
-    assert evaluator._displayModel('LAPLACE') == 'LA'
-    assert evaluator._displayLabel('LAPLACE', 'test', multi=False) == 'LA'
-    assert evaluator._displayLabel('LAPLACE', 'test', multi=True) == 'LA_test'
+    assert evaluator._display_model('LAPLACE') == 'LA'
+    assert evaluator._display_label('LAPLACE', 'test', multi=False) == 'LA'
+    assert evaluator._display_label('LAPLACE', 'test', multi=True) == 'LA_test'
 
 
 @pytest.mark.parametrize(
@@ -87,7 +87,7 @@ def test_laplace_display_label_is_la():
     ],
 )
 def test_plot_name_suffix_is_sanitized(suffix, expected):
-    assert Evaluator._plotName(suffix) == expected
+    assert Evaluator._plot_name(suffix) == expected
 
 
 def test_comparison_legend_defaults_to_right(monkeypatch):
@@ -107,10 +107,10 @@ def test_comparison_legend_defaults_to_right(monkeypatch):
         seen['legend_right'] = kwargs['legend_right']
         return None
 
-    monkeypatch.setattr('metabeta.evaluation.evaluate.plotComparison', fake_plot_comparison)
+    monkeypatch.setattr('metabeta.evaluation.evaluate.plot_comparison', fake_plot_comparison)
     monkeypatch.setattr(
         Evaluator,
-        '_summaryForPlot',
+        '_summary_for_plot',
         staticmethod(lambda summary, proposal, batch: summary),
     )
 
@@ -127,7 +127,7 @@ def test_right_comparison_legend_excludes_sbc_bands():
                 ['beta0', '95% CB (global)', '95% CB (local)', 'beta0'],
             )
 
-    handles = _rightLegendHandles(np.array([[FakeAxis()]], dtype=object))
+    handles = _right_legend_handles(np.array([[FakeAxis()]], dtype=object))
 
     assert handles == {'beta0': 'handle_beta'}
 
@@ -146,7 +146,7 @@ def test_plot_batch_strips_fit_sample_arrays():
         'advi_rfx': torch.zeros(2, 4, 1000, 1),
     }
 
-    plot_batch = evaluator._plotBatch(batch)
+    plot_batch = evaluator._plot_batch(batch)
 
     assert 'nuts_ffx' not in plot_batch
     assert 'advi_rfx' not in plot_batch
@@ -157,7 +157,7 @@ def test_common_mask_intersects_failed_fit_masks():
     mask_a = np.array([True, False, True, True])
     mask_b = np.array([True, True, False, True])
 
-    common = Evaluator._commonMask([None, mask_a, mask_b], n=4)
+    common = Evaluator._common_mask([None, mask_a, mask_b], n=4)
 
     np.testing.assert_array_equal(common, np.array([True, False, False, True]))
 
@@ -192,7 +192,7 @@ def test_native_summary_cache_requires_same_mask(src_mask, comparison_mask, expe
     ],
 )
 def test_fit_summary_mask_uses_native_cache_when_possible(src_mask, common_mask, expected):
-    result = Evaluator._fitSummaryMask(src_mask, common_mask, n=3)
+    result = Evaluator._fit_summary_mask(src_mask, common_mask, n=3)
 
     if expected is None:
         assert result is None
@@ -208,10 +208,10 @@ def _data(tmp_path, n: int, name: str = 'test.npz'):
 
 def test_fit_mask_from_path_treats_all_success_as_unmasked(tmp_path):
     path = _data(tmp_path, 3)
-    saveFits(path, 'advi1', {'advi1_failed': np.array([False, False, False])})
+    save_fits(path, 'advi1', {'advi1_failed': np.array([False, False, False])})
     evaluator = Evaluator.__new__(Evaluator)
 
-    assert evaluator._fitMaskFromPath(path, 'ADVI') is None
+    assert evaluator._fit_mask_from_path(path, 'ADVI') is None
 
 
 def test_fit_proposal_from_npz_matches_collated_orientation(tmp_path):
@@ -224,11 +224,11 @@ def test_fit_proposal_from_npz_matches_collated_orientation(tmp_path):
         'nuts_corr_rfx': np.zeros((2, 1, 5, 2, 2), dtype=np.float64),
         'nuts_duration': np.array([10.0, 20.0]),
     }
-    saveFits(path, 'nuts', nuts)
+    save_fits(path, 'nuts', nuts)
     evaluator = Evaluator.__new__(Evaluator)
     evaluator.cfg = argparse.Namespace(rescale=False)
 
-    proposal = evaluator._fitProposalFromNpz(path, 'NUTS')
+    proposal = evaluator._fit_proposal_from_npz(path, 'NUTS')
 
     assert proposal.samples_g.shape == (2, 5, 6)
     assert proposal.rfx.shape == (2, 4, 5, 2)
@@ -245,19 +245,19 @@ def test_plot_with_fit_models_uses_light_path(monkeypatch, tmp_path):
     evaluator.cfg = argparse.Namespace(plot=True, all_datasets=False)
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
-    fitPath(evaluator.data_path_test, 'nuts').touch()
+    fit_path(evaluator.data_path_test, 'nuts').touch()
     calls = []
 
-    monkeypatch.setattr(evaluator, '_evalPartitionLight', lambda *args: calls.append(args) or [])
+    monkeypatch.setattr(evaluator, '_eval_partition_light', lambda *args: calls.append(args) or [])
     monkeypatch.setattr(
         evaluator,
-        '_getPartitionData',
+        '_get_partition_data',
         lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError('fit dataloader should not be loaded for plot light path')
         ),
     )
 
-    rows = evaluator._evalPartition('test', ['MB', 'NUTS'], 'ppR2', False)
+    rows = evaluator._eval_partition('test', ['MB', 'NUTS'], 'ppR2', False)
 
     assert rows == []
     assert calls
@@ -296,23 +296,25 @@ def test_light_plot_uses_requested_display_order(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         evaluator,
-        '_getPartitionData',
+        '_get_partition_data',
         lambda *args, **kwargs: (object(), batch, tmp_path / 'test.npz'),
     )
-    monkeypatch.setattr(evaluator, '_fitMaskFromPath', lambda *args, **kwargs: None)
-    monkeypatch.setattr(evaluator, '_referenceMask', lambda *args, **kwargs: None)
-    monkeypatch.setattr(evaluator, '_fitProposalFromNpz', lambda *args, **kwargs: object())
-    monkeypatch.setattr(evaluator, '_getProposalAndMask', lambda *args, **kwargs: (object(), None))
-    monkeypatch.setattr(evaluator, '_loadOrComputeSummary', lambda *args, **kwargs: _summary())
-    monkeypatch.setattr(evaluator, '_loadCachedSummary', lambda *args, **kwargs: _summary())
-    monkeypatch.setattr(evaluator, '_alignToCommon', lambda proposal, *args: proposal)
+    monkeypatch.setattr(evaluator, '_fit_mask_from_path', lambda *args, **kwargs: None)
+    monkeypatch.setattr(evaluator, '_reference_mask', lambda *args, **kwargs: None)
+    monkeypatch.setattr(evaluator, '_fit_proposal_from_npz', lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        evaluator, '_get_proposal_and_mask', lambda *args, **kwargs: (object(), None)
+    )
+    monkeypatch.setattr(evaluator, '_load_or_compute_summary', lambda *args, **kwargs: _summary())
+    monkeypatch.setattr(evaluator, '_load_cached_summary', lambda *args, **kwargs: _summary())
+    monkeypatch.setattr(evaluator, '_align_to_common', lambda proposal, *args: proposal)
     monkeypatch.setattr(
         evaluator,
         'plot',
         lambda proposals, summaries, labels, batch, plot_dir=None: labels_seen.extend(labels),
     )
 
-    evaluator._evalPartitionLight(
+    evaluator._eval_partition_light(
         'test',
         ['MB', 'NUTS', 'ADVI', 'LAPLACE'],
         fit_label='ppR2',
@@ -336,8 +338,8 @@ def test_mb_summary_cache_path_includes_run_options_and_mask(tmp_path):
     evaluator.data_path_test = tmp_path / 'small-n-sampled' / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    path_all = evaluator._summaryCachePath('test', 'mb', mask=None)
-    path_masked = evaluator._summaryCachePath(
+    path_all = evaluator._summary_cache_path('test', 'mb', mask=None)
+    path_masked = evaluator._summary_cache_path(
         'test',
         'mb',
         mask=np.array([True, False, True]),
@@ -364,7 +366,7 @@ def test_mb_summary_cache_candidates_include_legacy_checkpoint_name(tmp_path):
     evaluator.data_path_test = tmp_path / 'small-n-sampled' / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    candidates = evaluator._summaryCacheCandidates(
+    candidates = evaluator._summary_cache_candidates(
         'test',
         'mb',
         mask=np.array([True, True, True]),
@@ -384,7 +386,7 @@ def test_mb_sample_cache_path_includes_checkpoint_name_and_seed(tmp_path):
     evaluator.data_path_test = tmp_path / 'small-n-sampled' / 'test.npz'
     evaluator.data_path_valid = evaluator.data_path_test
 
-    path = evaluator._mbSampleCachePath('test')
+    path = evaluator._mb_sample_cache_path('test')
 
     assert path.parent == evaluator.data_path_test.parent
     # the trailing k0 is a frozen compatibility tag, not a live setting (pseudo-MoE was removed)
@@ -408,16 +410,16 @@ def test_load_or_sample_mb_uses_cached_posterior_samples(monkeypatch, tmp_path):
         has_sigma_eps=False,
     )
     proposal.tpd = 0.4
-    saveProposalCache(evaluator._mbSampleCachePath('test'), proposal)
+    save_proposal_cache(evaluator._mb_sample_cache_path('test'), proposal)
 
-    monkeypatch.setattr(evaluator, '_mbSampleRefMtime', lambda partition: 0.0)
+    monkeypatch.setattr(evaluator, '_mb_sample_ref_mtime', lambda partition: 0.0)
     monkeypatch.setattr(
         evaluator,
-        'sampleMinibatched',
+        'sample_minibatched',
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('should use cache')),
     )
 
-    loaded = evaluator._loadOrSampleMb('test', object())
+    loaded = evaluator._load_or_sample_mb('test', object())
 
     torch.testing.assert_close(loaded.samples_g, proposal.samples_g)
     torch.testing.assert_close(loaded.samples_l, proposal.samples_l)
@@ -446,7 +448,7 @@ def test_make_row_includes_loo_nll_and_predictive_width():
         tpd=0.25,
     )
 
-    row = evaluator._makeRow('LAPLACE', summary, 'ppR2')
+    row = evaluator._make_row('LAPLACE', summary, 'ppR2')
 
     assert row['LOO-NLL'] == pytest.approx(2.0)
     assert row['ppNLL'] == pytest.approx(1.0)
@@ -460,7 +462,7 @@ def test_make_row_uses_finite_loo_nll_median():
     summary = _summary()
     summary.per_dataset.loo_nll = torch.tensor([1.0, float('nan'), 3.0])
 
-    row = evaluator._makeRow('ADVI', summary, 'ppAUC')
+    row = evaluator._make_row('ADVI', summary, 'ppAUC')
 
     assert row['LOO-NLL'] == pytest.approx(1.0)
 
@@ -507,7 +509,7 @@ def test_save_tables_accepts_loo_nll(tmp_path):
         },
     ]
 
-    evaluator.saveTables(rows)
+    evaluator.save_tables(rows)
 
     table = (tmp_path / 'evaluate.md').read_text()
     assert 'EACE' in table
@@ -535,8 +537,8 @@ def test_cached_rows_do_not_require_dataloader(tmp_path):
     evaluator.data_path_test = _data(tmp_path, 3)
     evaluator.data_path_valid = evaluator.data_path_test
 
-    saveFits(evaluator.data_path_test, 'nuts', {'nuts_duration': np.ones(3)})
-    saveFits(
+    save_fits(evaluator.data_path_test, 'nuts', {'nuts_duration': np.ones(3)})
+    save_fits(
         evaluator.data_path_test,
         'laplace',
         {
@@ -544,11 +546,11 @@ def test_cached_rows_do_not_require_dataloader(tmp_path):
             'laplace_duration': np.array([0.1, 0.2, 0.3], dtype=np.float32),
         },
     )
-    _summary(tpd=1.0).save(evaluator._summaryCachePath('test', 'mb'))
-    _summary(tpd=2.0).save(evaluator._summaryCachePath('test', 'nuts'))
-    _summary(tpd=None).save(evaluator._summaryCachePath('test', 'laplace'))
+    _summary(tpd=1.0).save(evaluator._summary_cache_path('test', 'mb'))
+    _summary(tpd=2.0).save(evaluator._summary_cache_path('test', 'nuts'))
+    _summary(tpd=None).save(evaluator._summary_cache_path('test', 'laplace'))
 
-    rows = evaluator._cachedRowsForPartition(
+    rows = evaluator._cached_rows_for_partition(
         'test',
         ['MB', 'NUTS', 'LAPLACE'],
         fit_label='ppR2',
@@ -572,13 +574,13 @@ def test_mb_warmup_uses_one_sample_and_restores_torch_rng():
         torch.rand(1)
         return object()
 
-    evaluator._sampleBatch = sample_batch
+    evaluator._sample_batch = sample_batch
     batch = {'X': torch.zeros(2, 3)}
 
     torch.manual_seed(123)
     expected = torch.rand(3)
     torch.manual_seed(123)
-    evaluator._warmupMbBatch(batch, 'test')
+    evaluator._warmup_mb_batch(batch, 'test')
     actual = torch.rand(3)
 
     assert calls == [1]
@@ -597,17 +599,17 @@ def test_table_only_cache_miss_uses_light_path_before_full_evaluation(tmp_path):
     )
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = tmp_path / 'valid.npz'
-    fitPath(evaluator.data_path_test, 'nuts').touch()
+    fit_path(evaluator.data_path_test, 'nuts').touch()
     evaluator.results_dir = None
-    evaluator._cachedRowsForPartition = lambda *args, **kwargs: None
-    evaluator._directDataMode = lambda: False
+    evaluator._cached_rows_for_partition = lambda *args, **kwargs: None
+    evaluator._direct_data_mode = lambda: False
     calls = []
 
     def fail_eval(*args, **kwargs):
         raise AssertionError('full evaluation should not be reached in table-only mode')
 
-    evaluator._evalPartitionLight = lambda *args, **kwargs: calls.append(args) or []
-    evaluator._getPartitionData = fail_eval
+    evaluator._eval_partition_light = lambda *args, **kwargs: calls.append(args) or []
+    evaluator._get_partition_data = fail_eval
 
     evaluator.go()
 
@@ -626,9 +628,9 @@ def test_table_only_cache_miss_raises_when_light_path_unavailable(tmp_path):
     )
     evaluator.data_path_test = tmp_path / 'test.npz'
     evaluator.data_path_valid = tmp_path / 'valid.npz'
-    fitPath(evaluator.data_path_test, 'nuts').touch()
-    evaluator._cachedRowsForPartition = lambda *args, **kwargs: None
-    evaluator._directDataMode = lambda: True
+    fit_path(evaluator.data_path_test, 'nuts').touch()
+    evaluator._cached_rows_for_partition = lambda *args, **kwargs: None
+    evaluator._direct_data_mode = lambda: True
 
     with pytest.raises(RuntimeError, match='Refusing to fall back to full evaluation'):
         evaluator.go()
@@ -647,9 +649,9 @@ def test_table_only_cache_miss_can_fallback_for_mb_only():
     evaluator.data_path_test = 'test.npz'
     evaluator.data_path_valid = 'valid.npz'
     evaluator.results_dir = None
-    evaluator._cachedRowsForPartition = lambda *args, **kwargs: None
-    evaluator._hasFits = lambda partition, model: True
-    evaluator._evalPartition = lambda *args, **kwargs: [{'method': 'MB'}]
+    evaluator._cached_rows_for_partition = lambda *args, **kwargs: None
+    evaluator._has_fits = lambda partition, model: True
+    evaluator._eval_partition = lambda *args, **kwargs: [{'method': 'MB'}]
 
     evaluator.go()
 
@@ -660,7 +662,7 @@ class _DummyLoader:
     def __init__(self, fits=()):
         self.dataset = argparse.Namespace(fits=fits)
 
-    def fullBatch(self):
+    def full_batch(self):
         return {'X': torch.zeros(1, 2)}
 
 
@@ -676,21 +678,21 @@ def test_partition_data_loads_file_ordered_with_requested_fits(monkeypatch):
         calls.append((partition, batch_size, sortish, fits))
         return _DummyLoader(fits), 'test.npz'
 
-    monkeypatch.setattr(evaluator, '_getDataLoader', fake_loader)
+    monkeypatch.setattr(evaluator, '_get_data_loader', fake_loader)
 
-    _, _, path = evaluator._getPartitionData('test')
+    _, _, path = evaluator._get_partition_data('test')
     assert path == 'test.npz'
-    _, _, path = evaluator._getPartitionData('test', fits=('nuts', 'laplace'))
+    _, _, path = evaluator._get_partition_data('test', fits=('nuts', 'laplace'))
     assert path == 'test.npz'
     # a loader that already carries the tags is reused
-    evaluator._getPartitionData('test', fits=('nuts',))
+    evaluator._get_partition_data('test', fits=('nuts',))
 
     assert calls == [('test', 16, False, ()), ('test', 16, False, ('nuts', 'laplace'))]
 
 
-def _nuts2Diagnostics(path, rhat_second: float):
+def _nuts2_diagnostics(path, rhat_second: float):
     n = 3
-    saveFits(
+    save_fits(
         path,
         'nuts2',
         {
@@ -709,17 +711,17 @@ def test_reference_mask_keeps_converged_datasets_unless_all_requested(tmp_path):
     evaluator.cfg = argparse.Namespace(all_datasets=False)
     evaluator.data_path_test = _data(tmp_path, 3)
 
-    assert evaluator._referenceMask('test', 3) is None  # no reference file yet
-    _nuts2Diagnostics(evaluator.data_path_test, rhat_second=1.2)
-    np.testing.assert_array_equal(evaluator._referenceMask('test', 3), [True, False, True])
+    assert evaluator._reference_mask('test', 3) is None  # no reference file yet
+    _nuts2_diagnostics(evaluator.data_path_test, rhat_second=1.2)
+    np.testing.assert_array_equal(evaluator._reference_mask('test', 3), [True, False, True])
     evaluator.cfg.all_datasets = True
-    assert evaluator._referenceMask('test', 3) is None
+    assert evaluator._reference_mask('test', 3) is None
 
 
 def test_reference_mask_is_none_when_everything_converged(tmp_path):
     evaluator = Evaluator.__new__(Evaluator)
     evaluator.cfg = argparse.Namespace(all_datasets=False)
     evaluator.data_path_test = _data(tmp_path, 3)
-    _nuts2Diagnostics(evaluator.data_path_test, rhat_second=1.0)
+    _nuts2_diagnostics(evaluator.data_path_test, rhat_second=1.0)
 
-    assert evaluator._referenceMask('test', 3) is None
+    assert evaluator._reference_mask('test', 3) is None

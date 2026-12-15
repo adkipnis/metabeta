@@ -1,6 +1,6 @@
 import torch
 
-from metabeta.evaluation.point import getPointEstimates
+from metabeta.evaluation.point import get_point_estimates
 from metabeta.utils.posterior_eval import fit2proposal
 
 
@@ -16,10 +16,10 @@ def test_fit2proposal_random_intercept_has_no_correlations() -> None:
     }
     proposal = fit2proposal(batch, 'nuts2')
     assert proposal.corr_rfx is None
-    assert 'corr_rfx' not in getPointEstimates(proposal, 'mean')
+    assert 'corr_rfx' not in get_point_estimates(proposal, 'mean')
 
 
-def _twoNormalDatasets(s: int):
+def _two_normal_datasets(s: int):
     """Two random-intercept Normal datasets with 3 and 5 groups of 8 rows, and a flow-like pool
     of s draws."""
     from metabeta.utils.results import Proposal
@@ -68,14 +68,14 @@ def _twoNormalDatasets(s: int):
 def test_refined_proposal_carries_the_imh_diagnostics_through_chunks_and_cache(tmp_path) -> None:
     """Refined one dataset at a time, the IMH diagnostics are stored for every dataset and
     survive the posterior sample cache."""
-    from metabeta.utils.posterior_cache import loadProposalCache, saveProposalCache
-    from metabeta.utils.posterior_eval import refineProposal
+    from metabeta.utils.posterior_cache import load_proposal_cache, save_proposal_cache
+    from metabeta.utils.posterior_eval import refine_proposal
 
-    pool, batch = _twoNormalDatasets(4 * 60)
+    pool, batch = _two_normal_datasets(4 * 60)
     torch.manual_seed(0)
-    refined = refineProposal('imhMarginal', pool, batch, lf=0, batch_size=1)
-    saveProposalCache(tmp_path / 'imh.npz', refined)
-    cached, _ = loadProposalCache(tmp_path / 'imh.npz')
+    refined = refine_proposal('imhMarginal', pool, batch, lf=0, batch_size=1)
+    save_proposal_cache(tmp_path / 'imh.npz', refined)
+    cached, _ = load_proposal_cache(tmp_path / 'imh.npz')
     keys = {'imh_accept_rate', 'imh_ess_min', 'imh_moved', 'imh_flag', 'imh_pool_k'}
     assert set(cached.is_results) == keys
     for k in keys:

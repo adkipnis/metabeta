@@ -14,7 +14,7 @@ def batch_shape():
 def test_basedist_sample_and_logprob(batch_shape, trainable, family):
     dist = BaseDist(d_data=batch_shape[1], family=family, trainable=trainable)
     x = dist.sample(batch_shape)
-    lp = dist.logProb(x)
+    lp = dist.log_prob(x)
     assert x.shape == batch_shape
     assert lp.shape == batch_shape
     assert torch.isfinite(x).all()

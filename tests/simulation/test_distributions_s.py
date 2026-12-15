@@ -90,7 +90,7 @@ def test_no_truncation_matches_unbounded_sampling_path():
 def test_reproducibility_same_seed_same_samples():
     """
     Given identical seeds, the whole object construction + sampling should match
-    because initParams, initBorders, and rvs all use the same RNG stream.
+    because init_params, init_borders, and rvs all use the same RNG stream.
     """
     seed = 11
     n = 500

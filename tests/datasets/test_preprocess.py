@@ -9,13 +9,13 @@ import pytest
 
 from metabeta.datasets.preprocessor import (
     DataPreprocessor,
-    _corrFilter,
-    _dropHeavyColumns,
-    coerceTargetToNumeric,
-    detectGroupCandidates,
-    detectMulticlassY,
-    detectYType,
-    lumpCategories,
+    _corr_filter,
+    _drop_heavy_columns,
+    coerce_target_to_numeric,
+    detect_group_candidates,
+    detect_multiclass_y,
+    detect_y_type,
+    lump_categories,
     preprocess,
 )
 from metabeta.utils.preprocessing import NumericTransformer
@@ -55,115 +55,115 @@ def _make_grouped_df(n=200, m=10, seed=0) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# coerceTargetToNumeric
+# coerce_target_to_numeric
 # ---------------------------------------------------------------------------
 
 
 def test_coerce_numeric_float():
     y = pd.Series([1.0, 2.5, 3.0])
-    arr, is_bin = coerceTargetToNumeric(y)
+    arr, is_bin = coerce_target_to_numeric(y)
     assert arr.dtype == float
     assert not is_bin
 
 
 def test_coerce_binary_01():
     y = pd.Series([0.0, 1.0, 0.0, 1.0])
-    arr, is_bin = coerceTargetToNumeric(y)
+    arr, is_bin = coerce_target_to_numeric(y)
     assert is_bin
 
 
 def test_coerce_binary_yes_no():
     y = pd.Series(['yes', 'no', 'yes'])
-    arr, is_bin = coerceTargetToNumeric(y)
+    arr, is_bin = coerce_target_to_numeric(y)
     assert is_bin
     assert set(arr.tolist()) == {0.0, 1.0}
 
 
 def test_coerce_empty_raises():
     with pytest.raises(ValueError):
-        coerceTargetToNumeric(pd.Series([], dtype=float))
+        coerce_target_to_numeric(pd.Series([], dtype=float))
 
 
 # ---------------------------------------------------------------------------
-# detectYType
+# detect_y_type
 # ---------------------------------------------------------------------------
 
 
 def test_detect_y_type_binary():
     y = np.array([0.0, 1.0, 0.0])
-    assert detectYType(y, y_is_binary=True) == 'binary'
+    assert detect_y_type(y, y_is_binary=True) == 'binary'
 
 
 def test_detect_y_type_count():
     y = np.array([0.0, 3.0, 7.0, 12.0])
-    assert detectYType(y, y_is_binary=False) == 'count'
+    assert detect_y_type(y, y_is_binary=False) == 'count'
 
 
 def test_detect_y_type_offset_integers_are_continuous():
     # Integer-valued y whose minimum is > 0 should be treated as continuous
     # (discretised measurements such as ratings, scores, diameters), not count.
     y = np.array([1.0, 2.0, 3.0, 4.0, 5.0])  # ratings
-    assert detectYType(y, y_is_binary=False) == 'continuous'
+    assert detect_y_type(y, y_is_binary=False) == 'continuous'
     y = np.array([18.0, 20.0, 23.0, 27.0])  # diameters
-    assert detectYType(y, y_is_binary=False) == 'continuous'
+    assert detect_y_type(y, y_is_binary=False) == 'continuous'
 
 
 def test_detect_y_type_continuous():
     y = np.array([1.5, -0.3, 2.7])
-    assert detectYType(y, y_is_binary=False) == 'continuous'
+    assert detect_y_type(y, y_is_binary=False) == 'continuous'
 
 
 def test_detect_y_type_multiclass():
     y = np.array([0.0, 1.0, 2.0, 0.0])
-    assert detectYType(y, y_is_binary=False, is_multiclass=True) == 'multiclass'
+    assert detect_y_type(y, y_is_binary=False, is_multiclass=True) == 'multiclass'
 
 
 # ---------------------------------------------------------------------------
-# detectMulticlassY
+# detect_multiclass_y
 # ---------------------------------------------------------------------------
 
 
 def test_detect_multiclass_string_labels():
     y = pd.Series(['class_0', 'class_1', 'class_2', 'class_0'])
-    assert detectMulticlassY(y)
+    assert detect_multiclass_y(y)
 
 
 def test_detect_multiclass_arbitrary_strings():
     y = pd.Series(['cat', 'dog', 'bird', 'cat'])
-    assert detectMulticlassY(y)
+    assert detect_multiclass_y(y)
 
 
 def test_detect_multiclass_binary_not_multiclass():
     y = pd.Series(['yes', 'no', 'yes'])
-    assert not detectMulticlassY(y)
+    assert not detect_multiclass_y(y)
 
 
 def test_detect_multiclass_numeric_not_multiclass():
     y = pd.Series([0, 1, 2, 0])
-    assert not detectMulticlassY(y)
+    assert not detect_multiclass_y(y)
 
 
 def test_detect_multiclass_numeric_strings_not_multiclass():
     # "0"/"1"/"2" as strings are parseable -> not detected as multiclass
     y = pd.Series(['0', '1', '2', '0'])
-    assert not detectMulticlassY(y)
+    assert not detect_multiclass_y(y)
 
 
 # ---------------------------------------------------------------------------
-# _dropHeavyColumns
+# _drop_heavy_columns
 # ---------------------------------------------------------------------------
 
 
 def test_drop_heavy_column():
     df = pd.DataFrame({'a': np.nan * np.ones(10), 'b': np.ones(10), 'c': np.ones(10)})
-    result = _dropHeavyColumns(df, col_miss_threshold=0.25)
+    result = _drop_heavy_columns(df, col_miss_threshold=0.25)
     assert 'a' not in result.columns
 
 
 def test_drop_heavy_column_below_threshold_kept():
     # 25% missing is exactly at threshold (not above) - column is retained
     df = pd.DataFrame({'a': [1.0, np.nan, 1.0, 1.0], 'b': np.ones(4)})
-    result = _dropHeavyColumns(df, col_miss_threshold=0.25)
+    result = _drop_heavy_columns(df, col_miss_threshold=0.25)
     assert 'a' in result.columns
     assert result.isnull().any().any()  # missing value remains; imputation handles it
 
@@ -192,14 +192,14 @@ def test_log1p_not_applied_to_low_skew_count():
 
 
 # ---------------------------------------------------------------------------
-# lumpCategories
+# lump_categories
 # ---------------------------------------------------------------------------
 
 
 def test_lump_adds_other():
     s = pd.Series(['a'] * 40 + ['b'] * 40 + ['c'] * 10 + ['d'] * 5 + ['e'] * 5)
     s.name = 'col'
-    lumped, lump_levels, has_other = lumpCategories(s, max_categories=2, min_prevalence=0.05)
+    lumped, lump_levels, has_other = lump_categories(s, max_categories=2, min_prevalence=0.05)
     assert has_other
     assert 'other' in lumped.values
     assert {'c', 'd', 'e'} == lump_levels
@@ -208,7 +208,7 @@ def test_lump_adds_other():
 def test_lump_drops_when_pool_too_small():
     s = pd.Series(['a'] * 49 + ['b'] * 49 + ['c'] * 2)
     s.name = 'col'
-    lumped, lump_levels, has_other = lumpCategories(s, max_categories=2, min_prevalence=0.05)
+    lumped, lump_levels, has_other = lump_categories(s, max_categories=2, min_prevalence=0.05)
     assert not has_other
     assert lumped.isnull().sum() == 2  # 'c' rows become NaN
 
@@ -216,14 +216,14 @@ def test_lump_drops_when_pool_too_small():
 def test_lump_no_op_when_within_limit():
     s = pd.Series(['a', 'b', 'c'] * 10)
     s.name = 'col'
-    lumped, lump_levels, has_other = lumpCategories(s, max_categories=5, min_prevalence=0.05)
+    lumped, lump_levels, has_other = lump_categories(s, max_categories=5, min_prevalence=0.05)
     assert not lump_levels
     assert not has_other
     assert lumped.equals(s)
 
 
 # ---------------------------------------------------------------------------
-# _corrFilter
+# _corr_filter
 # ---------------------------------------------------------------------------
 
 
@@ -231,7 +231,7 @@ def test_corr_filter_drops_redundant_column():
     rng = np.random.default_rng(0)
     x = rng.normal(size=100)
     df = pd.DataFrame({'a': x, 'b': x + 1e-10 * rng.normal(size=100), 'c': rng.normal(size=100)})
-    result, dropped = _corrFilter(df, threshold=0.95)
+    result, dropped = _corr_filter(df, threshold=0.95)
     assert len(dropped) == 1
     assert dropped.issubset({'a', 'b'})
     assert 'c' in result.columns
@@ -240,13 +240,13 @@ def test_corr_filter_drops_redundant_column():
 def test_corr_filter_no_drop_when_below_threshold():
     rng = np.random.default_rng(0)
     df = pd.DataFrame({'a': rng.normal(size=100), 'b': rng.normal(size=100)})
-    result, dropped = _corrFilter(df, threshold=0.95)
+    result, dropped = _corr_filter(df, threshold=0.95)
     assert len(dropped) == 0
     assert result.shape == df.shape
 
 
 # ---------------------------------------------------------------------------
-# detectGroupCandidates
+# detect_group_candidates
 # ---------------------------------------------------------------------------
 
 
@@ -255,7 +255,7 @@ def test_detect_group_candidates_finds_id_column():
     n = 200
     group = np.repeat(np.arange(20), 10)
     df = pd.DataFrame({'group_id': group, 'x': rng.normal(size=n)})
-    candidates = detectGroupCandidates(df)
+    candidates = detect_group_candidates(df)
     assert any(c.name == 'group_id' for c in candidates)
 
 
@@ -265,7 +265,7 @@ def test_detect_group_candidates_ignores_blacklist():
     group = np.repeat(np.arange(20), 10)
     # 'year' is in BLACKLIST
     df = pd.DataFrame({'year': group, 'x': rng.normal(size=n)})
-    candidates = detectGroupCandidates(df)
+    candidates = detect_group_candidates(df)
     assert all(c.name != 'year' for c in candidates)
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from metabeta.utils.evaluation import simulatorClipped
+from metabeta.utils.evaluation import simulator_clipped
 from metabeta.utils.families import POISSON_ETA_CLIP_MAX
 
 
@@ -33,11 +33,11 @@ def test_flags_valid_observations_above_the_clip(tmp_path):
     _write(path, lf=2)
     # dataset 1: η = 1 + 2·4 + 2 = 11 > 10; dataset 2: η = 51 only at the padded observation
     assert POISSON_ETA_CLIP_MAX == 10.0
-    np.testing.assert_array_equal(simulatorClipped(path), [False, True, False])
+    np.testing.assert_array_equal(simulator_clipped(path), [False, True, False])
 
 
 def test_other_families_and_real_data_are_never_clipped(tmp_path):
     for lf, with_params in ((0, True), (1, True), (2, False)):
         path = tmp_path / f'test_{lf}_{with_params}.npz'
         _write(path, lf=lf, with_params=with_params)
-        np.testing.assert_array_equal(simulatorClipped(path), [False, False, False])
+        np.testing.assert_array_equal(simulator_clipped(path), [False, False, False])
