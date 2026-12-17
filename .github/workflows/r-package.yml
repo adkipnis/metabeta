@@ -73,7 +73,9 @@ jobs:
       - name: Write the test script
         run: |
           if [ "${{ matrix.variant }}" = deepbind ]; then
-            echo 'reticulate::py_run_string("import os, sys; sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)")' > run-tests.R
+            # load the package first, so that its py_require() declares metabeta before Python starts
+            echo 'pkgload::load_all("R-package", quiet = TRUE)' > run-tests.R
+            echo 'reticulate::py_run_string("import os, sys; sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)")' >> run-tests.R
           fi
           echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
           cat run-tests.R
