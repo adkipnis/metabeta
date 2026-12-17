@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [preload, diagnose]
+        variant: [preload]
     name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
     runs-on: ubuntu-latest
 
@@ -87,13 +87,12 @@ jobs:
           echo 'reticulate::py_run_file("${{ matrix.variant }}.py")' >> run-tests.R
           echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
 
-      - name: Run tests
+      - name: Run tests under gdb, logging the bindings
         run: |
-          if [ "${{ matrix.variant }}" = diagnose ]; then
-            export LD_DEBUG=bindings LD_DEBUG_OUTPUT="$PWD/ld"
-          fi
-          Rscript run-tests.R
+          sudo apt-get install -y -qq gdb > /dev/null
+          printf '%s\n' 'set pagination off' 'handle SIGPIPE nostop noprint' 'run' 'thread apply 1 bt 25' > gdb-commands
+          LD_DEBUG=bindings LD_DEBUG_OUTPUT="$PWD/ld" R --vanilla -d gdb --debugger-args="-batch -x gdb-commands" -f run-tests.R
 
       - name: Show the bindings of cblas_sgemm_batch
-        if: always() && matrix.variant == 'diagnose'
-        run: grep -h "cblas_sgemm_batch" ld.* | sort | uniq -c | head -20
+        if: always()
+        run: grep -h "sgemm_batch" ld.* | sed 's/^ *[0-9]*://' | sort | uniq -c | head -20
