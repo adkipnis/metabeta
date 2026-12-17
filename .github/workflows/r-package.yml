@@ -31,5 +31,8 @@ jobs:
 
       - name: Check package
         uses: r-lib/actions/check-r-package@v2
+        env:
+          # setup-r sets NOT_CRAN=true, which would run the Python tests
+          NOT_CRAN: false
         with:
           working-directory: R-package
