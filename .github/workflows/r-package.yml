@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [scopes, nofastpath]
+        variant: [deepbind, preload]
     name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
     runs-on: ubuntu-latest
 
@@ -65,32 +65,21 @@ jobs:
 
       - name: Write the test script
         run: |
-          cat > scopes.py <<'PY'
+          cat > deepbind.py <<'PY'
+          import os, sys
+          print('torch loaded before the fix:', 'torch' in sys.modules, flush=True)
+          sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)
+          PY
+          cat > preload.py <<'PY'
           import ctypes, importlib.util, os, sys
-          print('torch loaded before the preload:', 'torch' in sys.modules)
+          print('torch loaded before the fix:', 'torch' in sys.modules, flush=True)
           lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib', 'libtorch_cpu.so')
-          print('preloading', lib, flush=True)
           ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
-          print('preloaded', flush=True)
           PY
-          cat > nofastpath.py <<'PY'
-          import torch
-          torch.backends.mha.set_fastpath_enabled(False)
-          print('fast path enabled:', torch.backends.mha.get_fastpath_enabled())
-          PY
-          echo 'pkgload::load_all("R-package", quiet = TRUE)' > run-tests.R
+          # helpers = FALSE: the test helper imports metabeta, and with it torch, when NOT_CRAN is true
+          echo 'pkgload::load_all("R-package", helpers = FALSE, quiet = TRUE)' > run-tests.R
           echo 'reticulate::py_run_file("${{ matrix.variant }}.py")' >> run-tests.R
           echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
 
       - name: Run tests
-        run: |
-          if [ "${{ matrix.variant }}" = scopes ]; then
-            export LD_DEBUG=files,scopes LD_DEBUG_OUTPUT="$PWD/ld"
-          fi
-          Rscript run-tests.R
-
-      - name: Show how libtorch_cpu was loaded
-        if: always() && matrix.variant == 'scopes'
-        run: |
-          f=$(grep -l "libtorch_cpu" ld.* | head -1)
-          grep -n "libtorch_cpu\|DEEPBIND\|libblas.so.3\|libopenblas" "$f" | head -40
+        run: Rscript run-tests.R
