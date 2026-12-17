@@ -39,11 +39,11 @@ jobs:
 
   python:
     # the tests that call Python, with reticulate installing Python and metabeta as for a user;
-    # the variants trace a segfault in MetaBeta.sample (debugging, temporary)
+    # the variants test a fix for torch's batched GEMM binding to R's OpenBLAS (temporary)
     strategy:
       fail-fast: false
       matrix:
-        variant: [faulthandler, gdb]
+        variant: [reference-blas, deepbind]
     name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
     runs-on: ubuntu-latest
 
@@ -63,19 +63,20 @@ jobs:
           extra-packages: any::pkgload
           needs: check
 
+      - name: Switch R to the reference BLAS
+        if: matrix.variant == 'reference-blas'
+        run: |
+          sudo apt-get install -y -qq libblas3 > /dev/null
+          sudo update-alternatives --set libblas.so.3-x86_64-linux-gnu /usr/lib/x86_64-linux-gnu/blas/libblas.so.3
+          Rscript -e 'sessionInfo()' | grep -i blas
+
       - name: Write the test script
         run: |
-          echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' > run-tests.R
-          printf '%s\n' 'set pagination off' 'handle SIGPIPE nostop noprint' 'run' 'thread apply all bt 40' > gdb-commands
+          if [ "${{ matrix.variant }}" = deepbind ]; then
+            echo 'reticulate::py_run_string("import os, sys; sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)")' > run-tests.R
+          fi
+          echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
+          cat run-tests.R
 
-      - name: Run tests with Python's faulthandler
-        if: matrix.variant == 'faulthandler'
-        env:
-          PYTHONFAULTHANDLER: 1
+      - name: Run tests
         run: Rscript run-tests.R
-
-      - name: Run tests under gdb
-        if: matrix.variant == 'gdb'
-        run: |
-          sudo apt-get install -y -qq gdb > /dev/null
-          R --vanilla -d gdb --debugger-args="-batch -x gdb-commands" -f run-tests.R
