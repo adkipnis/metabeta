@@ -36,3 +36,50 @@ jobs:
           NOT_CRAN: false
         with:
           working-directory: R-package
+
+  python:
+    # the tests that call Python, with reticulate installing Python and metabeta as for a user;
+    # the variants narrow down a segfault after the first network load (debugging, temporary)
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [plain, no-progress-bars, one-thread, predownloaded]
+    name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install dependencies
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: R-package
+          extra-packages: any::pkgload
+          needs: check
+
+      - name: Install uv
+        if: matrix.variant == 'predownloaded'
+        uses: astral-sh/setup-uv@v10.1.0
+
+      - name: Download the networks outside R
+        if: matrix.variant == 'predownloaded'
+        run: |
+          for family in gaussian bernoulli poisson; do
+            uvx --from huggingface_hub hf download adkipnis/metabeta metabeta-$family.pt --revision v1
+          done
+
+      - name: Set the variant's environment
+        run: |
+          case "${{ matrix.variant }}" in
+            no-progress-bars) echo "HF_HUB_DISABLE_PROGRESS_BARS=1" >> "$GITHUB_ENV" ;;
+            one-thread) echo "OMP_NUM_THREADS=1" >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: Run tests
+        run: Rscript -e 'testthat::test_local("R-package", reporter = "location", stop_on_failure = TRUE)'
