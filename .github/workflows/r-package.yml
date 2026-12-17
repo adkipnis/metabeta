@@ -39,11 +39,11 @@ jobs:
 
   python:
     # the tests that call Python, with reticulate installing Python and metabeta as for a user;
-    # the variants test a fix for torch's batched GEMM binding to R's OpenBLAS (temporary)
+    # the variants test fixes for torch's batched GEMM binding to R's OpenBLAS (temporary)
     strategy:
       fail-fast: false
       matrix:
-        variant: [preload]
+        variant: [scopes, nofastpath]
     name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
     runs-on: ubuntu-latest
 
@@ -65,34 +65,32 @@ jobs:
 
       - name: Write the test script
         run: |
-          cat > preload.py <<'PY'
-          import ctypes, importlib.util, os
+          cat > scopes.py <<'PY'
+          import ctypes, importlib.util, os, sys
+          print('torch loaded before the preload:', 'torch' in sys.modules)
           lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib', 'libtorch_cpu.so')
+          print('preloading', lib, flush=True)
           ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
-          print('preloaded', lib)
+          print('preloaded', flush=True)
           PY
-          cat > diagnose.py <<'PY'
-          import importlib.util, os, subprocess, sys
-          sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)
-          lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib')
-          for name in ['libtorch_cpu.so', 'libtorch_global_deps.so', 'libtorch.so']:
-              path = os.path.join(lib, name)
-              if os.path.exists(path):
-                  syms = subprocess.run(['nm', '-D', path], capture_output=True, text=True).stdout
-                  print(name, [l for l in syms.splitlines() if 'sgemm_batch' in l])
-                  needed = subprocess.run(['readelf', '-d', path], capture_output=True, text=True).stdout
-                  print(name, [l.split()[-1] for l in needed.splitlines() if 'NEEDED' in l])
+          cat > nofastpath.py <<'PY'
+          import torch
+          torch.backends.mha.set_fastpath_enabled(False)
+          print('fast path enabled:', torch.backends.mha.get_fastpath_enabled())
           PY
           echo 'pkgload::load_all("R-package", quiet = TRUE)' > run-tests.R
           echo 'reticulate::py_run_file("${{ matrix.variant }}.py")' >> run-tests.R
           echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
 
-      - name: Run tests under gdb, logging the bindings
+      - name: Run tests
         run: |
-          sudo apt-get install -y -qq gdb > /dev/null
-          printf '%s\n' 'set pagination off' 'handle SIGPIPE nostop noprint' 'run' 'thread apply 1 bt 25' > gdb-commands
-          LD_DEBUG=bindings LD_DEBUG_OUTPUT="$PWD/ld" R --vanilla -d gdb --debugger-args="-batch -x gdb-commands" -f run-tests.R
+          if [ "${{ matrix.variant }}" = scopes ]; then
+            export LD_DEBUG=files,scopes LD_DEBUG_OUTPUT="$PWD/ld"
+          fi
+          Rscript run-tests.R
 
-      - name: Show the bindings of cblas_sgemm_batch
-        if: always()
-        run: grep -h "sgemm_batch" ld.* | sed 's/^ *[0-9]*://' | sort | uniq -c | head -20
+      - name: Show how libtorch_cpu was loaded
+        if: always() && matrix.variant == 'scopes'
+        run: |
+          f=$(grep -l "libtorch_cpu" ld.* | head -1)
+          grep -n "libtorch_cpu\|DEEPBIND\|libblas.so.3\|libopenblas" "$f" | head -40
