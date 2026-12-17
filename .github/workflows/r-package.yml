@@ -39,12 +39,8 @@ jobs:
 
   python:
     # the tests that call Python, with reticulate installing Python and metabeta as for a user;
-    # the variants test fixes for torch's batched GEMM binding to R's OpenBLAS (temporary)
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [deepbind, preload]
-    name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
+    # on Linux, this covers torch next to R's OpenBLAS (#100)
+    name: ubuntu-latest, R release, Python tests
     runs-on: ubuntu-latest
 
     steps:
@@ -63,23 +59,5 @@ jobs:
           extra-packages: any::pkgload
           needs: check
 
-      - name: Write the test script
-        run: |
-          cat > deepbind.py <<'PY'
-          import os, sys
-          print('torch loaded before the fix:', 'torch' in sys.modules, flush=True)
-          sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)
-          PY
-          cat > preload.py <<'PY'
-          import ctypes, importlib.util, os, sys
-          print('torch loaded before the fix:', 'torch' in sys.modules, flush=True)
-          lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib', 'libtorch_cpu.so')
-          ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
-          PY
-          # helpers = FALSE: the test helper imports metabeta, and with it torch, when NOT_CRAN is true
-          echo 'pkgload::load_all("R-package", helpers = FALSE, quiet = TRUE)' > run-tests.R
-          echo 'reticulate::py_run_file("${{ matrix.variant }}.py")' >> run-tests.R
-          echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
-
       - name: Run tests
-        run: Rscript run-tests.R
+        run: Rscript -e 'testthat::test_local("R-package", stop_on_failure = TRUE)'
