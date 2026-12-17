@@ -33,6 +33,9 @@
 
 \item{...}{Ignored.}
 }
+\value{
+A \pkg{posterior} draws object of the format the method names.
+}
 \description{
 Methods for the \pkg{posterior} generics, with the variable names of
 \pkg{brms} (\code{b_Intercept}, \code{sd_Subject__Days}, \code{r_Subject[308,Days]}, ...).

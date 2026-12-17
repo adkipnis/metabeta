@@ -84,6 +84,7 @@ nsamples.metabetafit <- function(object, subset = NULL, incl_warmup = FALSE, ...
 #' @param regex Treat `variable` as regular expressions?
 #' @param inc_warmup Ignored: metabeta stores no warmup draws.
 #' @param ... Ignored.
+#' @return A \pkg{posterior} draws object of the format the method names.
 #' @name draws-brms
 NULL
 
