@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [reference-blas, deepbind]
+        variant: [preload, diagnose]
     name: ubuntu-latest, R release, Python tests, ${{ matrix.variant }}
     runs-on: ubuntu-latest
 
@@ -63,22 +63,37 @@ jobs:
           extra-packages: any::pkgload
           needs: check
 
-      - name: Switch R to the reference BLAS
-        if: matrix.variant == 'reference-blas'
-        run: |
-          sudo apt-get install -y -qq libblas3 > /dev/null
-          sudo update-alternatives --set libblas.so.3-x86_64-linux-gnu /usr/lib/x86_64-linux-gnu/blas/libblas.so.3
-          Rscript -e 'sessionInfo()' | grep -i blas
-
       - name: Write the test script
         run: |
-          if [ "${{ matrix.variant }}" = deepbind ]; then
-            # load the package first, so that its py_require() declares metabeta before Python starts
-            echo 'pkgload::load_all("R-package", quiet = TRUE)' > run-tests.R
-            echo 'reticulate::py_run_string("import os, sys; sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)")' >> run-tests.R
-          fi
+          cat > preload.py <<'PY'
+          import ctypes, importlib.util, os
+          lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib', 'libtorch_cpu.so')
+          ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
+          print('preloaded', lib)
+          PY
+          cat > diagnose.py <<'PY'
+          import importlib.util, os, subprocess, sys
+          sys.setdlopenflags(sys.getdlopenflags() | os.RTLD_DEEPBIND)
+          lib = os.path.join(os.path.dirname(importlib.util.find_spec('torch').origin), 'lib')
+          for name in ['libtorch_cpu.so', 'libtorch_global_deps.so', 'libtorch.so']:
+              path = os.path.join(lib, name)
+              if os.path.exists(path):
+                  syms = subprocess.run(['nm', '-D', path], capture_output=True, text=True).stdout
+                  print(name, [l for l in syms.splitlines() if 'sgemm_batch' in l])
+                  needed = subprocess.run(['readelf', '-d', path], capture_output=True, text=True).stdout
+                  print(name, [l.split()[-1] for l in needed.splitlines() if 'NEEDED' in l])
+          PY
+          echo 'pkgload::load_all("R-package", quiet = TRUE)' > run-tests.R
+          echo 'reticulate::py_run_file("${{ matrix.variant }}.py")' >> run-tests.R
           echo 'testthat::test_local("R-package", filter = "python", reporter = "location", stop_on_failure = TRUE)' >> run-tests.R
-          cat run-tests.R
 
       - name: Run tests
-        run: Rscript run-tests.R
+        run: |
+          if [ "${{ matrix.variant }}" = diagnose ]; then
+            export LD_DEBUG=bindings LD_DEBUG_OUTPUT="$PWD/ld"
+          fi
+          Rscript run-tests.R
+
+      - name: Show the bindings of cblas_sgemm_batch
+        if: always() && matrix.variant == 'diagnose'
+        run: grep -h "cblas_sgemm_batch" ld.* | sort | uniq -c | head -20
