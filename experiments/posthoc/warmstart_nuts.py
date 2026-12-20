@@ -406,7 +406,7 @@ def compute_quality(
         'nrmse': _mean_active(summary.nrmse, active_d, active_q, has_eps),
         'eace': _mean_active(summary.eace, active_d, active_q, has_eps),
         'loo_nll': summary.mloonll if summary.loo_nll is not None else float('nan'),
-        'loo_k': summary.mloo_k if summary.loo_pareto_k is not None else float('nan'),
+        'loo_k': summary.mloo_k_share if summary.loo_k_share is not None else float('nan'),
     }
 
 
@@ -426,7 +426,7 @@ def print_quality_table(quality: dict[str, dict[str, float]], active_conds: list
                 f'{q["loo_k"]:.3f}' if np.isfinite(q['loo_k']) else '-',
             ]
         )
-    headers = ['Condition', 'r ↑', 'NRMSE ↓', 'EACE ↓', 'LOO-NLL ↓', 'LOO k']
+    headers = ['Condition', 'r ↑', 'NRMSE ↓', 'EACE ↓', 'LOO-NLL ↓', 'LOO k̂ > 0.7']
     print(tabulate(rows, headers=headers, tablefmt='simple'))
     return tabulate(rows, headers=headers, tablefmt='pipe')
 

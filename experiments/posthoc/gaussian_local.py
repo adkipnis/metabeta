@@ -246,7 +246,6 @@ def _make_row(label: str, summary, fit_label: str) -> dict:
         'NRMSE_rfx': float(nrmse_rfx.mean()) if nrmse_rfx is not None else None,
         'R': _mean_excl(summary.corr),
         'ECE': _mean_excl(summary.ece),
-        'RFX_joint_ECE': summary.rfx_joint_ece,
         fit_label: summary.mfit,
         'ppNLL': summary.mnll,
         'LOO-NLL': (float(summary.loo_nll.median()) if summary.loo_nll is not None else None),
