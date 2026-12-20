@@ -25,6 +25,7 @@ import torch
 from scipy.stats import spearmanr
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
 from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.device import set_device
@@ -44,7 +45,7 @@ from metabeta.utils.posterior_eval import (
 )
 
 # real_posterior.py sits in this directory (on sys.path[0] at run time).
-from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
+from real_posterior import _median_mad
 
 logger = logging.getLogger(__name__)
 
@@ -159,10 +160,11 @@ def _agreement_arrays(
         seed=seed,
         summary_chunk_size=summary_chunk_size,
     )
+    agreement = scores.agreement(proposal, proposal_nuts, batch_c)['all']
     return {
-        'r': compute_corr(proposal, proposal_nuts, batch_c),
-        'sigma_ratio': compute_sigma_ratio(proposal, proposal_nuts, batch_c),
-        'rank_mad': compute_rank_mad(proposal, proposal_nuts, batch_c),
+        'r': agreement['r'],
+        'sigma_ratio': agreement['sigma_ratio'],
+        'rank_mad': agreement['rank_mad'],
         'delta_nll': (summary.per_dataset.loo_nll - nuts_loo).float().numpy(),
     }
 

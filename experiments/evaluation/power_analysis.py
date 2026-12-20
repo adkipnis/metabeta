@@ -50,6 +50,7 @@ from matplotlib.lines import Line2D
 from scipy import stats
 
 from metabeta import MetaBeta
+from metabeta.evaluation import scores
 from metabeta.evaluation.summary import get_summary
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
 from metabeta.utils.evaluation import nuts_converged, subset_proposal
@@ -62,7 +63,7 @@ from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.results import Proposal
 
 # sibling experiment script (this directory is sys.path[0] at run time)
-from real_posterior import _median_mad, compute_corr, compute_rank_mad, compute_sigma_ratio
+from real_posterior import _median_mad
 
 # =============================================================================
 # Designs
@@ -416,9 +417,9 @@ class PowerAnalysis:
         p_comp.rescale(batch['sd_y'])
         self._detections(units, conv, 'comp', p_comp)
         units.loc[units.nuts_level == 2, ['comp_lo', 'comp_hi', 'comp_detect']] = np.nan
-        units.loc[conv, 'r'] = compute_corr(p_mb, p_nuts, batch)
-        units.loc[conv, 'sigma_ratio'] = compute_sigma_ratio(p_mb, p_nuts, batch)
-        units.loc[conv, 'rank_mad'] = compute_rank_mad(p_mb, p_nuts, batch)
+        agreement = scores.agreement(p_mb, p_nuts, batch)['all']
+        for metric in ('r', 'sigma_ratio', 'rank_mad'):
+            units.loc[conv, metric] = agreement[metric]
         units.loc[conv, 'delta_nll'] = loo['mb'] - loo['nuts']
         units['delta_tpd'] = float(mb_tpd) - units['nuts_duration']
         units.to_csv(self.outdir / 'compare.csv', index=False)

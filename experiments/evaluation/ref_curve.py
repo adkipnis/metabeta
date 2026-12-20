@@ -33,6 +33,7 @@ import numpy as np
 import torch
 from matplotlib import pyplot as plt
 
+from metabeta.evaluation import scores
 from metabeta.utils.dataloader import subset_batch
 from metabeta.utils.device import set_device
 from metabeta.utils.evaluation import nuts_converged, reference_converged, subset_proposal
@@ -63,7 +64,6 @@ from oracle_posterior import (  # noqa: E402
     load_regime_batch,
     method_fit_batch,
 )
-from real_posterior import compute_corr, compute_rank_mad, compute_sigma_ratio  # noqa: E402
 from runtimes import (
     FAMILY_NAMES,
     MB_DEFAULT,
@@ -326,11 +326,8 @@ class CurveExperiment:
         p = subset_proposal(proposal, common[success])
         ref = subset_proposal(reference, common[ref_success])
         batch = subset_batch(ctx['data'], common)  # the metrics read only its masks
-        metrics = {
-            'r': compute_corr(p, ref, batch),
-            'sigma_ratio': compute_sigma_ratio(p, ref, batch),
-            'rank_mad': compute_rank_mad(p, ref, batch),
-        }
+        agreement = scores.agreement(p, ref, batch)['all']
+        metrics = {metric: agreement[metric] for metric in ('r', 'sigma_ratio', 'rank_mad')}
         groups = {'all': np.ones(int(common.sum()), bool)}
         if own is not None:
             own = own[common[success]]

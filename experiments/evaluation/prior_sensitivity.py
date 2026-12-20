@@ -111,7 +111,8 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from tabulate import tabulate
 
-from metabeta.evaluation.predictive import get_posterior_predictive, psis_loo_nll
+from metabeta.evaluation import scores
+from metabeta.evaluation.predictive import get_posterior_predictive
 from metabeta.models.api import IMH_ACCEPT_WARN, IMH_ESS_WARN, PSIS_K_THRESHOLD
 from metabeta.posthoc.evidence import T_N_INNER, t_evidence
 from metabeta.posthoc.metropolis import IS2_N_INNER
@@ -127,9 +128,6 @@ from metabeta.utils.posterior_eval import MOVES_RW
 from metabeta.utils.priors import bambi_default_priors
 from metabeta.utils.results import Proposal
 from metabeta.utils.sampling import set_seed
-
-# sibling experiment scripts (this directory is sys.path[0] at run time)
-from real_posterior import compute_corr, compute_rank_mad, compute_sigma_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -746,10 +744,11 @@ class PriorSensitivity:
         key_z = abs(np.median(a) - np.median(b)) / b.std()
         near0 = lambda x: float((np.abs(x) < NEAR_ZERO).mean())
         width_ratio = width(a) / width(b)
+        agreement = scores.agreement(p, nuts, batch1)['all']
         return {
-            'r': compute_corr(p, nuts, batch1)[0],
-            'sigma_ratio': compute_sigma_ratio(p, nuts, batch1)[0],
-            'rank_mad': compute_rank_mad(p, nuts, batch1)[0],
+            'r': agreement['r'][0],
+            'sigma_ratio': agreement['sigma_ratio'][0],
+            'rank_mad': agreement['rank_mad'][0],
             'delta_loo_nll': self.loo_nll(p, batch1, lf) - self.loo_nll(nuts, batch1, lf),
             'key_z': key_z,
             'key_width_ratio': width_ratio,
@@ -763,7 +762,8 @@ class PriorSensitivity:
     @staticmethod
     def loo_nll(p: Proposal, batch1: dict, lf: int) -> float:
         pp = get_posterior_predictive(p, batch1, likelihood_family=lf)
-        return float(psis_loo_nll(pp, batch1)[0][0])
+        log_p = pp.log_prob(batch1['y'].unsqueeze(-1))  # (1, m, n, s)
+        return float(scores.loo(log_p, batch1['mask_n'])[0][0])
 
     # --------------------------------------------------------------------------
     # reports
@@ -1539,7 +1539,6 @@ class PriorSensitivity:
             ax.yaxis.set_label_coords(YLABEL_X, 0.5)
             label, family = PAPER_NAMES[name]
             ax.set_title(f'{label} ({family})')
-        # one legend for all panels: the half-Normal SD scale is each panel's reference scale
         fig.legend(
             [Line2D([], [], color=C_MB, lw=1.6), Line2D([], [], color=C_MB, ls=':', lw=1.6),
              Line2D([], [], color=C_NUTS, marker='o', ls='', ms=4.5),

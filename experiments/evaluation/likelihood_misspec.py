@@ -35,6 +35,7 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
 from metabeta.utils.evaluation import nuts_converged, simulator_clipped, subset_proposal
 from metabeta.utils.device import set_device
@@ -63,7 +64,7 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
 from condition_number import LF_FROM_FAM, METHOD_LABELS, _fmt_ms
-from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
+from real_posterior import _median_mad
 from data_poverty import local_entries, global_entries, _eace, _nrmse, _nrmse_by_type
 
 logger = logging.getLogger(__name__)
@@ -255,9 +256,9 @@ def collect_condition(
             seed=cfg.seed,
             summary_chunk_size=cfg.summary_chunk_size,
         )
-        out[f'{m}:r'] = compute_corr(proposal, proposal_nuts, batch)
-        out[f'{m}:sigma_ratio'] = compute_sigma_ratio(proposal, proposal_nuts, batch)
-        out[f'{m}:rank_mad'] = compute_rank_mad(proposal, proposal_nuts, batch)
+        agreement = scores.agreement(proposal, proposal_nuts, batch)['all']
+        for metric in ('r', 'sigma_ratio', 'rank_mad'):
+            out[f'{m}:{metric}'] = agreement[metric]
         out[f'{m}:loo'] = np.full(B, np.nan, dtype=np.float32)
         out[f'{m}:loo'][finite[m]] = summary.per_dataset.loo_nll.float().numpy()
         out[f'{m}:delta_nll'] = out[f'{m}:loo'] - nuts_loo
