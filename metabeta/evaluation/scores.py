@@ -18,6 +18,7 @@ nll               scores the posterior predictive in-sample
 loo               scores the posterior predictive by PSIS-LOO
 predictive_fit    scores the predictive means by R² or AUC (deviance for counts)
 agreement         scores a method's marginal posteriors against a reference's, per dataset
+split_agreement   scores a method against halves of a reference's chains, per dataset
 chain_split_null  scores half of a reference's chains against the other half, per dataset
 """
 
@@ -40,6 +41,10 @@ LOO_K_MAX = 0.7
 RANK_MAD_QUANTILES = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
 
 AGREEMENT_METRICS = ('r', 'sigma_ratio', 'pit_distance', 'w1_distance', 'rank_mad')
+
+# the reference halves of BayesVet's chain-split null: its candidate half pools chains 0 and k,
+# its reference half the other two (bayesvet.nulls._SPLITS)
+REFERENCE_HALVES = ((2, 3), (1, 3), (1, 2))
 
 # the agreement metrics scored per parameter, each summarized by its median over the parameters
 PER_PARAMETER = {
@@ -189,17 +194,40 @@ def agreement(
         draws, labels = _dataset_draws(candidate, data, i)  # (s, P), (P,)
         reference_draws, _ = _dataset_draws(reference, data, i)  # (s', P)
         w = None if weights is None else weights[i]  # (s,)
+        _fill(out, i, labels, *_score_dataset(draws, reference_draws, w, labels))
+    return out
+
+
+def split_agreement(
+    candidate: Proposal,
+    reference: Proposal,
+    data: dict[str, torch.Tensor],
+) -> dict[str, dict[str, np.ndarray]]:
+    """`agreement` against each reference half of `chain_split_null` (REFERENCE_HALVES), with
+    each score averaged over the halves (per parameter before the median), as the null averages
+    its splits. The candidate then faces a reference of the null's size and autocorrelation, so
+    its scores compare with the null's. The reference's draws are chain-major.
+    """
+    out = _empty_agreement(candidate)
+    weights = _numpy(candidate.weights)  # (b, s)
+    for i in range(candidate.ffx.shape[0]):
+        draws, labels = _dataset_draws(candidate, data, i)  # (s, P), (P,)
+        reference_draws, _ = _dataset_draws(reference, data, i)  # (s', P)
+        chains = reference_draws.reshape(4, -1, reference_draws.shape[1])  # (4, s' / 4, P)
+        w = None if weights is None else weights[i]  # (s,)
+        halves = [
+            _score_dataset(draws, chains[list(half)].reshape(-1, chains.shape[2]), w, labels)
+            for half in REFERENCE_HALVES
+        ]
         per_parameter = {
-            metric: score(draws[None], reference_draws[None], None if w is None else w[None])[0]
-            for metric, score in PER_PARAMETER.items()
+            metric: np.mean([scores[metric] for scores, _ in halves], axis=0)
+            for metric in PER_PARAMETER
         }  # (P,) each
-        fractions = _rank_fractions(draws.T, reference_draws.T, w)  # (P, s')
-        for key, columns in _class_columns(labels):
-            metrics = out[key]
-            for metric, values in per_parameter.items():
-                metrics[metric][i] = _lower_median(values[columns])
-            metrics['rank_mad'][i] = _rank_mad(fractions[columns])
-            metrics['r'][i] = _correlate_means(draws, reference_draws, w, columns)
+        pooled = {
+            key: {metric: np.mean([p[key][metric] for _, p in halves]) for metric in metrics}
+            for key, metrics in halves[0][1].items()
+        }
+        _fill(out, i, labels, per_parameter, pooled)
     return out
 
 
@@ -220,14 +248,55 @@ def chain_split_null(
             metric: nulls.chain_split_null(score, chains)[0]
             for metric, score in PER_PARAMETER.items()
         }  # (P,) each
-        for key, columns in _class_columns(labels):
-            metrics = out[key]
-            for metric, values in per_parameter.items():
-                metrics[metric][i] = _lower_median(values[columns])
-            pooled = chains[..., columns]  # (1, 4, s / 4, P')
-            metrics['rank_mad'][i] = nulls.chain_split_null(_rank_mad_score, pooled)[0]
-            metrics['r'][i] = nulls.chain_split_null(_correlation_score, pooled)[0]
+        pooled = {
+            key: {
+                'rank_mad': nulls.chain_split_null(_rank_mad_score, chains[..., columns])[0],
+                'r': nulls.chain_split_null(_correlation_score, chains[..., columns])[0],
+            }
+            for key, columns in _class_columns(labels)
+        }
+        _fill(out, i, labels, per_parameter, pooled)
     return out
+
+
+def _score_dataset(
+    draws: np.ndarray,  # (s, P)
+    reference_draws: np.ndarray,  # (s', P)
+    weights: np.ndarray | None,  # (s,)
+    labels: np.ndarray,  # (P,)
+) -> tuple[dict[str, np.ndarray], dict[str, dict[str, float]]]:
+    """One dataset's scores: each of PER_PARAMETER per parameter (P,), and rank-MAD and r per
+    class ('all' included)."""
+    w = None if weights is None else weights[None]  # (1, s)
+    per_parameter = {
+        metric: score(draws[None], reference_draws[None], w)[0]
+        for metric, score in PER_PARAMETER.items()
+    }  # (P,) each
+    fractions = _rank_fractions(draws.T, reference_draws.T, weights)  # (P, s')
+    pooled = {
+        key: {
+            'rank_mad': _rank_mad(fractions[columns]),
+            'r': _correlate_means(draws, reference_draws, weights, columns),
+        }
+        for key, columns in _class_columns(labels)
+    }
+    return per_parameter, pooled
+
+
+def _fill(
+    out: dict[str, dict[str, np.ndarray]],
+    i: int,
+    labels: np.ndarray,
+    per_parameter: dict[str, np.ndarray],
+    pooled: dict[str, dict[str, float]],
+) -> None:
+    """Writes dataset i's scores into `out`: the median of each per-parameter score over a
+    class's columns, and the class's pooled scores."""
+    for key, columns in _class_columns(labels):
+        for metric, values in per_parameter.items():
+            out[key][metric][i] = _lower_median(values[columns])
+        for metric, value in pooled[key].items():
+            out[key][metric][i] = value
 
 
 def _empty_agreement(proposal: Proposal) -> dict[str, dict[str, np.ndarray]]:
