@@ -46,6 +46,7 @@ import pandas as pd
 import torch
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.evaluation.summary import EvaluationSummary
 from metabeta.utils.constants import (
     FFX_FAMILIES,
@@ -56,7 +57,7 @@ from metabeta.utils.constants import (
 )
 from metabeta.utils.dataloader import Collection, collate_grouped
 from metabeta.utils.device import set_device
-from metabeta.utils.evaluation import nuts_converged, simulator_clipped
+from metabeta.utils.evaluation import SUMMARY_SUFFIX, nuts_converged, simulator_clipped
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
 from metabeta.utils.logger import setup_logging
 from metabeta.utils.posterior_eval import (
@@ -79,9 +80,9 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
 from condition_number import LF_FROM_FAM, _fmt_ms
-from data_poverty import ECE_ALPHAS, global_entries, local_entries
+from data_poverty import LEVELS, global_entries, local_entries, inside
 from likelihood_misspec import FAMILY_NAMES
-from real_posterior import _median_mad, compute_corr, compute_rank_mad, compute_sigma_ratio
+from real_posterior import _median_mad
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +273,10 @@ class FixedPriorStudy:
 
         Both names hold the same rescaled full-split summary (identical to 1e-6 on small-n).
         """
-        for name in (f'summary_test_nuts2_lf{self.lf}_rs1_all.pt', 'summary_test_nuts2.pt'):
+        for name in (
+            f'summary_test_nuts2_lf{self.lf}_rs1_all{SUMMARY_SUFFIX}',
+            f'summary_test_nuts2{SUMMARY_SUFFIX}',
+        ):
             full = data_path.parent / name
             if full.exists():
                 loo = EvaluationSummary.load(full).per_dataset.loo_nll.float().numpy()
@@ -325,8 +329,9 @@ class FixedPriorStudy:
             ('l', l_ids, local_entries(proposal, batch, ones)),
         ):
             out[f'{kind}_n'] = np.bincount(ids, minlength=B)
-            for j, a in enumerate(ECE_ALPHAS):
-                out[f'{kind}_in{a:g}'] = np.bincount(ids, weights=e['inside'][:, j], minlength=B)
+            hits = inside(e['rank'], LEVELS)  # (E, L)
+            for j, level in enumerate(LEVELS):
+                out[f'{kind}_in{level:g}'] = np.bincount(ids, weights=hits[:, j], minlength=B)
         return out
 
     def score(
@@ -354,10 +359,11 @@ class FixedPriorStudy:
             variant=variant,
         )
         loo = summary.per_dataset.loo_nll.float().numpy()
+        agreement = scores.agreement(proposal, ctx['nuts'], batch)['all']
         cols = {
-            'r': compute_corr(proposal, ctx['nuts'], batch),
-            'sigma_ratio': compute_sigma_ratio(proposal, ctx['nuts'], batch),
-            'rank_mad': compute_rank_mad(proposal, ctx['nuts'], batch),
+            'r': agreement['r'],
+            'sigma_ratio': agreement['sigma_ratio'],
+            'rank_mad': agreement['rank_mad'],
             'loo': loo,
             'delta_nll': loo - ctx['nuts_loo'],
             'accept': self.accept_rate(proposal) if method != 'mb' else np.full(len(loo), np.nan),
@@ -497,8 +503,8 @@ class FixedPriorStudy:
         n = df[f'{kind}_n'].sum()
         if n == 0:
             return float('nan')
-        cov = np.array([df[f'{kind}_in{a:g}'].sum() / n for a in ECE_ALPHAS])
-        return float(np.mean(np.abs(cov - (1.0 - np.array(ECE_ALPHAS)))))
+        cov = np.array([df[f'{kind}_in{level:g}'].sum() / n for level in LEVELS])
+        return float(np.mean(np.abs(cov - LEVELS)))
 
     @staticmethod
     def med_mad(x: pd.Series) -> str:
