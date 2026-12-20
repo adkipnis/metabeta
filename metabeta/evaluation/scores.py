@@ -18,6 +18,7 @@ nll               scores the posterior predictive in-sample
 loo               scores the posterior predictive by PSIS-LOO
 predictive_fit    scores the predictive means by R² or AUC (deviance for counts)
 agreement         scores a method's marginal posteriors against a reference's, per dataset
+chain_split_null  scores half of a reference's chains against the other half, per dataset
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import torch
 from torch import distributions as D
 
 from bayesvet import agreement as marginals
-from bayesvet import correctness, prediction
+from bayesvet import correctness, nulls, prediction
 from metabeta.evaluation.predictive import posterior_predictive_deviance
 from metabeta.utils.regularization import corr_to_lower
 from metabeta.utils.results import Proposal
@@ -39,6 +40,13 @@ LOO_K_MAX = 0.7
 RANK_MAD_QUANTILES = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
 
 AGREEMENT_METRICS = ('r', 'sigma_ratio', 'pit_distance', 'w1_distance', 'rank_mad')
+
+# the agreement metrics scored per parameter, each summarized by its median over the parameters
+PER_PARAMETER = {
+    'sigma_ratio': marginals.sigma_ratio,
+    'pit_distance': marginals.pit_distance,
+    'w1_distance': marginals.w1_distance,
+}
 
 
 # =====================================================================================
@@ -175,34 +183,73 @@ def agreement(
       of the two middle values for an even count (torch.median, as v2's sigma-ratio)
     - rank_mad: v2's rank-MAD of the reference's draws within the candidate's marginals
     """
-    classes = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if candidate.has_sigma_eps else []) + ['rfx']
-    b = candidate.ffx.shape[0]
-    out = {key: {metric: np.full(b, np.nan) for metric in AGREEMENT_METRICS} for key in classes}
-    out['all'] = {metric: np.full(b, np.nan) for metric in AGREEMENT_METRICS}
+    out = _empty_agreement(candidate)
     weights = _numpy(candidate.weights)  # (b, s)
-    for i in range(b):
+    for i in range(candidate.ffx.shape[0]):
         draws, labels = _dataset_draws(candidate, data, i)  # (s, P), (P,)
         reference_draws, _ = _dataset_draws(reference, data, i)  # (s', P)
         w = None if weights is None else weights[i]  # (s,)
         per_parameter = {
-            'sigma_ratio': marginals.sigma_ratio,
-            'pit_distance': marginals.pit_distance,
-            'w1_distance': marginals.w1_distance,
-        }
-        scores = {
             metric: score(draws[None], reference_draws[None], None if w is None else w[None])[0]
-            for metric, score in per_parameter.items()
+            for metric, score in PER_PARAMETER.items()
         }  # (P,) each
         fractions = _rank_fractions(draws.T, reference_draws.T, w)  # (P, s')
-        for key, metrics in out.items():
-            columns = labels == key if key != 'all' else np.ones(len(labels), dtype=bool)
-            if not columns.any():
-                continue
-            for metric in per_parameter:
-                metrics[metric][i] = torch.from_numpy(scores[metric][columns]).median().item()
+        for key, columns in _class_columns(labels):
+            metrics = out[key]
+            for metric, values in per_parameter.items():
+                metrics[metric][i] = _lower_median(values[columns])
             metrics['rank_mad'][i] = _rank_mad(fractions[columns])
             metrics['r'][i] = _correlate_means(draws, reference_draws, w, columns)
     return out
+
+
+def chain_split_null(
+    reference: Proposal,
+    data: dict[str, torch.Tensor],
+) -> dict[str, dict[str, np.ndarray]]:
+    """The agreement of the reference with itself: BayesVet's chain-split null of each metric of
+    `agreement`, half of the reference's four chains against the other half, per dataset (b,)
+    and summarized over the dataset's parameters as `agreement` does. The draws are chain-major,
+    as PyMC's (chains, draws) flattened.
+    """
+    out = _empty_agreement(reference)
+    for i in range(reference.ffx.shape[0]):
+        draws, labels = _dataset_draws(reference, data, i)  # (s, P), (P,)
+        chains = draws.reshape(4, -1, draws.shape[1])[None]  # (1, 4, s / 4, P)
+        per_parameter = {
+            metric: nulls.chain_split_null(score, chains)[0]
+            for metric, score in PER_PARAMETER.items()
+        }  # (P,) each
+        for key, columns in _class_columns(labels):
+            metrics = out[key]
+            for metric, values in per_parameter.items():
+                metrics[metric][i] = _lower_median(values[columns])
+            pooled = chains[..., columns]  # (1, 4, s / 4, P')
+            metrics['rank_mad'][i] = nulls.chain_split_null(_rank_mad_score, pooled)[0]
+            metrics['r'][i] = nulls.chain_split_null(_correlation_score, pooled)[0]
+    return out
+
+
+def _empty_agreement(proposal: Proposal) -> dict[str, dict[str, np.ndarray]]:
+    """NaN for each agreement metric of each dataset, over all parameters and per class."""
+    classes = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if proposal.has_sigma_eps else []) + ['rfx']
+    b = proposal.ffx.shape[0]
+    return {
+        key: {metric: np.full(b, np.nan) for metric in AGREEMENT_METRICS}
+        for key in classes + ['all']
+    }
+
+
+def _class_columns(labels: np.ndarray):
+    """'all' and each class present among a dataset's parameters, with its columns."""
+    yield 'all', np.ones(len(labels), dtype=bool)
+    for key in dict.fromkeys(labels):
+        yield key, labels == key
+
+
+def _lower_median(values: np.ndarray) -> float:
+    """torch.median: the lower of the two middle values for an even count, as v2's σ-ratio."""
+    return torch.from_numpy(values).median().item()
 
 
 def _dataset_draws(
@@ -231,6 +278,17 @@ def _correlate_means(
     if weights is not None:
         weights = np.broadcast_to(weights, candidate.shape[:2])  # (P, s)
     return float(marginals.correlation(candidate, reference, weights)[0])
+
+
+def _rank_mad_score(candidate: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """`_rank_mad` as a BayesVet metric of one dataset's pooled parameters: (1, s, P) -> (1,)."""
+    return np.array([_rank_mad(_rank_fractions(candidate[0].T, reference[0].T, None))])
+
+
+def _correlation_score(candidate: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """`_correlate_means` as a BayesVet metric of one dataset's parameters: (1, s, P) -> (1,)."""
+    columns = np.ones(candidate.shape[2], dtype=bool)
+    return np.array([_correlate_means(candidate[0], reference[0], None, columns)])
 
 
 def _rank_fractions(
