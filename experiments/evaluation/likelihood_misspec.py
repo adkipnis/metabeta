@@ -444,9 +444,9 @@ def quality_rows(
                     'method': label,
                     'first': j == 0,
                     'nrmse_g': _nrmse_by_type(glo, sel_g),
-                    'eace_g': _eace(glo['inside'][sel_g]),
-                    'nrmse_l': _nrmse(loc['se'][sel_l], loc['gt'][sel_l]),
-                    'eace_l': _eace(loc['inside'][sel_l]),
+                    'eace_g': _eace(glo['rank'][sel_g]),
+                    'nrmse_l': _nrmse(loc['mean'][sel_l], loc['gt'][sel_l]),
+                    'eace_l': _eace(loc['rank'][sel_l]),
                     # median, not mean: the raw flow posterior occasionally produces draws with
                     # catastrophic predictive density (worst under the Poisson exp link, where a
                     # single dataset can reach ~10^2 nats), and a mean over datasets reports
