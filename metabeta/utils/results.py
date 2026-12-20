@@ -365,7 +365,7 @@ def concat_proposals_batch(proposals: list[Proposal]) -> Proposal:
 # gathered weights, cumsum, contiguous cdf), so this bounds its transient peak near 4 GB.
 # Above it, the batch dimension is processed in chunks; quantiles are per-dataset, so the
 # chunking is exact. Without it the huge test split (512 x 200 groups x 4000 draws x q)
-# needs ~50 GB per call, and get_credible_intervals makes one call per alpha.
+# needs ~50 GB per call.
 WQ_MAX_ELEMENTS = 2**27
 
 
