@@ -39,9 +39,9 @@ from oracle_posterior import (
     load_regime_batch,
     method_fit_batch,
 )
-from metabeta.evaluation.intervals import get_coverage_errors, get_coverages, get_credible_intervals
-from metabeta.evaluation.point import get_correlation, get_point_estimates, get_rmse
-from metabeta.evaluation.summary import EST_TYPE, _average_over_alpha
+from metabeta.evaluation import scores
+from metabeta.evaluation.point import get_point_estimates
+from metabeta.evaluation.summary import EST_TYPE
 from metabeta.plotting.recovery import _plot_recovery
 from metabeta.utils.dataloader import subset_batch
 from metabeta.utils.device import set_device
@@ -131,21 +131,18 @@ def correlated_mask(batch: dict[str, torch.Tensor]) -> np.ndarray:
 def corr_metrics(proposal: Proposal, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """Recovery / calibration of the correlation pairs only (no predictive block).
 
-    Mirrors the parameter block of get_summary (point estimates -> r / NRMSE, credible intervals
-    -> coverage errors -> ECE / EACE) and keeps only the ``corr_rfx`` entries, restricted to the
-    pairs that are active in at least one dataset.
+    Mirrors the parameter block of get_summary (ranks and point estimates -> r / NRMSE / ECE /
+    EACE) and keeps only the ``corr_rfx`` entries, restricted to the pairs that are active in at
+    least one dataset.
     """
     proposal.to('cpu')
     est = get_point_estimates(proposal, EST_TYPE)
     if 'corr_rfx' not in est:
         raise ValueError('proposal carries no correlation samples')
-    nrmse = get_rmse(est, batch, normalize=True)['corr_rfx']
-    corr = get_correlation(est, batch)['corr_rfx']
-    ci_dicts = get_credible_intervals(proposal)
-    cvrg = get_coverages(ci_dicts, batch)
-    err = get_coverage_errors(cvrg, log_ratio=False)
-    ece = _average_over_alpha(err)['corr_rfx']
-    eace = _average_over_alpha(err, absolute=True)['corr_rfx']
+    ranks = {'corr_rfx': scores.ranks(proposal, batch)['corr_rfx']}
+    pooled = scores.parameter_scores(ranks, est, scores.truths(batch))
+    nrmse, corr = pooled['nrmse']['corr_rfx'], pooled['corr']['corr_rfx']
+    ece, eace = pooled['ece']['corr_rfx'], pooled['eace']['corr_rfx']
 
     pair_mask = corr_pair_mask(batch)
     active = pair_mask.any(0)
