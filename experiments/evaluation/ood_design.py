@@ -51,6 +51,7 @@ from likelihood_misspec import (
     render_agreement_tex,
     render_quality_md,
     render_quality_tex,
+    save_per_dataset,
 )
 
 logger = logging.getLogger(__name__)
@@ -183,6 +184,7 @@ def main() -> None:
             md += [f'## Agreement, {size} only\n', tbl, '']
 
     stem = f'ood_design_{family}'
+    save_per_dataset(pooled_agree, outdir, stem)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
         render_agreement_tex(rows_agree, dp=cfg.decimals)

@@ -237,6 +237,9 @@ def collect_condition(
         'nuts:loo': nuts_loo,
     }
     entries = {NUTS_LABEL: kept_entries(proposal_nuts)}
+    null = scores.chain_split_null(proposal_nuts, batch)['all']
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'] = null[metric]
     for m in methods:
         proposal = proposals[m]
         # the summary rejects non-finite draws: compute it on the finite datasets only, under a
@@ -257,8 +260,10 @@ def collect_condition(
             summary_chunk_size=cfg.summary_chunk_size,
         )
         agreement = scores.agreement(proposal, proposal_nuts, batch)['all']
-        for metric in ('r', 'sigma_ratio', 'rank_mad'):
+        split = scores.split_agreement(proposal, proposal_nuts, batch)['all']
+        for metric in scores.AGREEMENT_METRICS:
             out[f'{m}:{metric}'] = agreement[metric]
+            out[f'{m}:split:{metric}'] = split[metric]
         out[f'{m}:loo'] = np.full(B, np.nan, dtype=np.float32)
         out[f'{m}:loo'][finite[m]] = summary.per_dataset.loo_nll.float().numpy()
         out[f'{m}:delta_nll'] = out[f'{m}:loo'] - nuts_loo
@@ -315,6 +320,23 @@ def align_sizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]],
 
 def _pool_agree(per_size: list[dict]) -> dict[str, np.ndarray]:
     return {k: np.concatenate([r['agree'][k] for r in per_size]) for k in per_size[0]['agree']}
+
+
+def save_per_dataset(
+    pooled_agree: dict[str, dict[str, np.ndarray]], outdir: Path, stem: str
+) -> None:
+    """Every condition's per-dataset values as one npz, keyed ``<condition>/<key>``: each
+    method's agreement scores (``<method>:<metric>``), its scores against the reference halves of
+    NUTS's chain-split null (``<method>:split:<metric>``), the null (``nuts-null:<metric>``),
+    LOO-NLL and the IMH diagnostics; ``conv`` marks the NUTS-converged datasets."""
+    arrays = {
+        f'{tag}/{key}': values.astype(str) if values.dtype == object else values
+        for tag, agree in pooled_agree.items()
+        for key, values in agree.items()
+    }
+    path = outdir / f'{stem}_per_dataset.npz'
+    np.savez(path, **arrays)
+    logger.info('Saved per-dataset values to %s', path)
 
 
 def _pool_entries(per_size: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
@@ -598,6 +620,7 @@ def main() -> None:
             md += [f'## Agreement, {size} only\n', tbl, '']
 
     stem = f'likelihood_misspec_{family}'
+    save_per_dataset(pooled_agree, outdir, stem)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
         render_agreement_tex(rows_agree, dp=cfg.decimals)

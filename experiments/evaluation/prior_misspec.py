@@ -67,6 +67,7 @@ from likelihood_misspec import (
     render_agreement_tex,
     render_quality_md,
     render_quality_tex,
+    save_per_dataset,
     _pool_agree,
     _pool_entries,
 )
@@ -270,6 +271,7 @@ def main() -> None:
             md += [f'## Agreement, {size} only\n', tbl, '']
 
     stem = f'prior_misspec_{family}'
+    save_per_dataset(pooled_agree, outdir, stem)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
         render_agreement_tex(rows_agree, dp=cfg.decimals)
