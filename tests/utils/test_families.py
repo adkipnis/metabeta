@@ -13,6 +13,7 @@ from metabeta.utils.constants import (
 )
 from metabeta.utils.families import (
     FamilyEncoder,
+    family_dist,
     log_likelihood,
     log_prob_ffx,
     log_prob_sigma,
@@ -733,3 +734,11 @@ def test_posterior_predictive_dist_poisson_log_prob():
     assert lp.shape == (b, m, n, s)
     assert torch.all(torch.isfinite(lp))
     assert torch.all(lp <= 0)
+
+
+def test_poisson_log_prob_stays_finite_where_the_rate_underflows():
+    # exp(-110) rounds to 0 in float32, where a Poisson of rate 0 gives -inf for counts >= 1
+    eta = torch.tensor([-110.0, -2.0, 3.0])
+    y = torch.tensor([1.0, 0.0, 4.0])
+    lp = family_dist(eta, None, likelihood_family=2).log_prob(y)
+    torch.testing.assert_close(lp, y * eta - eta.exp() - torch.lgamma(y + 1))
