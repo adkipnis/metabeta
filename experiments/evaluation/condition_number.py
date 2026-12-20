@@ -90,7 +90,12 @@ METHOD_LABELS = {
     'isLaplace': 'MB+SNIS',
 }
 
-METRIC_KEYS = ('r', 'sigma_ratio', 'rank_mad', 'delta_nll')
+# per method: the agreement scores, those against the chain-split null's reference halves, ΔLOO-NLL
+METRIC_KEYS = (
+    *scores.AGREEMENT_METRICS,
+    *(f'split:{metric}' for metric in scores.AGREEMENT_METRICS),
+    'delta_nll',
+)
 AGREE_METRICS = [
     ('r', 'r ↑'),
     ('sigma_ratio', 'σ-ratio ->1'),
@@ -161,10 +166,10 @@ def _agreement_arrays(
         summary_chunk_size=summary_chunk_size,
     )
     agreement = scores.agreement(proposal, proposal_nuts, batch_c)['all']
+    split = scores.split_agreement(proposal, proposal_nuts, batch_c)['all']
     return {
-        'r': agreement['r'],
-        'sigma_ratio': agreement['sigma_ratio'],
-        'rank_mad': agreement['rank_mad'],
+        **agreement,
+        **{f'split:{metric}': values for metric, values in split.items()},
         'delta_nll': (summary.per_dataset.loo_nll - nuts_loo).float().numpy(),
     }
 
@@ -183,8 +188,9 @@ def collect_size_records(
 ) -> dict[str, np.ndarray] | None:
     """Per-dataset arrays for one real size, aligned over the full test file.
 
-    Keys: kappa, converged, size, and ``{method}:{metric}`` for method in ('mb', *methods).
-    Agreement metrics are NaN for non-converged datasets (no trustworthy NUTS reference).
+    Keys: kappa, converged, size, ``{method}:{metric}`` for method in ('mb', *methods) and
+    ``nuts-null:{metric}``, NUTS's chain-split null. Agreement metrics are NaN for non-converged
+    datasets (no trustworthy NUTS reference).
     """
     data_id = f'{size}-{family}-real'
     ckpt_dir = CHECKPOINT_DIR / SIZE_MODELS[family][size]
@@ -217,6 +223,8 @@ def collect_size_records(
     for m in active_methods:
         for mk in METRIC_KEYS:
             out[f'{m}:{mk}'] = np.full(B_total, np.nan)
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'] = np.full(B_total, np.nan)
     if n_conv == 0:
         return out
 
@@ -240,6 +248,9 @@ def collect_size_records(
         summary_chunk_size=summary_chunk_size,
     ).per_dataset.loo_nll
     idx = np.flatnonzero(conv_mask)
+    null = scores.chain_split_null(proposal_nuts, batch_c)['all']
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'][idx] = null[metric]
 
     for m in active_methods:
         if m == 'mb':
@@ -578,7 +589,11 @@ def main() -> None:
         f'{spearman_md}\n'
     )
     (outdir / f'{stem}.tex').write_text(render_binned_tex(rows, dp=cfg.decimals))
-    logger.info('Saved tables to %s', outdir)
+    np.savez(
+        outdir / f'{stem}_per_dataset.npz',
+        **{k: v.astype(str) if v.dtype == object else v for k, v in records.items()},
+    )
+    logger.info('Saved tables and per-dataset values to %s', outdir)
 
 
 if __name__ == '__main__':
