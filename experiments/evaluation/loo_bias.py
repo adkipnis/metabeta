@@ -12,7 +12,7 @@ Outputs per subset (all / converged):
   - N datasets included
   - Median MB and NUTS LOO-NLL
   - Median and IQR of gap (MB − NUTS)  [positive = MB worse]
-  - Pareto-k diagnostics (flagging unreliable LOO estimates)
+  - Pareto-k diagnostics: per dataset, the share of outcomes with k̂ > 0.7 (unreliable LOO)
 
 Also shows gap binned by div_rate quartile (all datasets, no exclusion).
 
@@ -39,7 +39,8 @@ from metabeta.utils.dataloader import Dataloader, to_device
 from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.models.approximator import Approximator
-from metabeta.evaluation.predictive import get_posterior_predictive, psis_loo_nll
+from metabeta.evaluation import scores
+from metabeta.evaluation.predictive import get_posterior_predictive
 from metabeta.utils.experiments import data_file_path, load_approximator
 
 logger = logging.getLogger('loo_bias')
@@ -146,18 +147,6 @@ def _nuts_proposal(batch: dict, rescale: bool, subsample: int | None = None) -> 
     return p
 
 
-def _nuts_reff(batch: dict, subsample: int | None = None) -> float:
-    """Estimate mean reff = mean_ESS / n_draws for PSIS calibration."""
-    ess = batch['nuts2_ess'].numpy().copy().astype(float)
-    ess[ess <= 0] = np.nan
-    min_ess = np.nanmin(ess, axis=-1)          # (B,)
-    n_draws = int(batch['nuts2_draws'].item()) if 'nuts2_draws' in batch else 1000
-    n_chains = batch['nuts2_divergences'].shape[-1]
-    denom = float(subsample if subsample is not None else n_chains * n_draws)
-    reff = float(np.nanmedian(min_ess) / denom)
-    return max(min(reff, 1.0), 0.01)
-
-
 # ---------------------------------------------------------------------------
 # Per-dataset LOO-NLL computation
 # ---------------------------------------------------------------------------
@@ -168,10 +157,9 @@ def compute_loo_nll(
     proposal: Proposal,
     batch: dict,
     likelihood_family: int,
-    reff: float,
     chunk: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute PSIS-LOO NLL per dataset. Returns (loo_nll, max_k), both (B,)."""
+    """PSIS-LOO NLL per dataset and its share of outcomes with k̂ > 0.7, both (B,)."""
     B = proposal.ffx.shape[0]
     loos, ks = [], []
 
@@ -182,10 +170,10 @@ def compute_loo_nll(
 
         pp_c = get_posterior_predictive(p_c, d_c, likelihood_family)
         log_p = pp_c.log_prob(d_c['y'].unsqueeze(-1))   # (c, m, n, s)
-        loo_c, k_c = psis_loo_nll(pp_c, d_c, w=None, reff=reff, log_p=log_p)
+        loo_c, k_c = scores.loo(log_p, d_c['mask_n'])
 
         loos.append(loo_c.numpy())
-        ks.append(k_c.numpy())   # (c,) mean pareto_k per dataset
+        ks.append(k_c.numpy())   # (c,) share of outcomes with k̂ > 0.7
 
     return np.concatenate(loos), np.concatenate(ks)
 
@@ -215,27 +203,26 @@ def print_mode_comparison(
     mb_k: np.ndarray,
     nuts_k: np.ndarray,
     batch: dict,
-    k_thr: float = 0.7,
 ) -> None:
     all_mask = np.ones(len(mb_loo), dtype=bool)
     conv_mask = nuts_converged(batch, 'nuts2')
     # Filter only on NUTS k: ensures the reference (NUTS LOO) is reliable.
     # MB k is intentionally NOT used as a filter - filtering on MB k would discard
     # datasets where MB's LOO estimate is unreliable, hiding potential MB failures.
-    nuts_k_mask = nuts_k < k_thr
+    nuts_k_mask = nuts_k == 0
 
     rows = [
         _summary_row('all (no filter)', mb_loo, nuts_loo, all_mask),
         _summary_row('converged', mb_loo, nuts_loo, conv_mask),
-        _summary_row(f'converged + NUTS k<{k_thr}', mb_loo, nuts_loo, conv_mask & nuts_k_mask),
+        _summary_row('converged + NUTS k̂ <= 0.7', mb_loo, nuts_loo, conv_mask & nuts_k_mask),
     ]
     print('\n=== MB vs NUTS LOO-NLL by subset (positive gap = MB worse) ===')
     print(tabulate(rows, headers='keys', tablefmt='simple'))
     print(
-        f'  k > {k_thr} fraction (all):       MB {np.mean(mb_k > k_thr):.2f}, NUTS {np.mean(nuts_k > k_thr):.2f}'
+        f'  datasets with k̂ > 0.7 (all):       MB {np.mean(mb_k > 0):.2f}, NUTS {np.mean(nuts_k > 0):.2f}'
     )
     print(
-        f'  k > {k_thr} fraction (converged): MB {np.mean(mb_k[conv_mask] > k_thr):.2f}, NUTS {np.mean(nuts_k[conv_mask] > k_thr):.2f}'
+        f'  datasets with k̂ > 0.7 (converged): MB {np.mean(mb_k[conv_mask] > 0):.2f}, NUTS {np.mean(nuts_k[conv_mask] > 0):.2f}'
     )
     print(f'  (NUTS k filter only - MB k retained to avoid cherry-picking)\n')
 
@@ -270,13 +257,10 @@ def print_div_rate_bins(
 
 
 def print_k_diagnostics(mb_k: np.ndarray, nuts_k: np.ndarray) -> None:
-    def _frac_bad(k):
-        return float(np.mean(k > 0.7))
-
-    print('=== Pareto-k diagnostics (fraction of datasets with mean k > 0.7) ===')
-    print(f'  MB:   {_frac_bad(mb_k):.3f}')
-    print(f'  NUTS: {_frac_bad(nuts_k):.3f}')
-    print('  (k > 0.7 -> LOO estimate unreliable for that dataset)\n')
+    print('=== Pareto-k diagnostics (median share of outcomes with k̂ > 0.7) ===')
+    print(f'  MB:   {np.median(mb_k):.3f}')
+    print(f'  NUTS: {np.median(nuts_k):.3f}')
+    print('  (k̂ > 0.7 -> LOO estimate unreliable for that outcome)\n')
 
 
 # ---------------------------------------------------------------------------
@@ -304,17 +288,12 @@ def main() -> None:
     logger.info('Building NUTS proposal (subsample=%d)...', cfg.nuts_subsample)
     proposal_nuts = _nuts_proposal(full_batch, rescale, subsample=cfg.nuts_subsample)
 
-    reff_nuts = _nuts_reff(full_batch, subsample=cfg.nuts_subsample)
-    logger.info('NUTS reff (median): %.3f', reff_nuts)
-
     logger.info('Computing MB LOO-NLL...')
-    mb_loo, mb_k = compute_loo_nll(
-        proposal_mb, full_batch, cfg.likelihood_family, reff=1.0, chunk=cfg.chunk
-    )
+    mb_loo, mb_k = compute_loo_nll(proposal_mb, full_batch, cfg.likelihood_family, chunk=cfg.chunk)
 
     logger.info('Computing NUTS LOO-NLL...')
     nuts_loo, nuts_k = compute_loo_nll(
-        proposal_nuts, full_batch, cfg.likelihood_family, reff=reff_nuts, chunk=cfg.chunk
+        proposal_nuts, full_batch, cfg.likelihood_family, chunk=cfg.chunk
     )
 
     print_mode_comparison(mb_loo, nuts_loo, mb_k, nuts_k, full_batch)
