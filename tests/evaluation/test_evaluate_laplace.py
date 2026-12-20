@@ -21,11 +21,9 @@ def _summary(tpd=None):
         aggregated=AggregatedMetrics(
             corr={'ffx': torch.tensor([0.5])},
             nrmse={'ffx': torch.tensor([0.6])},
-            coverage={},
             ece={'ffx': torch.tensor([0.0])},
             eace={'ffx': torch.tensor([0.1])},
-            lcr={},
-            abs_lcr={},
+            ranks={},
             estimates={},
         ),
         tpd=tpd,
@@ -347,9 +345,9 @@ def test_mb_summary_cache_path_includes_run_options_and_mask(tmp_path):
 
     assert path_all.parent == evaluator.data_path_test.parent
     assert 'summary_test_mb_data=small-n-mixed_model=large_seed=13_best' in path_all.name
-    assert '_s1000_seed7_k0_predcov1_all.pt' in path_all.name
+    assert '_s1000_seed7_k0_predcov1_all.bv.pt' in path_all.name
     assert path_masked != path_all
-    assert path_masked.name.endswith('.pt')
+    assert path_masked.name.endswith('.bv.pt')
 
 
 def test_mb_summary_cache_candidates_include_legacy_checkpoint_name(tmp_path):
@@ -438,11 +436,9 @@ def test_make_row_includes_loo_nll_and_predictive_width():
         aggregated=AggregatedMetrics(
             corr={'ffx': torch.tensor([0.5])},
             nrmse={'ffx': torch.tensor([0.6])},
-            coverage={},
             ece={'ffx': torch.tensor([0.0])},
             eace={'ffx': torch.tensor([0.1])},
-            lcr={},
-            abs_lcr={},
+            ranks={},
             estimates={},
         ),
         tpd=0.25,
@@ -479,8 +475,6 @@ def test_save_tables_accepts_loo_nll(tmp_path):
             'NRMSE': 0.2,
             'ECE': 0.01,
             'EACE': 0.02,
-            'RFX_joint_ECE': 0.01,
-            'RFX_joint_EACE': 0.02,
             'LOO-NLL': 1.5,
             'ppNLL': 1.4,
             'ppR2': 0.3,
@@ -496,8 +490,6 @@ def test_save_tables_accepts_loo_nll(tmp_path):
             'NRMSE': 0.3,
             'ECE': 0.02,
             'EACE': 0.01,
-            'RFX_joint_ECE': 0.02,
-            'RFX_joint_EACE': 0.03,
             'LOO-NLL': 1.3,
             'ppNLL': 1.2,
             'ppR2': 0.2,

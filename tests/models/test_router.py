@@ -1218,7 +1218,7 @@ def test_router_sample_adds_loo_when_requested(tmp_path: Path):
     router = MetaBeta(joint_path, warmup=False)
 
     batch = _exact_batch(d=4, q=2)
-    result = router.sample(batch, n_samples=10, loo=True)
+    result = router.sample(batch, n_samples=32, loo=True)  # BayesVet's LOO needs 30
 
     assert result.diagnostics['loo_nll_vals'].shape == (1,)
     assert 'ppc_nll' in result.diagnostics
