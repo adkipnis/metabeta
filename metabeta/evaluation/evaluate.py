@@ -31,6 +31,8 @@ from metabeta.utils.dataloader import Dataloader, to_device, subset_batch
 from metabeta.utils.fits import REFERENCE_TAG, fit_path, load_fits
 from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.evaluation import (
+    SUMMARY_SUFFIX,
+    AggregatedMetrics,
     EvaluationSummary,
     dict_mean,
     reference_converged,
@@ -55,9 +57,9 @@ from metabeta.utils.posterior_eval import (
     posthoc_defaults,
     valid_methods,
 )
-from metabeta.evaluation.intervals import get_coverage_errors, get_coverages, get_credible_intervals
-from metabeta.evaluation.point import get_correlation, get_point_estimates, get_rmse
-from metabeta.evaluation.summary import EST_TYPE, _average_over_alpha, get_summary, summary_table
+from metabeta.evaluation import scores
+from metabeta.evaluation.point import get_point_estimates
+from metabeta.evaluation.summary import EST_TYPE, get_summary, summary_table
 from metabeta.plotting import plot_comparison
 
 logger = logging.getLogger('evaluate.py')
@@ -662,12 +664,14 @@ class Evaluator:
                 f'summary_{partition}_{method}_{run_name}_{prefix}'
                 f'_s{self.cfg.n_samples}_seed{self.cfg.seed}_{_LEGACY_K_TAG}'
                 f'_predcov{int(getattr(self.cfg, "pred_coverage", False))}{weights_tag(method)}'
-                f'_{mask_tag(mask)}.pt'
+                f'_{mask_tag(mask)}{SUMMARY_SUFFIX}'
             )
             return data_path.parent / cache_name
         if mask is not None:
-            return data_path.parent / f'summary_{partition}_{method}_{mask_tag(mask)}.pt'
-        return data_path.parent / f'summary_{partition}_{method}.pt'
+            return (
+                data_path.parent / f'summary_{partition}_{method}_{mask_tag(mask)}{SUMMARY_SUFFIX}'
+            )
+        return data_path.parent / f'summary_{partition}_{method}{SUMMARY_SUFFIX}'
 
     def _mb_sample_cache_path(
         self,
@@ -1123,18 +1127,10 @@ class Evaluator:
         data: dict[str, torch.Tensor],
     ) -> EvaluationSummary:
         estimates = get_point_estimates(proposal, EST_TYPE)
-        coverage = get_coverages(get_credible_intervals(proposal), data)
-        coverage_error = get_coverage_errors(coverage, log_ratio=False)
-        log_coverage_ratio = get_coverage_errors(coverage, log_ratio=True)
-        aggregated = replace(
-            summary.aggregated,
-            corr=get_correlation(estimates, data),
-            nrmse=get_rmse(estimates, data, normalize=True),
-            coverage=coverage,
-            ece=_average_over_alpha(coverage_error),
-            eace=_average_over_alpha(coverage_error, absolute=True),
-            lcr=_average_over_alpha(log_coverage_ratio),
-            abs_lcr=_average_over_alpha(log_coverage_ratio, absolute=True),
+        ranks = scores.ranks(proposal, data)
+        aggregated = AggregatedMetrics(
+            **scores.parameter_scores(ranks, estimates, scores.truths(data)),
+            ranks=ranks,
             estimates=estimates,
         )
         return replace(summary, aggregated=aggregated)
@@ -1147,8 +1143,6 @@ class Evaluator:
             'NRMSE': dict_mean(ag.nrmse),
             'ECE': dict_mean(ag.ece),
             'EACE': dict_mean(ag.eace),
-            'RFX_joint_ECE': ag.rfx_joint_ece,
-            'RFX_joint_EACE': ag.rfx_joint_eace,
             'LOO-NLL': pd.mloonll,
             'ppNLL': pd.mnll,
             fit_label: pd.mfit,
@@ -1189,8 +1183,6 @@ class Evaluator:
             'NRMSE': False,
             'ECE': 'abs',
             'EACE': False,
-            'RFX_joint_ECE': 'abs',
-            'RFX_joint_EACE': False,
             'LOO-NLL': False,
             'ppNLL': False,
             self._fit_label(): True,
