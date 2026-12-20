@@ -1,5 +1,8 @@
+import numpy as np
 import pytest
 import torch
+
+from bayesvet import correctness
 
 from metabeta.evaluation.cache import (
     _build_proposal,
@@ -71,8 +74,11 @@ def test_build_proposal_sets_time_per_dataset_from_duration():
     assert proposal.tpd == pytest.approx(0.2)
 
 
-def _summary(values: list[float]) -> EvaluationSummary:
+def _summary(values: list[float], rfx_ranks: list[list[float]]) -> EvaluationSummary:
+    """A partial summary of one batch: one ffx and one random effect, the latter in each of
+    the batch's groups (m given by ``rfx_ranks``)."""
     t = torch.tensor(values)
+    ranks = torch.tensor(rfx_ranks, dtype=torch.float64)  # (b, m)
     return EvaluationSummary(
         per_dataset=PerDatasetMetrics(
             posterior_nll=t,
@@ -82,42 +88,38 @@ def _summary(values: list[float]) -> EvaluationSummary:
         aggregated=AggregatedMetrics(
             corr={},
             nrmse={},
-            coverage={0.1: {'ffx': torch.ones(1)}},
             ece={},
             eace={},
-            lcr={},
-            abs_lcr={},
-            estimates={
-                'ffx': t.unsqueeze(-1),
-                'rfx': t.view(-1, 1, 1),
-            },
+            ranks={'ffx': (t / 100).unsqueeze(-1).double(), 'rfx': ranks.unsqueeze(-1)},
+            estimates={'ffx': t.unsqueeze(-1), 'rfx': torch.zeros(ranks.shape).unsqueeze(-1)},
         ),
     )
 
 
-def test_merge_summaries_restores_original_dataset_order(monkeypatch):
-    monkeypatch.setattr('metabeta.evaluation.cache.get_correlation', lambda *args, **kwargs: {})
-    monkeypatch.setattr('metabeta.evaluation.cache.get_rmse', lambda *args, **kwargs: {})
+def _small_data(values: list[float], m: int) -> dict[str, torch.Tensor]:
+    b = len(values)
+    return {
+        'ffx': torch.tensor(values).unsqueeze(-1),
+        'sigma_rfx': torch.ones(b, 1),
+        'rfx': torch.zeros(b, m, 1),
+        'mask_d': torch.ones(b, 1, dtype=torch.bool),
+        'mask_q': torch.ones(b, 1, dtype=torch.bool),
+        'mask_mq': torch.ones(b, m, 1, dtype=torch.bool),
+    }
 
-    merged = _merge_summaries(
-        partials=[_summary([30.0, 10.0]), _summary([20.0])],
-        small_data_list=[
-            {
-                'ffx': torch.tensor([[30.0], [10.0]]),
-                'rfx': torch.tensor([[[30.0]], [[10.0]]]),
-                'mask_d': torch.ones(2, 1, dtype=torch.bool),
-            },
-            {
-                'ffx': torch.tensor([[20.0]]),
-                'rfx': torch.tensor([[[20.0]]]),
-                'mask_d': torch.ones(1, 1, dtype=torch.bool),
-            },
-        ],
+
+def _merge() -> EvaluationSummary:
+    """Two batches of 2 datasets with 1 group and 1 dataset with 2 groups, in shuffled order."""
+    return _merge_summaries(
+        partials=[_summary([30.0, 10.0], [[0.1], [0.4]]), _summary([20.0], [[0.6, 0.9]])],
+        small_data_list=[_small_data([30.0, 10.0], m=1), _small_data([20.0], m=2)],
         batch_sizes=[2, 1],
         dataset_indices=[torch.tensor([2, 0]), torch.tensor([1])],
-        likelihood_family=1,
-        all_rfx_ranks=[],
     )
+
+
+def test_merge_summaries_restores_original_dataset_order():
+    merged = _merge()
 
     torch.testing.assert_close(
         merged.per_dataset.posterior_nll,
@@ -131,6 +133,19 @@ def test_merge_summaries_restores_original_dataset_order(monkeypatch):
         merged.aggregated.estimates['ffx'].squeeze(-1),
         torch.tensor([10.0, 20.0, 30.0]),
     )
+
+
+def test_merge_summaries_scores_the_active_groups_only():
+    """The 1-group batch pads to 2 groups with NaN ranks, which the pooled ECE skips (a pad
+    of 0 would count as a ground truth below every draw)."""
+    merged = _merge()
+
+    active = np.array([[0.1], [0.4], [0.6], [0.9]])
+    assert torch.isnan(merged.aggregated.ranks['rfx']).sum() == 2
+    np.testing.assert_allclose(
+        merged.aggregated.ece['rfx'].numpy(), correctness.coverage_error(active)
+    )
+    np.testing.assert_allclose(merged.aggregated.corr['ffx'].numpy(), [1.0])
 
 
 def test_force_refresh_env_switch(monkeypatch):
