@@ -1,15 +1,14 @@
 from typing import Literal
-import warnings
 import math
-import numpy as np
-from scipy.special import logsumexp as sp_logsumexp
 import torch
 from torch import distributions as D
 
-from metabeta.utils.psis import psislw
 from metabeta.utils.results import Proposal
 from metabeta.utils.constants import has_sigma_eps
 from metabeta.utils.families import posterior_predictive_dist, sample_ffx_torch, sample_sigma_torch
+
+# the levels of the predictive intervals: 1 - alpha = 0.95, 0.90, ..., 0.50
+ALPHAS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
 
 
 def get_prior_samples(
@@ -109,97 +108,6 @@ def posterior_predictive_nll(
         return (log_loo * obs_mask).sum(dim=(1, 2)) / n_obs
     else:
         raise ValueError(f'unknown mode: {mode}')
-
-
-def psis_loo_nll(
-    pp: D.Distribution,
-    data: dict[str, torch.Tensor],
-    w: torch.Tensor | None = None,
-    reff: float = 1.0,
-    log_p: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """
-    PSIS-LOO NLL per dataset. Returns (loo_nll, pareto_k), both shape (b,).
-
-    Leaves out one within-group observation at a time and uses Pareto-smoothed
-    importance sampling (PSIS) to stabilize the harmonic-mean LOO estimator.
-
-    The LOO IS weight for observation (i, j) and sample s is
-        log w_ij^s = -log p(y_ij | θ^s)   [+ log w_IS^s if w is provided]
-    PSIS smooths the upper tail of these weights, then the LOO-predictive
-    log-density is  log p_loo(y_ij) = logsumexp(log_w_psis_norm + log_p, dim=-1)
-    where log_w_psis_norm are the log-normalized PSIS weights.
-
-    When PSIS fails for an observation (degenerate weights, too few samples),
-    the raw normalized log-weights are used as a fallback and pareto_k is nan.
-
-    Parameters
-    ----------
-    w : existing IS weights (b, s). When provided, folds in the IS correction
-        so that both the proposal-posterior gap and the LOO leave-out are
-        handled jointly: log w_ij^s = log w_IS^s - log p(y_ij | θ^s).
-        When None, the raw proposal is treated as the posterior (uniform base).
-    reff : relative effective sample size (ESS / n_draws). Use 1.0 for i.i.d.
-        samples (flow / IS). For MCMC, pass mean(ESS) / n_draws to set the
-        correct PSIS tail threshold.
-    log_p : precomputed log_prob tensor (b, m, n, s). When provided, skips the
-        pp.log_prob call (avoids recomputing when sharing with posterior_predictive_nll).
-    """
-
-    if log_p is None:
-        y_obs = data['y'].unsqueeze(-1)   # (b, m, n, 1)
-        log_p = pp.log_prob(y_obs)        # (b, m, n, s)
-    mask = data['mask_n']             # (b, m, n)
-    n_obs = mask.sum(dim=(1, 2))      # (b,)
-
-    # LOO IS log-weights: log w_ij^s = -log p(y_ij | θ^s) [+ log w_IS^s]
-    log_w = -log_p                    # (b, m, n, s)
-    if w is not None:
-        log_w = log_w + w.log().unsqueeze(1).unsqueeze(1)
-
-    b, m, n, s = log_p.shape
-
-    # PSIS per observation - psislw expects (n_obs, n_draws) with last axis = samples.
-    # Only run PSIS on real (non-padded) observations; scatter results back afterward.
-    valid = mask.reshape(b * m * n).cpu().numpy()  # (b*m*n,) bool
-    log_w_flat = log_w.detach().reshape(b * m * n, s).cpu().numpy()
-    log_w_valid = log_w_flat[valid]          # (n_valid, s)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', RuntimeWarning)
-        log_w_psis_valid, k_valid = psislw(log_w_valid, r_eff=reff)
-
-    # Fallback for rows where PSIS fails (degenerate / constant weights):
-    # substitute normalized raw log-weights and flag k as nan.
-    bad = ~np.isfinite(log_w_psis_valid).all(axis=-1)
-    if bad.any():
-        raw_norm = log_w_valid[bad] - sp_logsumexp(log_w_valid[bad], axis=-1, keepdims=True)
-        log_w_psis_valid[bad] = raw_norm
-        k_valid[bad] = np.nan
-
-    # Also replace inf k with nan so they don't dominate means/medians.
-    k_valid = np.where(np.isfinite(k_valid), k_valid, np.nan)
-
-    # Scatter back into full (b*m*n, s) / (b*m*n,) arrays (padded slots stay 0/nan).
-    log_w_psis_np = np.zeros((b * m * n, s), dtype=log_w_psis_valid.dtype)
-    log_w_psis_np[valid] = log_w_psis_valid
-    k_np = np.full(b * m * n, np.nan, dtype=k_valid.dtype)
-    k_np[valid] = k_valid
-
-    log_w_psis = log_p.new_tensor(log_w_psis_np).reshape(b, m, n, s)
-    k = log_p.new_tensor(k_np).reshape(b, m, n)
-
-    # psislw returns log-normalized weights (logsumexp = 0), so:
-    # log p_loo(y_ij) = logsumexp(log_w_psis_norm + log_p_ij, dim=samples)
-    log_p_loo = torch.logsumexp(log_w_psis + log_p, dim=-1)   # (b, m, n)
-
-    mask_f = mask.float()
-    loo_nll = -(log_p_loo * mask_f).sum(dim=(1, 2)) / n_obs   # (b,)
-    # nanmean over valid positions (nan = PSIS failed; inf k already replaced above)
-    k[~mask] = float('nan')
-    pareto_k = k.reshape(b, m * n).nanmean(dim=-1)     # (b,)
-
-    return loo_nll, pareto_k
 
 
 def posterior_predictive_sample(
@@ -316,17 +224,15 @@ def posterior_predictive_coverage(
     Parameters
     ----------
     w      : IS weights (b, s). When provided uses weighted statistics.
-    alphas : significance levels. Defaults to the standard parameter ALPHAS.
+    alphas : significance levels. Defaults to ALPHAS.
 
     Returns
     -------
     coverage : (n_alphas, b) - fraction of y_obs inside each interval
     width    : (n_alphas, b) - mean predictive interval width over valid obs
     """
-    from metabeta.evaluation.intervals import ALPHAS as _ALPHAS
-
     if alphas is None:
-        alphas = _ALPHAS
+        alphas = ALPHAS
 
     y_obs = data['y']       # (b, m, n)
     mask = data['mask_n']   # (b, m, n)
@@ -411,71 +317,6 @@ def ppc_icc(sd_between: torch.Tensor, sd_within: torch.Tensor) -> torch.Tensor:
     var_between = sd_between.square()
     var_within = sd_within.square()
     return var_between / (var_between + var_within + 1e-12)
-
-
-def posterior_predictive_r2(
-    pp: D.Distribution,
-    data: dict[str, torch.Tensor],
-    w: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Posterior predictive R² for continuous outcomes. Returns (b,)."""
-    y_obs = data['y']                        # (b, m, n)
-    mask = data['mask_n'].float()            # (b, m, n)
-    n = mask.sum(dim=(1, 2)).clamp(min=1)    # (b,)
-
-    # posterior mean prediction: E[y | theta] averaged over samples
-    yhat = pp.mean                           # (b, m, n, s)
-    if w is not None:
-        w_ = w.unsqueeze(1).unsqueeze(1)     # (b, 1, 1, s)
-        yhat = (yhat * w_).sum(-1)
-    else:
-        yhat = yhat.mean(-1)                 # (b, m, n)
-    yhat = yhat * mask
-
-    # residual variance
-    resid = (y_obs - yhat) * mask
-    ss_res = resid.square().sum(dim=(1, 2))
-
-    # total variance
-    y_mean = (y_obs * mask).sum(dim=(1, 2)) / n
-    ss_tot = ((y_obs - y_mean.unsqueeze(-1).unsqueeze(-1)) * mask).square().sum(dim=(1, 2))
-    return 1 - ss_res / ss_tot.clamp(min=1e-12)
-
-
-def posterior_predictive_auc(
-    pp: D.Distribution,
-    data: dict[str, torch.Tensor],
-    w: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Posterior predictive AUC for binary outcomes. Returns (b,)."""
-    y_obs = data['y']                        # (b, m, n)
-    mask = data['mask_n']                    # (b, m, n)
-
-    # posterior mean predicted probability
-    p = pp.probs                             # (b, m, n, s)
-    if w is not None:
-        w_ = w.unsqueeze(1).unsqueeze(1)
-        p_mean = (p * w_).sum(-1)
-    else:
-        p_mean = p.mean(-1)                  # (b, m, n)
-
-    # per-dataset AUC
-    b = y_obs.shape[0]
-    auc = y_obs.new_zeros(b)
-    for i in range(b):
-        m = mask[i].bool()
-        yi = y_obs[i][m]
-        pi = p_mean[i][m]
-        n_pos = yi.sum()
-        n_neg = yi.numel() - n_pos
-        if n_pos == 0 or n_neg == 0:
-            auc[i] = float('nan')
-            continue
-        # Wilcoxon-Mann-Whitney: fraction of (pos, neg) pairs correctly ranked
-        pos_scores = pi[yi == 1]
-        neg_scores = pi[yi == 0]
-        auc[i] = (pos_scores.unsqueeze(-1) > neg_scores.unsqueeze(0)).float().mean()
-    return auc
 
 
 def posterior_predictive_deviance(
