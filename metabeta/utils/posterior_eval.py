@@ -48,7 +48,7 @@ from metabeta.utils.dataloader import (
     trim_batch_padding,
 )
 from metabeta.utils.device import synchronize_device
-from metabeta.utils.evaluation import EvaluationSummary
+from metabeta.utils.evaluation import SUMMARY_SUFFIX, EvaluationSummary
 from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.utils.posterior_cache import (
     cache_ref_mtime,
@@ -576,10 +576,10 @@ def _summary_cache_path(
     if ckpt_dir is not None:
         name = (
             f'summary_test_{method}_{ckpt_dir.name}_{prefix}'
-            f'_s{n_samples}_seed{seed}_lf{lf}_rs{int(rescale)}{w_tag}_{tag}.pt'
+            f'_s{n_samples}_seed{seed}_lf{lf}_rs{int(rescale)}{w_tag}_{tag}{SUMMARY_SUFFIX}'
         )
     else:
-        name = f'summary_test_{method}_lf{lf}_rs{int(rescale)}_{tag}.pt'
+        name = f'summary_test_{method}_lf{lf}_rs{int(rescale)}_{tag}{SUMMARY_SUFFIX}'
     return data_path.parent / name
 
 

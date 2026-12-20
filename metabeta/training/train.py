@@ -35,6 +35,7 @@ from metabeta.utils.dataloader import Dataloader, to_device
 from metabeta.utils.fits import fit_path
 from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.evaluation import (
+    SUMMARY_SUFFIX,
     EvaluationSummary,
     dict_mean,
 )
@@ -337,7 +338,7 @@ class Trainer:
         """Load NUTS valid summary from cache; print it and optionally log to WandB."""
         data_dir = Path(self.dir, '..', 'outputs', 'data', self.cfg.data_id_valid)
         fit_file = fit_path(data_dir / 'valid.npz', 'nuts')
-        cache_path = data_dir / 'summary_valid_nuts.pt'
+        cache_path = data_dir / f'summary_valid_nuts{SUMMARY_SUFFIX}'
         cache_cmd = f'uv run python metabeta/evaluation/cache.py --data_id {self.cfg.data_id_valid} --partition valid'
 
         if not cache_path.exists():
