@@ -360,10 +360,11 @@ class FixedPriorStudy:
         )
         loo = summary.per_dataset.loo_nll.float().numpy()
         agreement = scores.agreement(proposal, ctx['nuts'], batch)['all']
+        split = scores.split_agreement(proposal, ctx['nuts'], batch)['all']
         cols = {
-            'r': agreement['r'],
-            'sigma_ratio': agreement['sigma_ratio'],
-            'rank_mad': agreement['rank_mad'],
+            **agreement,
+            # against the reference halves of NUTS's chain-split null (the NUTS arm's null_*)
+            **{f'split_{metric}': values for metric, values in split.items()},
             'loo': loo,
             'delta_nll': loo - ctx['nuts_loo'],
             'accept': self.accept_rate(proposal) if method != 'mb' else np.full(len(loo), np.nan),
@@ -411,10 +412,12 @@ class FixedPriorStudy:
             'mq': (batch['m'].float() / q_act).numpy(),
             'conv': conv,
         }
+        null = scores.chain_split_null(nuts, batch_rs)['all']
         frames = [
             pd.DataFrame(
                 base
                 | {'condition': '-', 'arm': 'NUTS', 'log_tau_ratio': 0.0}
+                | {f'null_{metric}': values for metric, values in null.items()}
                 | self.hit_counts(nuts, batch_rs)
             )
         ]
