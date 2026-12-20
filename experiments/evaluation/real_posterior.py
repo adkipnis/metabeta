@@ -17,7 +17,7 @@ The method(s) come from ``--methods`` or, if omitted, the per-family default in
 metabeta/configs/presets.yaml (imhMarginal+moves for Normal); pass ``--methods`` with no
 values for raw MB only.
 
-Metrics (median ± MAD over datasets):
+Metrics (median ± MAD over datasets; metabeta.evaluation.scores.agreement, from BayesVet):
   r          - Pearson r of posterior means (method vs NUTS), pooled active params
   σ-ratio    - per-dataset median(std_method / std_NUTS) across active params
   rank-MAD   - per-dataset mean |empirical quantile − expected| for NUTS-in-MB rank fracs
@@ -29,7 +29,8 @@ Metrics (median ± MAD over datasets):
 
 r, σ-ratio and rank-MAD pool all active entries of a dataset, so with many groups the group
 effects dominate them. ``real_<run>_<data_id>_per_dataset.npz`` keeps every per-dataset value,
-pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses.
+pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses, and with
+them BayesVet's PIT distance and W1 (the per-dataset median over active params).
 
 Usage (from repo root):
     uv run python experiments/evaluation/real_posterior.py --checkpoint PATH
@@ -44,6 +45,7 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.evaluation.point import point_estimate
 from metabeta.models.approximator import Approximator
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
@@ -172,266 +174,6 @@ def _weighted_std(p: Proposal) -> dict[str, torch.Tensor]:
         m1 = _wmean1d(p.sigma_eps, w)
         m2 = _wmean1d(p.sigma_eps.square(), w)
         out['sigma_eps'] = (m2 - m1.square()).clamp_min(0.0).sqrt()  # (B,)
-    return out
-
-
-def _block_means(
-    mean: dict[str, torch.Tensor],
-    b: int,
-    mask_d: torch.Tensor | None,
-    mask_q: torch.Tensor | None,
-    group_mask: torch.Tensor,
-) -> dict[str, np.ndarray]:
-    """Posterior means of the active params of dataset b, one flat array per parameter block."""
-    d_mask = (
-        mask_d[b] if mask_d is not None else torch.ones(mean['ffx'].shape[-1], dtype=torch.bool)
-    )
-    q_mask = (
-        mask_q[b]
-        if mask_q is not None
-        else torch.ones(mean['sigma_rfx'].shape[-1], dtype=torch.bool)
-    )
-
-    # rfx mean[b]: (max_m, max_q) - select active groups then active columns
-    mean_rfx = mean['rfx'][b][group_mask[b]][:, q_mask].ravel()
-
-    parts = {
-        'ffx': mean['ffx'][b][d_mask].numpy(),
-        'sigma_rfx': mean['sigma_rfx'][b][q_mask].numpy(),
-        'rfx': mean_rfx.numpy(),
-    }
-    if 'sigma_eps' in mean:
-        parts['sigma_eps'] = mean['sigma_eps'][b].reshape(1).numpy()
-    return parts
-
-
-def _pooled_means(
-    mean: dict[str, torch.Tensor],
-    b: int,
-    mask_d: torch.Tensor | None,
-    mask_q: torch.Tensor | None,
-    group_mask: torch.Tensor,
-) -> np.ndarray:
-    """Posterior means for all active params of dataset b as a flat numpy array."""
-    return np.concatenate(list(_block_means(mean, b, mask_d, mask_q, group_mask).values()))
-
-
-def compute_corr(
-    p_method: Proposal,
-    p_nuts: Proposal,
-    batch: dict[str, torch.Tensor],
-) -> np.ndarray:
-    """Pearson r between all active posterior means (method vs NUTS) per dataset.
-
-    Returns (B,) float array; NaN when fewer than 2 active params.
-    """
-    B = p_method.ffx.shape[0]
-    mask_d, mask_q, group_mask = _masks(batch)
-    mean_m = _weighted_mean(p_method)
-    mean_n = _weighted_mean(p_nuts)
-    r_vals = np.empty(B)
-    for b in range(B):
-        v_m = _pooled_means(mean_m, b, mask_d, mask_q, group_mask)
-        v_n = _pooled_means(mean_n, b, mask_d, mask_q, group_mask)
-        r_vals[b] = np.corrcoef(v_m, v_n)[0, 1] if len(v_m) >= 2 else np.nan
-    return r_vals
-
-
-def _block_std_ratios(
-    std_m: dict[str, torch.Tensor],
-    std_n: dict[str, torch.Tensor],
-    b: int,
-    mask_d: torch.Tensor | None,
-    mask_q: torch.Tensor | None,
-    group_mask: torch.Tensor,
-) -> dict[str, torch.Tensor]:
-    """Per-active-entry std_method / std_nuts for dataset b, one flat tensor per block."""
-    d_mask = (
-        mask_d[b] if mask_d is not None else torch.ones(std_m['ffx'].shape[-1], dtype=torch.bool)
-    )
-    q_mask = (
-        mask_q[b]
-        if mask_q is not None
-        else torch.ones(std_m['sigma_rfx'].shape[-1], dtype=torch.bool)
-    )
-
-    def _ratio(a: torch.Tensor, b_: torch.Tensor) -> torch.Tensor:
-        return a / b_.clamp(min=1e-8)
-
-    # rfx std[b]: (max_m, max_q) - select active groups then active columns
-    rfx_std_m = std_m['rfx'][b][group_mask[b]][:, q_mask]
-    rfx_std_n = std_n['rfx'][b][group_mask[b]][:, q_mask]
-
-    parts = {
-        'ffx': _ratio(std_m['ffx'][b][d_mask], std_n['ffx'][b][d_mask]),
-        'sigma_rfx': _ratio(std_m['sigma_rfx'][b][q_mask], std_n['sigma_rfx'][b][q_mask]),
-        'rfx': _ratio(rfx_std_m, rfx_std_n).reshape(-1),
-    }
-    if 'sigma_eps' in std_m:
-        parts['sigma_eps'] = _ratio(
-            std_m['sigma_eps'][b].reshape(1), std_n['sigma_eps'][b].reshape(1)
-        )
-    return parts
-
-
-def _std_ratios(
-    std_m: dict[str, torch.Tensor],
-    std_n: dict[str, torch.Tensor],
-    b: int,
-    mask_d: torch.Tensor | None,
-    mask_q: torch.Tensor | None,
-    group_mask: torch.Tensor,
-) -> torch.Tensor:
-    """Per-active-entry std_method / std_nuts for dataset b as a flat tensor."""
-    return torch.cat(list(_block_std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask).values()))
-
-
-def compute_sigma_ratio(
-    p_method: Proposal,
-    p_nuts: Proposal,
-    batch: dict[str, torch.Tensor],
-) -> np.ndarray:
-    """Per-dataset median(std_method / std_nuts) across all active params. Returns (B,)."""
-    B = p_method.ffx.shape[0]
-    mask_d, mask_q, group_mask = _masks(batch)
-    std_m = _weighted_std(p_method)
-    std_n = _weighted_std(p_nuts)
-    ratios = np.empty(B)
-    for b in range(B):
-        vals = _std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask)
-        ratios[b] = float(vals.median()) if vals.numel() > 0 else np.nan
-    return ratios
-
-
-def _rank_fracs(mb: np.ndarray, nuts: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
-    """Weighted rank of each NUTS sample within the MB marginal (weighted ECDF at nuts points).
-
-    mb, nuts: (N, S) - N active entries, S samples each. w: (N, S) MB sample weights (rows
-    sum to 1) or None for uniform. The unweighted path (w=None) is exactly searchsorted / S;
-    the weighted path replaces the sample count with the cumulative weight below each value.
-    Returns all fracs flattened.
-    """
-    order = np.argsort(mb, axis=1)
-    mb_sorted = np.take_along_axis(mb, order, axis=1)
-    if w is None:
-        S = mb_sorted.shape[1]
-        return np.concatenate(
-            [np.searchsorted(mb_sorted[i], nuts[i]) / S for i in range(len(mb_sorted))]
-        )
-    w_sorted = np.take_along_axis(w, order, axis=1)
-    N = mb_sorted.shape[0]
-    # cdf0[i, k] = cumulative weight of the k smallest MB samples (cdf0[:, 0] = 0)
-    cdf0 = np.concatenate([np.zeros((N, 1)), np.cumsum(w_sorted, axis=1)], axis=1)
-    return np.concatenate(
-        [cdf0[i][np.searchsorted(mb_sorted[i], nuts[i], side='left')] for i in range(N)]
-    )
-
-
-def _rank_mad_from_fracs(fracs: np.ndarray) -> float:
-    expected = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
-    empirical = np.array([np.percentile(fracs, 100 * q) for q in expected])
-    return float(np.mean(np.abs(empirical - expected)))
-
-
-def compute_rank_mad(
-    p_method: Proposal,
-    p_nuts: Proposal,
-    batch: dict[str, torch.Tensor],
-) -> np.ndarray:
-    """Per-dataset rank calibration error for NUTS-in-method rank fracs.
-
-    Within each dataset, rank fractions are pooled over active parameter entries.
-    Returns (B,), where 0 indicates perfect shape agreement and larger values
-    indicate systematic disagreement.
-    """
-    mask_d, mask_q, group_mask = _masks(batch)
-    B = p_method.ffx.shape[0]
-    mads = np.empty(B)
-    for b in range(B):
-        blocks = _block_rank_fracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
-        all_fracs = [f for fracs in blocks.values() for f in fracs]
-        mads[b] = _rank_mad_from_fracs(np.concatenate(all_fracs)) if all_fracs else np.nan
-    return mads
-
-
-def _block_rank_fracs(
-    p_method: Proposal,
-    p_nuts: Proposal,
-    b: int,
-    mask_d: torch.Tensor | None,
-    mask_q: torch.Tensor | None,
-    group_mask: torch.Tensor,
-) -> dict[str, list[np.ndarray]]:
-    """NUTS-in-method rank fracs of dataset b, a list of per-entry arrays per parameter block."""
-    # only the method's marginal carries IS weights; NUTS draws are equal-weight targets
-    w_b = p_method.weights[b].numpy() if p_method.weights is not None else None
-
-    def _global(mb_v: torch.Tensor, nu_v: torch.Tensor, mask: torch.Tensor | None) -> list:
-        mb_np, nu_np = mb_v[b].numpy(), nu_v[b].numpy()   # (S, D)
-        w = None if w_b is None else w_b[None, :]
-        return [
-            _rank_fracs(mb_np[:, di][None, :], nu_np[:, di][None, :], w)
-            for di in range(mb_np.shape[-1])
-            if mask is None or bool(mask[b, di])
-        ]
-
-    blocks = {
-        'ffx': _global(p_method.ffx, p_nuts.ffx, mask_d),
-        'sigma_rfx': _global(p_method.sigma_rfx, p_nuts.sigma_rfx, mask_q),
-    }
-    if p_method.has_sigma_eps:
-        blocks['sigma_eps'] = _global(
-            p_method.sigma_eps.unsqueeze(-1), p_nuts.sigma_eps.unsqueeze(-1), None
-        )
-
-    blocks['rfx'] = []
-    q_mask = (
-        mask_q[b].numpy().astype(bool)
-        if mask_q is not None
-        else np.ones(p_method.rfx.shape[-1], dtype=bool)
-    )
-    active_groups = group_mask[b].numpy().astype(bool)
-    if active_groups.any() and q_mask.any():
-        mb_rfx = p_method.rfx[b][active_groups].numpy()   # (m_active, S, q)
-        nu_rfx = p_nuts.rfx[b][active_groups].numpy()
-        m_active = mb_rfx.shape[0]
-        # same per-sample weights apply to every group of this dataset
-        w_rfx = None if w_b is None else np.broadcast_to(w_b[None, :], (m_active, w_b.shape[0]))
-        for k in np.flatnonzero(q_mask):
-            blocks['rfx'].append(_rank_fracs(mb_rfx[:, :, k], nu_rfx[:, :, k], w_rfx))
-    return blocks
-
-
-def compute_block_agreement(
-    p_method: Proposal,
-    p_nuts: Proposal,
-    batch: dict[str, torch.Tensor],
-) -> dict[str, dict[str, np.ndarray]]:
-    """r, sigma-ratio and rank-MAD per parameter block: {block: {metric: (B,)}}.
-
-    The same per-dataset statistics as compute_corr, compute_sigma_ratio and compute_rank_mad,
-    restricted to one block (ffx, sigma_rfx, sigma_eps, rfx) instead of pooled over all
-    active entries. NaN where a dataset has no active entry in the block, and r is NaN for
-    a block with fewer than two entries (sigma_eps, sigma_rfx at q=1).
-    """
-    B = p_method.ffx.shape[0]
-    mask_d, mask_q, group_mask = _masks(batch)
-    mean_m, mean_n = _weighted_mean(p_method), _weighted_mean(p_nuts)
-    std_m, std_n = _weighted_std(p_method), _weighted_std(p_nuts)
-    names = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if p_method.has_sigma_eps else []) + ['rfx']
-    out = {k: {m: np.full(B, np.nan) for m in ('r', 'sigma_ratio', 'rank_mad')} for k in names}
-    for b in range(B):
-        means_m = _block_means(mean_m, b, mask_d, mask_q, group_mask)
-        means_n = _block_means(mean_n, b, mask_d, mask_q, group_mask)
-        ratios = _block_std_ratios(std_m, std_n, b, mask_d, mask_q, group_mask)
-        fracs = _block_rank_fracs(p_method, p_nuts, b, mask_d, mask_q, group_mask)
-        for k in names:
-            if len(means_m[k]) >= 2:
-                out[k]['r'][b] = np.corrcoef(means_m[k], means_n[k])[0, 1]
-            if ratios[k].numel() > 0:
-                out[k]['sigma_ratio'][b] = float(ratios[k].median())
-            if fracs[k]:
-                out[k]['rank_mad'][b] = _rank_mad_from_fracs(np.concatenate(fracs[k]))
     return out
 
 
@@ -691,7 +433,13 @@ def evaluate_real(
         if latency:
             # runtimes.py times the full default pipeline (global pass + refinement)
             tpd_ref = load_latencies(
-                data_path, ckpt_dir, prefix, n_samples, seed, device, conv_mask,
+                data_path,
+                ckpt_dir,
+                prefix,
+                n_samples,
+                seed,
+                device,
+                conv_mask,
                 f'mb_{method}_{rs}',
             )
         else:
@@ -742,19 +490,22 @@ def evaluate_real(
         if tpd_arr is not None:
             delta_tpd = (tpd_arr.float() - nuts_tpd.float()).numpy()
 
+        agreement = scores.agreement(p_method, p_nuts_ref, batch_sub)
+        pooled = agreement.pop('all')
         values = {
-            'r': compute_corr(p_method, p_nuts_ref, batch_sub),
-            'sigma_ratio': compute_sigma_ratio(p_method, p_nuts_ref, batch_sub),
-            'rank_mad': compute_rank_mad(p_method, p_nuts_ref, batch_sub),
+            'r': pooled['r'],
+            'sigma_ratio': pooled['sigma_ratio'],
+            'rank_mad': pooled['rank_mad'],
             'delta_nll': (summary.per_dataset.loo_nll - nuts_nll).float().numpy(),
         }
         row = _build_row(label=label, delta_tpd=delta_tpd, **values)
-        blocks = compute_block_agreement(p_method, p_nuts_ref, batch_sub)
         # per-dataset values, keyed by the dataset's index in test.npz, for subset analyses
         row['per_dataset'] = {
             'index': np.flatnonzero(secondary[label][2] if label in secondary else conv_full),
             **values,
-            **{f'{k}/{m}': v for k, metrics in blocks.items() for m, v in metrics.items()},
+            'pit_distance': pooled['pit_distance'],
+            'w1_distance': pooled['w1_distance'],
+            **{f'{k}/{m}': v for k, metrics in agreement.items() for m, v in metrics.items()},
         }
         rows.append(row)
 
