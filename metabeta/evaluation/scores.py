@@ -91,20 +91,14 @@ def parameter_scores(
     truth: dict[str, torch.Tensor],
 ) -> dict[str, dict[str, torch.Tensor]]:
     """r, NRMSE, ECE and EACE (each (p,)) of every class in `ranks`, pooled over datasets and
-    groups. r and NRMSE need a parameter in 2 datasets, else they are NaN.
+    groups.
     """
     out = {'corr': {}, 'nrmse': {}, 'ece': {}, 'eace': {}}
     for key, ranked in ranks.items():
         targets = _columns(truth[key])  # (rows, p)
         estimates = _numpy(means[key]).reshape(targets.shape)[:, None, :]  # (rows, 1, p)
-        enough = np.sum(~np.isnan(targets), axis=0) >= 2  # (p,)
-        corr = np.full(targets.shape[1], np.nan)
-        nrmse = np.full(targets.shape[1], np.nan)
-        if enough.any():
-            corr[enough] = correctness.correlation(estimates[..., enough], targets[:, enough])
-            nrmse[enough] = correctness.nrmse(estimates[..., enough], targets[:, enough])
-        out['corr'][key] = torch.from_numpy(corr)
-        out['nrmse'][key] = torch.from_numpy(nrmse)
+        out['corr'][key] = torch.from_numpy(correctness.correlation(estimates, targets))
+        out['nrmse'][key] = torch.from_numpy(correctness.nrmse(estimates, targets))
         out['ece'][key] = torch.from_numpy(correctness.coverage_error(_columns(ranked)))
         out['eace'][key] = torch.from_numpy(correctness.absolute_coverage_error(_columns(ranked)))
     return out
@@ -207,8 +201,7 @@ def agreement(
             for metric in per_parameter:
                 metrics[metric][i] = torch.from_numpy(scores[metric][columns]).median().item()
             metrics['rank_mad'][i] = _rank_mad(fractions[columns])
-            if columns.sum() >= 2:
-                metrics['r'][i] = _correlate_means(draws, reference_draws, w, columns)
+            metrics['r'][i] = _correlate_means(draws, reference_draws, w, columns)
     return out
 
 
