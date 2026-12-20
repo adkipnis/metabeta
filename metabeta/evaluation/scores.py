@@ -177,7 +177,8 @@ def agreement(
     """How closely the candidate's marginal posteriors match the reference's, per dataset (b,),
     over its active parameters ('all', correlations left out) and per class:
     - r: Pearson's r of the posterior means over the dataset's parameters (needs 2, else NaN)
-    - sigma_ratio, pit_distance, w1_distance: the median over the dataset's parameters
+    - sigma_ratio, pit_distance, w1_distance: the median over the dataset's parameters, the lower
+      of the two middle values for an even count (torch.median, as v2's sigma-ratio)
     - rank_mad: v2's rank-MAD of the reference's draws within the candidate's marginals
     """
     classes = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if candidate.has_sigma_eps else []) + ['rfx']
@@ -204,7 +205,7 @@ def agreement(
             if not columns.any():
                 continue
             for metric in per_parameter:
-                metrics[metric][i] = np.median(scores[metric][columns])
+                metrics[metric][i] = torch.from_numpy(scores[metric][columns]).median().item()
             metrics['rank_mad'][i] = _rank_mad(fractions[columns])
             if columns.sum() >= 2:
                 metrics['r'][i] = _correlate_means(draws, reference_draws, w, columns)
