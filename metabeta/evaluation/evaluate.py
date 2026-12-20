@@ -136,8 +136,8 @@ def setup() -> argparse.Namespace:
         help='Datasets per predictive-summary chunk (default: 4)',
     )
     parser.add_argument(
-        '--plot', action=argparse.BooleanOptionalAction, default=True,
-        help='Save comparison plots (default: true)',
+        '--plot', action=argparse.BooleanOptionalAction, default=False,
+        help='Save comparison plots (default: false, since they read coverage the summaries no longer store, #101)',
     )
     parser.add_argument(
         '--show', action=argparse.BooleanOptionalAction, default=False,
@@ -204,7 +204,7 @@ class Evaluator:
         self.cfg.batch_size = getattr(cfg, 'batch_size', 8)
         self.cfg.save_tables = getattr(cfg, 'save_tables', False)
         self.cfg.all_datasets = getattr(cfg, 'all_datasets', False)
-        self.cfg.plot = getattr(cfg, 'plot', True)
+        self.cfg.plot = getattr(cfg, 'plot', False)
         self.cfg.show = getattr(cfg, 'show', False)
         self.cfg.warmup = getattr(cfg, 'warmup', True)
         self.cfg.plot_suffix = getattr(cfg, 'plot_suffix', '')
@@ -1036,7 +1036,7 @@ class Evaluator:
             'one requested summary cache is missing or stale. Refusing to fall back to full '
             f'evaluation of {data_path}, which can materialize very large fit arrays. '
             'Recompute stale fit summaries with cache.py, rerun MB separately with --models MB, '
-            'or run without --no-plot if full evaluation is intentional.'
+            'or pass --plot if full evaluation is intentional.'
         )
 
     def _can_fallback_from_table_only(self, partition: str, models: list[str]) -> bool:
