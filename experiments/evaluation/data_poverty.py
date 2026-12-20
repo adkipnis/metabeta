@@ -81,7 +81,7 @@ RHO_EDGES = [0.0, 0.5, 1.0, 2.0, 5.0, np.inf]
 GAMMA_EDGES = [0.0, 2.0, 4.0, 8.0, np.inf]
 
 # Credible levels: BayesVet's grid for EACE, plus 90% as an interpretable coverage anchor.
-LEVELS = correctness.calibration.REPORTED_LEVELS
+LEVELS = correctness.REPORTED_LEVELS
 COV90 = np.array([0.9])
 SCORE_CHUNK = 64  # datasets per scoring pass (see _entries_chunked)
 
