@@ -218,6 +218,43 @@ def test_chain_split_null_of_identical_chains():
     assert np.isnan(out['sigma_eps']['r']).all()
 
 
+def test_split_agreement_of_a_copy_of_the_reference():
+    b, m, s = 3, 4, 100
+    reference = _chains(b, m, s, shift=0.0)
+    one = _proposal(b, m, s)
+    candidate = Proposal(
+        {
+            'global': {'samples': one.samples_g.repeat(1, 2, 1)},
+            'local': {'samples': one.samples_l.repeat(1, 1, 2, 1)},
+        },
+        has_sigma_eps=True,
+    )  # two copies of the chain, the size of a reference half
+
+    out = scores.split_agreement(candidate, reference, _masks(b, m))
+
+    assert set(out) == {'all', 'ffx', 'sigma_rfx', 'sigma_eps', 'rfx'}
+    np.testing.assert_allclose(out['all']['r'], 1.0)
+    np.testing.assert_allclose(out['all']['sigma_ratio'], 1.0)
+    np.testing.assert_allclose(out['all']['w1_distance'], 0.0)
+    assert (out['all']['pit_distance'] < 0.01).all()
+    assert (out['all']['rank_mad'] < 0.01).all()
+
+
+def test_split_agreement_uses_the_null_s_reference_halves():
+    # the null's reference halves pool chains (2, 3), (1, 3) and (1, 2), so a shifted chain 0
+    # never enters them, while the full reference holds it
+    b, m, s = 3, 4, 100
+    reference = _chains(b, m, s, shift=5.0)
+    candidate = _chains(b, m, s, shift=0.0)
+
+    split = scores.split_agreement(candidate, reference, _masks(b, m))
+    full = scores.agreement(candidate, reference, _masks(b, m))
+
+    np.testing.assert_allclose(split['all']['w1_distance'], 0.0, atol=1e-12)
+    # W1 in the reference's SDs, which the shifted chain inflates
+    assert (full['all']['w1_distance'] > 0.3).all()
+
+
 def test_chain_split_null_splits_by_chain():
     # every split puts the shifted chain in one half; interleaved draws would hide it
     b, m = 3, 4
