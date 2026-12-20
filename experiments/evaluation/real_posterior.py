@@ -30,7 +30,9 @@ Metrics (median ± MAD over datasets; metabeta.evaluation.scores.agreement, from
 r, σ-ratio and rank-MAD pool all active entries of a dataset, so with many groups the group
 effects dominate them. ``real_<run>_<data_id>_per_dataset.npz`` keeps every per-dataset value,
 pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses, and with
-them BayesVet's PIT distance and W1 (the per-dataset median over active params).
+them BayesVet's PIT distance and W1 (the per-dataset median over active params). Its
+``NUTS-null/...`` entries hold the same scores of the reference against itself, half of its four
+chains against the other half (scores.chain_split_null), the null that MB's scores are judged by.
 
 Usage (from repo root):
     uv run python experiments/evaluation/real_posterior.py --checkpoint PATH
@@ -276,7 +278,9 @@ def evaluate_real(
     summary_chunk_size: int = 4,
     warmup: bool = True,
     latency: bool = True,
-) -> list[dict]:
+) -> tuple[list[dict], dict[str, np.ndarray]]:
+    """The table rows of MB, its refinements and the competitors against NUTS, and the per-dataset
+    chain-split null of NUTS (see save_per_dataset)."""
     col = Collection(
         data_path,
         permute=False,
@@ -301,7 +305,7 @@ def evaluate_real(
     logger.info('%s converged: %d / %d', REFERENCE_TAG, n_conv, B_total)
     if n_conv == 0:
         logger.warning('No converged datasets; aborting.')
-        return []
+        return [], {}
     batch = subset_batch(batch, conv_mask)
 
     B = batch['X'].shape[0]
@@ -509,7 +513,14 @@ def evaluate_real(
         }
         rows.append(row)
 
-    return rows
+    null = scores.chain_split_null(proposal_nuts, batch)
+    pooled = null.pop('all')
+    null_per_dataset = {
+        'index': np.flatnonzero(conv_full),
+        **pooled,
+        **{f'{k}/{m}': v for k, metrics in null.items() for m, v in metrics.items()},
+    }
+    return rows, null_per_dataset
 
 
 # ---------------------------------------------------------------------------
@@ -613,15 +624,19 @@ def save_tables(
         logger.info('Saved LaTeX -> %s', tex_path)
 
 
-def save_per_dataset(rows: list[dict], outdir: Path, stem: str, data_id: str) -> None:
-    """Per-dataset metrics of every method, pooled and per parameter block, as one npz.
+def save_per_dataset(
+    rows: list[dict], null: dict[str, np.ndarray], outdir: Path, stem: str, data_id: str
+) -> None:
+    """Per-dataset metrics of every method and of NUTS's chain-split null, pooled and per
+    parameter block, as one npz.
 
-    Keys are ``<method>/<metric>`` and ``<method>/<block>/<metric>``; ``<method>/index`` holds
-    the datasets' indices in test.npz.
+    Keys are ``<method>/<metric>`` and ``<method>/<block>/<metric>``, with ``NUTS-null`` as the
+    null's method; ``<method>/index`` holds the datasets' indices in test.npz.
     """
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f'real_{stem}_{data_id}_per_dataset.npz'
     arrays = {f'{r["method"]}/{k}': v for r in rows for k, v in r['per_dataset'].items()}
+    arrays |= {f'NUTS-null/{k}': v for k, v in null.items()}
     np.savez(path, **arrays)
     logger.info('Saved per-dataset metrics -> %s', path)
 
@@ -665,7 +680,7 @@ def main() -> None:
             continue
         regime = data_id.split('-')[0]
         logger.info('\n--- Regime: %s (%s) ---', regime, data_id)
-        rows = evaluate_real(
+        rows, null = evaluate_real(
             model=model,
             data_path=data_path,
             max_d=model_cfg.max_d,
@@ -685,7 +700,7 @@ def main() -> None:
         )
         if rows:
             rows_by_regime[regime] = rows
-            save_per_dataset(rows, Path(cfg.outdir), f'{ckpt_dir.name}_{cfg.prefix}', data_id)
+            save_per_dataset(rows, null, Path(cfg.outdir), f'{ckpt_dir.name}_{cfg.prefix}', data_id)
 
     if not rows_by_regime:
         logger.error('No regimes evaluated - check data_ids and checkpoint.')
