@@ -21,20 +21,18 @@ from tqdm import tqdm
 
 from metabeta.utils.config import load_data_config
 from metabeta.utils.dataloader import Dataloader
-from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
+from metabeta.utils.evaluation import (
+    SUMMARY_SUFFIX,
+    AggregatedMetrics,
+    EvaluationSummary,
+    PerDatasetMetrics,
+)
 from metabeta.utils.fits import FIT_TAGS, fit_path
 from metabeta.utils.results import Proposal
 from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.regularization import corr_to_lower
-from metabeta.evaluation.point import get_correlation, get_rmse
-from metabeta.evaluation.intervals import get_coverage_errors
-from metabeta.evaluation.summary import (
-    _average_over_alpha,
-    _rfx_joint_ranks,
-    _rfx_ranks_to_calibration,
-    get_summary,
-    summary_table,
-)
+from metabeta.evaluation import scores
+from metabeta.evaluation.summary import get_summary, summary_table
 
 logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
 logger = logging.getLogger(__name__)
@@ -134,8 +132,8 @@ def _small_data(data: dict) -> dict:
     return {k: data[k] for k in keep if k in data}
 
 
-def _pad_m(t: torch.Tensor, target_m: int) -> torch.Tensor:
-    """Pad the m-dimension of t to target_m.
+def _pad_m(t: torch.Tensor, target_m: int, value: float = 0.0) -> torch.Tensor:
+    """Pad the m-dimension of t to target_m with value.
 
     Convention: m is the last dim for 2-D tensors (b, m) and the second-to-last
     for 3-D tensors (b, m, q).
@@ -146,7 +144,7 @@ def _pad_m(t: torch.Tensor, target_m: int) -> torch.Tensor:
         return t
     pad_shape = list(t.shape)
     pad_shape[m_dim] = pad
-    return torch.cat([t, t.new_zeros(pad_shape)], dim=m_dim)
+    return torch.cat([t, t.new_full(pad_shape, value)], dim=m_dim)
 
 
 def _cat_small_data(small_data_list: list[dict]) -> dict:
@@ -162,56 +160,15 @@ def _cat_small_data(small_data_list: list[dict]) -> dict:
     return out
 
 
-def _cat_estimates(estimates_list: list[dict]) -> dict:
-    """Concatenate per-batch estimates dicts, padding rfx to global max_m."""
-    global_m = max(e['rfx'].shape[-2] for e in estimates_list if 'rfx' in e)
+def _cat_classes(per_class_list: list[dict], value: float = 0.0) -> dict:
+    """Concatenate per-batch dicts of parameter classes, padding rfx to global max_m."""
+    global_m = max(e['rfx'].shape[-2] for e in per_class_list if 'rfx' in e)
     out = {}
-    for key in estimates_list[0]:
-        parts = [e[key] for e in estimates_list]
+    for key in per_class_list[0]:
+        parts = [e[key] for e in per_class_list]
         if key == 'rfx':
-            parts = [_pad_m(p, global_m) for p in parts]
+            parts = [_pad_m(p, global_m, value) for p in parts]
         out[key] = torch.cat(parts, dim=0)
-    return out
-
-
-def _active_count(small_data: dict, key: str, batch_size: int) -> torch.Tensor:
-    """Per-dimension active count used by get_atomic_coverage for the given parameter key."""
-    if key == 'ffx':
-        return small_data['mask_d'].float().sum(0)          # (d,)
-    elif key == 'sigma_rfx':
-        return small_data['mask_q'].float().sum(0)          # (q,)
-    elif key == 'rfx':
-        return small_data['mask_mq'].float().sum((0, 1))    # (q,)  group_weighted
-    elif key == 'corr_rfx':
-        return small_data['mask_corr'].float().sum(0)       # (d_corr,)
-    else:
-        return torch.tensor([float(batch_size)])            # sigma_eps: all active
-
-
-def _merge_coverage(
-    coverage_list: list[dict],
-    small_data_list: list[dict],
-    batch_sizes: list[int],
-) -> dict:
-    """Merge per-batch coverage dicts, weighting by per-dimension active count."""
-    alphas = list(coverage_list[0].keys())
-    out: dict = {}
-    for alpha in alphas:
-        out[alpha] = {}
-        for key in coverage_list[0][alpha]:
-            nums, dens = [], []
-            for cov_d, sd, b in zip(coverage_list, small_data_list, batch_sizes):
-                cov = cov_d[alpha][key]
-                n = _active_count(sd, key, b)
-                nums.append(n * torch.nan_to_num(cov, nan=0.0))
-                dens.append(n)
-            total_n = sum(dens)
-            total_num = sum(nums)
-            out[alpha][key] = torch.where(
-                total_n > 0,
-                total_num / total_n.clamp_min(1.0),
-                torch.zeros_like(total_num),
-            )
     return out
 
 
@@ -220,8 +177,6 @@ def _merge_summaries(
     small_data_list: list[dict],
     batch_sizes: list[int],
     dataset_indices: list[torch.Tensor],
-    likelihood_family: int,
-    all_rfx_ranks: list[float],
 ) -> EvaluationSummary:
     total = sum(batch_sizes)
     order_idx = torch.cat(dataset_indices).long()
@@ -241,7 +196,7 @@ def _merge_summaries(
     per_dataset = PerDatasetMetrics(
         posterior_nll=torch.cat([p.per_dataset.posterior_nll for p in partials])[restore_idx],
         loo_nll=_cat1(lambda p: p.loo_nll),
-        loo_pareto_k=_cat1(lambda p: p.loo_pareto_k),
+        loo_k_share=_cat1(lambda p: p.loo_k_share),
         pp_fit=_cat1(lambda p: p.pp_fit),
         pp_cov_coverage=_cat2(lambda p: p.pp_cov_coverage),
         pp_cov_width=_cat2(lambda p: p.pp_cov_width),
@@ -250,38 +205,20 @@ def _merge_summaries(
         prior_nll=_cat1(lambda p: p.prior_nll),
     )
 
-    # --- aggregated: recompute corr/nrmse from pooled data; average the rest ---
-    all_estimates = _cat_estimates([p.aggregated.estimates for p in partials])
+    # --- aggregated: score the pooled ranks and means once ---
+    all_estimates = _cat_classes([p.aggregated.estimates for p in partials])
+    all_ranks = _cat_classes([p.aggregated.ranks for p in partials], value=float('nan'))
     all_small = _cat_small_data(small_data_list)
     all_estimates = {key: value[restore_idx] for key, value in all_estimates.items()}
+    all_ranks = {key: value[restore_idx] for key, value in all_ranks.items()}
     all_small = {
         key: value[restore_idx] if torch.is_tensor(value) and value.shape[0] == total else value
         for key, value in all_small.items()
     }
-    corr = get_correlation(all_estimates, all_small)
-    nrmse = get_rmse(all_estimates, all_small, normalize=True)
-
-    coverage = _merge_coverage(
-        [p.aggregated.coverage for p in partials], small_data_list, batch_sizes
-    )
-    coverage_error = get_coverage_errors(coverage, log_ratio=False)
-    log_coverage_ratio = get_coverage_errors(coverage, log_ratio=True)
-
-    rfx_joint_ece, rfx_joint_eace = (
-        _rfx_ranks_to_calibration(all_rfx_ranks) if all_rfx_ranks else (None, None)
-    )
-
     aggregated = AggregatedMetrics(
-        corr=corr,
-        nrmse=nrmse,
-        coverage=coverage,
-        ece=_average_over_alpha(coverage_error),
-        eace=_average_over_alpha(coverage_error, absolute=True),
-        lcr=_average_over_alpha(log_coverage_ratio),
-        abs_lcr=_average_over_alpha(log_coverage_ratio, absolute=True),
+        **scores.parameter_scores(all_ranks, all_estimates, scores.truths(all_small)),
+        ranks=all_ranks,
         estimates=all_estimates,
-        rfx_joint_ece=rfx_joint_ece,
-        rfx_joint_eace=rfx_joint_eace,
     )
 
     tpd_pairs = [(batch_sizes[i], p.tpd) for i, p in enumerate(partials) if p.tpd is not None]
@@ -316,7 +253,6 @@ def _cache(
     small_data_list: list[dict] = []
     batch_sizes: list[int] = []
     dataset_indices: list[torch.Tensor] = []
-    all_rfx_ranks: list[float] = []
 
     with tqdm(total=n_total, desc=method, unit='ds') as pbar:
         for batch in dl:
@@ -336,7 +272,6 @@ def _cache(
                 batch_for_summary = rescale_data(batch)
 
             partial = get_summary(proposal, batch_for_summary, likelihood_family=likelihood_family)
-            all_rfx_ranks.extend(_rfx_joint_ranks(proposal, batch_for_summary))
             partials.append(partial)
             small_data_list.append(_small_data(batch_for_summary))
             batch_sizes.append(n_ok)
@@ -349,9 +284,7 @@ def _cache(
         return
 
     print(f'  [{method}] merging ...')
-    summary = _merge_summaries(
-        partials, small_data_list, batch_sizes, dataset_indices, likelihood_family, all_rfx_ranks
-    )
+    summary = _merge_summaries(partials, small_data_list, batch_sizes, dataset_indices)
     summary.save(cache_path)
     logger.info('Saved: %s', cache_path)
     print(f'\n{method} ({fit_path.stem}):\n{summary_table(summary, likelihood_family)}')
@@ -383,7 +316,7 @@ def main() -> None:
             max_q=max_q,
             fits=(method,),
         )
-        cache_path = data_dir / f'summary_{args.partition}_{method}.pt'
+        cache_path = data_dir / f'summary_{args.partition}_{method}{SUMMARY_SUFFIX}'
         _cache(dl, method, cache_path, likelihood_family, rescale, d_corr, args.force, fit_file)
 
 
