@@ -25,8 +25,9 @@ the same ground truth, on complementary quality dimensions:
 
 NUTS is scored on its converged subset only (% NUTS-converged per bin marks where the
 reference itself degrades); simulator-clipped datasets (utils.evaluation.simulator_clipped) are
-left out for every method.  All metrics reuse metabeta.evaluation functions verbatim; we
-only condition them on ρ / γ by restricting the active-parameter masks.
+left out for every method.  All metrics come from BayesVet on the ranks and posterior means of
+metabeta.evaluation.scores; we only condition them on ρ / γ by restricting the active-parameter
+masks.
 
 Usage (from repo root):
     uv run python experiments/evaluation/data_poverty.py --family n
@@ -43,7 +44,12 @@ import torch
 from tabulate import tabulate
 
 from metabeta.utils.dataloader import Collection, collate_grouped
-from metabeta.utils.evaluation import nuts_converged, simulator_clipped, subset_proposal
+from metabeta.utils.evaluation import (
+    SUMMARY_SUFFIX,
+    nuts_converged,
+    simulator_clipped,
+    subset_proposal,
+)
 from metabeta.utils.device import set_device
 from metabeta.utils.logger import setup_logging
 from metabeta.utils.preprocessing import rescale_data
@@ -58,7 +64,8 @@ from metabeta.utils.posterior_eval import (
     posthoc_defaults,
 )
 from metabeta.utils.results import Proposal
-from metabeta.evaluation.intervals import get_credible_intervals
+from bayesvet import correctness
+from metabeta.evaluation import scores
 from metabeta.evaluation.point import get_point_estimates
 from metabeta.evaluation.summary import EvaluationSummary
 
@@ -73,11 +80,10 @@ DEFAULT_SIZES = ['small', 'medium', 'large', 'huge']
 RHO_EDGES = [0.0, 0.5, 1.0, 2.0, 5.0, np.inf]
 GAMMA_EDGES = [0.0, 2.0, 4.0, 8.0, np.inf]
 
-# Credible levels: full grid for EACE, plus 90% as an interpretable coverage anchor.
-ECE_ALPHAS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
-COV90_ALPHA = 0.1
-EPS = 1e-6
-SCORE_CHUNK = 64  # datasets per credible-interval pass (see _entries_chunked)
+# Credible levels: BayesVet's grid for EACE, plus 90% as an interpretable coverage anchor.
+LEVELS = correctness.calibration.REPORTED_LEVELS
+COV90 = np.array([0.9])
+SCORE_CHUNK = 64  # datasets per scoring pass (see _entries_chunked)
 
 MB_LABEL, IMH_LABEL, NUTS_LABEL = 'MB', 'MB+IMH', 'NUTS'
 
@@ -133,75 +139,54 @@ def dataset_rho(batch: dict[str, torch.Tensor]) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Per-entry extraction (reuses library CIs / point estimates, flattened over active params)
+# Per-entry extraction (ranks and posterior means of metabeta.evaluation.scores, flattened over
+# active params)
 
 
-def _flat(t: torch.Tensor, mask: torch.Tensor) -> np.ndarray:
-    return t[mask].numpy()
-
-
-def _inside_stack(cis, key, gt, mask, unsqueeze: bool) -> np.ndarray:
-    """(E, A) 0/1 inside-CI indicators over active entries for the EACE grid."""
-    cols = []
-    for a in ECE_ALPHAS:
-        ci = cis[a][key].unsqueeze(-1) if unsqueeze else cis[a][key]
-        cols.append(_flat((ci[..., 0, :] - EPS <= gt) & (gt <= ci[..., 1, :] + EPS), mask))
-    return np.stack(cols, axis=1)
-
-
-def _cov90(cis, key, gt, mask, unsqueeze: bool) -> np.ndarray:
-    ci = cis[COV90_ALPHA][key].unsqueeze(-1) if unsqueeze else cis[COV90_ALPHA][key]
-    return _flat((ci[..., 0, :] - EPS <= gt) & (gt <= ci[..., 1, :] + EPS), mask).astype(float)
+def inside(ranks: np.ndarray, levels: np.ndarray) -> np.ndarray:
+    """(E, L) 0/1: whether each entry's ground truth lies in its central CI at each level, by
+    BayesVet's rule (each entry is a column of one dataset)."""
+    return correctness.coverage(ranks[None, :], levels).T
 
 
 def local_entries(proposal, batch, conv: np.ndarray) -> dict[str, np.ndarray]:
-    """Per active random-effect entry: inside/α (E,A), sq-error, gt, ρ, conv."""
-    mask_mq = batch['mask_mq'].bool()
-    gt = batch['rfx']
-    est = get_point_estimates(proposal, 'mean')['rfx']
-    cis = get_credible_intervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
-    rho = np.broadcast_to(per_group_rho(batch)[:, :, None], mask_mq.shape)[mask_mq.numpy()]
-    cnv = np.broadcast_to(conv[:, None, None], mask_mq.shape)[mask_mq.numpy()]
+    """Per active random-effect entry: rank, posterior mean, gt, ρ, conv."""
+    mask_mq = batch['mask_mq'].bool().numpy()
+    rank = scores.ranks(proposal, batch)['rfx'].numpy()
+    est = get_point_estimates(proposal, 'mean')['rfx'].numpy()
+    rho = np.broadcast_to(per_group_rho(batch)[:, :, None], mask_mq.shape)[mask_mq]
+    cnv = np.broadcast_to(conv[:, None, None], mask_mq.shape)[mask_mq]
     return {
-        'inside': _inside_stack(cis, 'rfx', gt, mask_mq, False),
-        'cov90': _cov90(cis, 'rfx', gt, mask_mq, False),
-        'se': _flat((est - gt).square(), mask_mq),
-        'gt': _flat(gt, mask_mq),
+        'rank': rank[mask_mq],
+        'mean': est[mask_mq],
+        'gt': batch['rfx'].numpy()[mask_mq],
         'ratio': rho,
         'conv': cnv,
     }
 
 
 def global_entries(proposal, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarray]:
-    """Per active global-parameter entry (ffx, σ_rfx, σ_ε): inside/α, sq-error, gt, γ, ptype, conv."""
+    """Per active global-parameter entry (ffx, σ_rfx, σ_ε): rank, posterior mean, gt, γ, ptype,
+    conv."""
+    rank = scores.ranks(proposal, batch)
     est = get_point_estimates(proposal, 'mean')
-    cis = get_credible_intervals(proposal, alphas=ECE_ALPHAS + [COV90_ALPHA])
     gamma = dataset_gamma(batch, 'all', lf)
     B = batch['ffx'].shape[0]
     specs = [
-        ('ffx', 0, batch['ffx'], batch['mask_d'].bool(), False),
-        ('sigma_rfx', 1, batch['sigma_rfx'], batch['mask_q'].bool(), False),
+        ('ffx', 0, batch['ffx'], batch['mask_d'].bool()),
+        ('sigma_rfx', 1, batch['sigma_rfx'], batch['mask_q'].bool()),
     ]
     if lf == 0 and proposal.has_sigma_eps:
-        specs.append(
-            (
-                'sigma_eps',
-                2,
-                batch['sigma_eps'].unsqueeze(-1),
-                torch.ones(B, 1, dtype=torch.bool),
-                True,
-            )
-        )
+        specs.append(('sigma_eps', 2, batch['sigma_eps'].unsqueeze(-1), torch.ones(B, 1).bool()))
 
-    cols = {k: [] for k in ('inside', 'cov90', 'se', 'gt', 'ratio', 'ptype', 'conv')}
-    for name, pid, gt, mask, unsq in specs:
-        e = est['sigma_eps'].unsqueeze(-1) if name == 'sigma_eps' else est[name]
-        cols['inside'].append(_inside_stack(cis, name, gt, mask, unsq))
-        cols['cov90'].append(_cov90(cis, name, gt, mask, unsq))
-        cols['se'].append(_flat((e - gt).square(), mask))
-        cols['gt'].append(_flat(gt, mask))
-        cols['ratio'].append(np.broadcast_to(gamma[:, None], mask.shape)[mask.numpy()])
-        cols['conv'].append(np.broadcast_to(conv[:, None], mask.shape)[mask.numpy()])
+    cols = {k: [] for k in ('rank', 'mean', 'gt', 'ratio', 'ptype', 'conv')}
+    for name, pid, gt, mask in specs:
+        mask = mask.numpy()
+        cols['rank'].append(rank[name].numpy()[mask])
+        cols['mean'].append(est[name].reshape(mask.shape).numpy()[mask])
+        cols['gt'].append(gt.numpy()[mask])
+        cols['ratio'].append(np.broadcast_to(gamma[:, None], mask.shape)[mask])
+        cols['conv'].append(np.broadcast_to(conv[:, None], mask.shape)[mask])
         cols['ptype'].append(np.full(int(mask.sum()), pid))
     return {k: np.concatenate(v, axis=0) for k, v in cols.items()}
 
@@ -210,9 +195,8 @@ def _entries_chunked(
     fn, proposal: Proposal, batch: dict, conv: np.ndarray, keep: np.ndarray, *args
 ) -> dict:
     """``fn`` (local_entries / global_entries) over chunks of SCORE_CHUNK datasets, concatenated,
-    for the datasets ``keep`` selects. get_credible_intervals sorts a copy of every draw tensor
-    (values + int64 indices); over all 512 datasets at 4000 draws that alone is ~20 GiB per call
-    at huge."""
+    for the datasets ``keep`` selects, which bounds the copies of the draws that scoring makes
+    (over all 512 datasets at 4000 draws they reach ~20 GiB at huge)."""
     B = len(conv)
     parts = []
     for i in range(0, B, SCORE_CHUNK):
@@ -241,9 +225,9 @@ def _slice_draws(p: Proposal, s: int) -> Proposal:
 
 
 def _nuts_summary(data_path: Path, prop, batch, lf: int, chunk: int):
-    """NUTS LOO is checkpoint-independent and already cached full-set as summary_test_nuts2.pt;
+    """NUTS LOO is checkpoint-independent and already cached full-set as summary_test_nuts2.bv.pt;
     load it directly (25 min/size to recompute) and only fall back to computing if absent."""
-    p = data_path.parent / 'summary_test_nuts2.pt'
+    p = data_path.parent / f'summary_test_nuts2{SUMMARY_SUFFIX}'
     if p.exists():
         try:
             s = EvaluationSummary.load(p)
@@ -271,23 +255,29 @@ def dataset_loo(summary, batch, conv: np.ndarray, lf: int) -> dict[str, np.ndarr
 # Per-bin metric aggregation
 
 
-def _eace(inside: np.ndarray) -> float:
-    if inside.shape[0] == 0:
+def _eace(rank: np.ndarray) -> float:
+    """BayesVet's EACE of the pooled entries."""
+    if rank.shape[0] == 0:
         return float('nan')
-    cov = inside.mean(0)
-    return float(np.mean(np.abs(cov - np.array([1 - a for a in ECE_ALPHAS]))))
+    return float(correctness.absolute_coverage_error(rank[:, None])[0])
 
 
-def _nrmse(se: np.ndarray, gt: np.ndarray) -> float:
-    if se.shape[0] == 0:
+def _cov90(rank: np.ndarray) -> float:
+    if rank.shape[0] == 0:
         return float('nan')
-    sd = gt.std()
-    return float(np.sqrt(se.mean()) / sd) if sd > 0 else float('nan')
+    return float(correctness.coverage(rank[:, None], COV90)[0, 0])
+
+
+def _nrmse(mean: np.ndarray, gt: np.ndarray) -> float:
+    """BayesVet's NRMSE of the pooled entries, their means as posteriors of one draw."""
+    if mean.shape[0] < 2:
+        return float('nan')
+    return float(correctness.nrmse(mean[:, None, None], gt[:, None])[0])
 
 
 def _nrmse_by_type(e: dict[str, np.ndarray], sel: np.ndarray) -> float:
     vals = [
-        _nrmse(e['se'][sel & (e['ptype'] == pid)], e['gt'][sel & (e['ptype'] == pid)])
+        _nrmse(e['mean'][sel & (e['ptype'] == pid)], e['gt'][sel & (e['ptype'] == pid)])
         for pid in np.unique(e['ptype'][sel])
     ]
     vals = [v for v in vals if v == v]
@@ -325,7 +315,7 @@ def binned_rows(
             loo_bin = np.isfinite(loo_ratio) & (loo_ratio >= lo) & (loo_ratio < hi)
         for j, (label, e) in enumerate(methods.items()):
             sel = (in_bin & e['conv'].astype(bool)) if label == NUTS_LABEL else in_bin
-            nrmse = _nrmse_by_type(e, sel) if is_global else _nrmse(e['se'][sel], e['gt'][sel])
+            nrmse = _nrmse_by_type(e, sel) if is_global else _nrmse(e['mean'][sel], e['gt'][sel])
             loo_val = float('nan')
             if loo_bin is not None and label in loos:
                 ld = loos[label]
@@ -339,9 +329,9 @@ def binned_rows(
                     'method': label,
                     'n': n,
                     'n_conv': n_conv,
-                    'eace': _eace(e['inside'][sel]),
+                    'eace': _eace(e['rank'][sel]),
                     'nrmse': nrmse,
-                    'cov90': float(np.nanmean(e['cov90'][sel])) if sel.any() else float('nan'),
+                    'cov90': _cov90(e['rank'][sel]),
                     'loo': loo_val,
                 }
             )
