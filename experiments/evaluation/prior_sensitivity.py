@@ -745,10 +745,13 @@ class PriorSensitivity:
         near0 = lambda x: float((np.abs(x) < NEAR_ZERO).mean())
         width_ratio = width(a) / width(b)
         agreement = scores.agreement(p, nuts, batch1)['all']
+        split = scores.split_agreement(p, nuts, batch1)['all']
+        null = scores.chain_split_null(nuts, batch1)['all']
         return {
-            'r': agreement['r'][0],
-            'sigma_ratio': agreement['sigma_ratio'][0],
-            'rank_mad': agreement['rank_mad'][0],
+            **{metric: agreement[metric][0] for metric in scores.AGREEMENT_METRICS},
+            # against the reference halves of NUTS's chain-split null, and that null
+            **{f'split_{metric}': split[metric][0] for metric in scores.AGREEMENT_METRICS},
+            **{f'null_{metric}': null[metric][0] for metric in scores.AGREEMENT_METRICS},
             'delta_loo_nll': self.loo_nll(p, batch1, lf) - self.loo_nll(nuts, batch1, lf),
             'key_z': key_z,
             'key_width_ratio': width_ratio,
@@ -1218,7 +1221,8 @@ class PriorSensitivity:
                 g = df[(df.method == method) & df.point.isin(conv)]
                 flags = int(g.flagged.astype(bool).sum())
                 cells = [
-                    med_mad(g[c]) for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                    med_mad(g[c])
+                    for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
                 ]
                 cells = [c.replace(' ± ', r' \pm ') for c in cells]
                 if cells[3].startswith('-0.00 '):  # a median that rounds to zero carries no sign
@@ -1431,7 +1435,9 @@ class PriorSensitivity:
                 axes[1, c].set_ylabel(r'$\sigma_{\mathrm{Intercept}}$')
             label, family = PAPER_NAMES[name]
             sd_label = {'halfnormal': 'HN', 'exponential': 'Exp'}[sd_family]
-            sd_title = '' if rows == 1 else f', SD prior {sd_label}({sd_prior[1]:g})'  # _main: in the caption
+            sd_title = (
+                '' if rows == 1 else f', SD prior {sd_label}({sd_prior[1]:g})'
+            )  # _main: in the caption
             axes[0, c].set_title(f'{label} ({family}){sd_title}')
             axes[0, c].set_ylabel(DATASETS[name]['key_label'])
             for ax in axes[:, c]:
@@ -1533,7 +1539,9 @@ class PriorSensitivity:
                 ax.plot(sl.tau_beta, sl.logev_bridge - ref.logev_bridge.item(),
                         marker='o', color=C_NUTS, ls='', ms=4.5)  # fmt: skip
             ax.axhline(0.0, color='0.5', lw=0.8)
-            ax.plot(tb, 0.0, marker='*', mfc='white', mec='k', mew=0.9, ms=11, ls='', zorder=4)  # reference
+            ax.plot(
+                tb, 0.0, marker='*', mfc='white', mec='k', mew=0.9, ms=11, ls='', zorder=4
+            )  # reference
             self._axis(ax, ev.tau_beta, r'$\tau_\beta$')
             ax.set_ylabel(r'$\ln \mathrm{BF}$')
             ax.yaxis.set_label_coords(YLABEL_X, 0.5)
