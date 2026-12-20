@@ -32,7 +32,9 @@ effects dominate them. ``real_<run>_<data_id>_per_dataset.npz`` keeps every per-
 pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses, and with
 them BayesVet's PIT distance and W1 (the per-dataset median over active params). Its
 ``NUTS-null/...`` entries hold the same scores of the reference against itself, half of its four
-chains against the other half (scores.chain_split_null), the null that MB's scores are judged by.
+chains against the other half (scores.chain_split_null), the null that MB's scores are judged by,
+and ``<method>/split/...`` each method's scores against the null's reference halves
+(scores.split_agreement), which face a reference of the null's size.
 
 Usage (from repo root):
     uv run python experiments/evaluation/real_posterior.py --checkpoint PATH
@@ -495,6 +497,7 @@ def evaluate_real(
             delta_tpd = (tpd_arr.float() - nuts_tpd.float()).numpy()
 
         agreement = scores.agreement(p_method, p_nuts_ref, batch_sub)
+        split = scores.split_agreement(p_method, p_nuts_ref, batch_sub)
         pooled = agreement.pop('all')
         values = {
             'r': pooled['r'],
@@ -510,6 +513,7 @@ def evaluate_real(
             'pit_distance': pooled['pit_distance'],
             'w1_distance': pooled['w1_distance'],
             **{f'{k}/{m}': v for k, metrics in agreement.items() for m, v in metrics.items()},
+            **_split_keys(split),
         }
         rows.append(row)
 
@@ -624,14 +628,25 @@ def save_tables(
         logger.info('Saved LaTeX -> %s', tex_path)
 
 
+def _split_keys(split: dict[str, dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """scores.split_agreement's per-dataset scores as ``split/<metric>`` (all parameters) and
+    ``split/<block>/<metric>``."""
+    return {
+        f'split/{m}' if k == 'all' else f'split/{k}/{m}': v
+        for k, metrics in split.items()
+        for m, v in metrics.items()
+    }
+
+
 def save_per_dataset(
     rows: list[dict], null: dict[str, np.ndarray], outdir: Path, stem: str, data_id: str
 ) -> None:
     """Per-dataset metrics of every method and of NUTS's chain-split null, pooled and per
     parameter block, as one npz.
 
-    Keys are ``<method>/<metric>`` and ``<method>/<block>/<metric>``, with ``NUTS-null`` as the
-    null's method; ``<method>/index`` holds the datasets' indices in test.npz.
+    Keys are ``<method>/<metric>`` and ``<method>/<block>/<metric>``, the matched scores under
+    ``<method>/split/``, and ``NUTS-null`` as the null's method; ``<method>/index`` holds the
+    datasets' indices in test.npz.
     """
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f'real_{stem}_{data_id}_per_dataset.npz'
