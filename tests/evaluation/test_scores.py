@@ -187,3 +187,44 @@ def test_agreement_of_a_posterior_with_itself():
     assert (out['all']['rank_mad'] < 0.01).all()
     # a single parameter has no r
     assert np.isnan(out['sigma_eps']['r']).all()
+
+
+def _chains(b: int, m: int, s: int, shift: float, d: int = 2, q: int = 2) -> Proposal:
+    """Four chains of s draws each, chain-major, all copies of one chain but the first, which
+    is shifted by `shift` in every parameter."""
+    one = _proposal(b, m, s, d, q)
+    shifts = torch.tensor([shift, 0.0, 0.0, 0.0]).repeat_interleave(s)  # (4 s,)
+    return Proposal(
+        {
+            'global': {'samples': one.samples_g.repeat(1, 4, 1) + shifts[:, None]},
+            'local': {'samples': one.samples_l.repeat(1, 1, 4, 1) + shifts[:, None]},
+        },
+        has_sigma_eps=True,
+    )
+
+
+def test_chain_split_null_of_identical_chains():
+    b, m = 3, 4
+    reference = _chains(b, m, s=100, shift=0.0)
+
+    out = scores.chain_split_null(reference, _masks(b, m))
+
+    assert set(out) == {'all', 'ffx', 'sigma_rfx', 'sigma_eps', 'rfx'}
+    np.testing.assert_allclose(out['all']['r'], 1.0)
+    np.testing.assert_allclose(out['all']['sigma_ratio'], 1.0)
+    np.testing.assert_allclose(out['all']['w1_distance'], 0.0)
+    assert (out['all']['pit_distance'] < 0.01).all()
+    assert (out['all']['rank_mad'] < 0.01).all()
+    assert np.isnan(out['sigma_eps']['r']).all()
+
+
+def test_chain_split_null_splits_by_chain():
+    # every split puts the shifted chain in one half; interleaved draws would hide it
+    b, m = 3, 4
+    reference = _chains(b, m, s=100, shift=5.0)
+
+    out = scores.chain_split_null(reference, _masks(b, m))
+
+    assert (out['all']['pit_distance'] > 0.1).all()
+    assert (out['all']['w1_distance'] > 1.0).all()
+    assert (out['all']['rank_mad'] > 0.05).all()
