@@ -736,6 +736,22 @@ def posterior_predictive_dist(
     return family_dist(eta, sigma_eps.unsqueeze(1).unsqueeze(1), likelihood_family)
 
 
+class _LogRatePoisson(D.Poisson):
+    """A Poisson whose log-probability comes from its log-rate: y η - exp(η) - log y!. It stays
+    finite where exp(η) underflows to 0 (η below about -103 in float32), which makes torch's
+    Poisson give -inf for every count >= 1 although the model's rate is positive."""
+
+    def __init__(self, log_rate: torch.Tensor):
+        self.log_rate = log_rate
+        super().__init__(rate=log_rate.exp())
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        if self._validate_args:
+            self._validate_sample(value)
+        log_rate, rate, value = torch.broadcast_tensors(self.log_rate, self.rate, value)
+        return value * log_rate - rate - torch.lgamma(value + 1)
+
+
 def family_dist(
     eta: torch.Tensor, sigma_eps: torch.Tensor | None, likelihood_family: int = 0
 ) -> D.Distribution:
@@ -748,8 +764,7 @@ def family_dist(
     elif likelihood_family == 2:  # poisson
         frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
         _warn_if_frequent_clipping('poisson_eta_torch_ppd', frac)
-        rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
-        return D.Poisson(rate=rate)
+        return _LogRatePoisson(eta.clamp(max=POISSON_ETA_CLIP_MAX))
     raise ValueError(f'unknown likelihood family: {likelihood_family}')
 
 
