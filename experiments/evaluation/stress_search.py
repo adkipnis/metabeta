@@ -37,7 +37,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+import torch
 import yaml
+from bayesvet.agreement import marginals
 from tabulate import tabulate
 
 from metabeta.posthoc.metropolis import IMH_ACCEPT_WARN, IMH_ESS_WARN
@@ -58,7 +60,7 @@ from likelihood_misspec import (
     render_agreement_tex,
 )
 from prior_misspec import render_diagnostics_md
-from real_posterior import _masks, _weighted_mean, _weighted_std
+from real_posterior import _masks
 
 logger = logging.getLogger(__name__)
 
@@ -89,35 +91,39 @@ def stressed_shift(stress_col: np.ndarray | None) -> Callable:
 
     Per dataset, over the stressed parameters (the fixed effect of column ``stress_col``, or
     every active global parameter when it is None): the largest |Δmean| in NUTS posterior
-    SDs, and the SD ratio (method / NUTS) furthest from 1.
+    SDs (BayesVet's mean difference), and the SD ratio (method / NUTS, BayesVet's sigma ratio)
+    furthest from 1.
     """
 
     def hook(
         proposals: dict[str, Proposal], proposal_nuts: Proposal, batch: dict
     ) -> dict[str, np.ndarray]:
-        mean_n, std_n = _weighted_mean(proposal_nuts), _weighted_std(proposal_nuts)
-        keys = ['ffx', 'sigma_rfx'] + (['sigma_eps'] if 'sigma_eps' in mean_n else [])
-        B = mean_n['ffx'].shape[0]
-
-        def flat(stats: dict) -> np.ndarray:
-            return np.concatenate([stats[k].reshape(B, -1).double().numpy() for k in keys], 1)
-
-        mu_n, sd_n = flat(mean_n), flat(std_n)
+        reference = _global_draws(proposal_nuts)  # (B, s', P)
+        B, P = reference.shape[0], reference.shape[-1]
         if stress_col is None:
             mask_d, mask_q, _ = _masks(batch)
             sel = np.concatenate(
-                [mask_d.numpy(), mask_q.numpy()] + [np.ones((B, 1))] * (len(keys) - 2), 1
+                [
+                    mask_d.numpy(),
+                    mask_q.numpy(),
+                    np.ones((B, P - mask_d.shape[1] - mask_q.shape[1])),
+                ],
+                1,
             ).astype(bool)
         else:
-            sel = np.zeros(mu_n.shape, dtype=bool)
+            sel = np.zeros((B, P), dtype=bool)
             sel[np.arange(B), stress_col] = True
-        d_pad, q_pad = mean_n['ffx'].shape[1], mean_n['sigma_rfx'].shape[1]
+        d_pad, q_pad = proposal_nuts.ffx.shape[-1], proposal_nuts.sigma_rfx.shape[-1]
         out = {'idx': np.arange(B), 'd_pad': np.full(B, d_pad), 'q_pad': np.full(B, q_pad)}
         for m, p in proposals.items():
-            mu_m, sd_m = flat(_weighted_mean(p)), flat(_weighted_std(p))
+            candidate = _global_draws(p)  # (B, s, P)
+            weights = None if p.weights is None else p.weights.double().numpy()  # (B, s)
+            # padded parameters have an SD of 0 in both, which sel masks out
             with np.errstate(divide='ignore', invalid='ignore'):
-                shift = np.where(sel, np.abs(mu_m - mu_n) / sd_n, np.nan)
-                log_ratio = np.where(sel, np.log(sd_m / sd_n), np.nan)
+                difference = marginals.mean_difference(candidate, reference, weights)  # (B, P)
+                ratio = marginals.sigma_ratio(candidate, reference, weights)  # (B, P)
+                shift = np.where(sel, np.abs(difference), np.nan)
+                log_ratio = np.where(sel, np.log(ratio), np.nan)
             worst = np.nan_to_num(np.abs(log_ratio), nan=-1.0).argmax(1)
             out[f'{m}:shift'] = np.fmax.reduce(shift, axis=1)
             # position in [ffx, sigma_rfx, sigma_eps] (padded to the model's d and q)
@@ -127,6 +133,14 @@ def stressed_shift(stress_col: np.ndarray | None) -> Callable:
         return out
 
     return hook
+
+
+def _global_draws(proposal: Proposal) -> np.ndarray:
+    """The draws of [ffx, sigma_rfx, sigma_eps] (padded to the model's d and q): (B, s, P)."""
+    blocks = [proposal.ffx, proposal.sigma_rfx]
+    if proposal.has_sigma_eps:
+        blocks.append(proposal.sigma_eps.unsqueeze(-1))
+    return torch.cat(blocks, -1).double().numpy()
 
 
 def api_flags(agree: dict[str, np.ndarray], imh: str | None) -> dict[str, np.ndarray]:
