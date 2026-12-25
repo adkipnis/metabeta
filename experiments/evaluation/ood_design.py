@@ -10,7 +10,7 @@ calibration loss isolates the amortization gap on out-of-distribution designs.
 
 Tables mirror experiments/evaluation/likelihood_misspec.py:
 
-  1. MB<->NUTS agreement per condition (r, σ-ratio, rank-MAD, ΔLOO-NLL; median ± MAD over
+  1. MB<->NUTS agreement per condition (r, σ-ratio, PIT-Δ, ΔLOO-NLL; median ± MAD over
      the NUTS-converged subset, paired).
   2. Quality vs the generating parameters per condition (NRMSE / EACE, global and
      local, plus LOO-NLL) for MB, refinements, and NUTS - here directly interpretable

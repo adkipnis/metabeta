@@ -5,7 +5,7 @@ under contaminated likelihoods (Normal->Student-t, Poisson->NegBin, Bernoulli->l
 noise) with increasing severity, while both metabeta and NUTS fit the original - now
 misspecified - model with the stored priors.  This script produces the dose-response tables:
 
-  1. MB<->NUTS agreement per severity (r, σ-ratio, rank-MAD, ΔLOO-NLL; real_posterior.py
+  1. MB<->NUTS agreement per severity (r, σ-ratio, PIT-Δ, ΔLOO-NLL; real_posterior.py
      metrics, median ± MAD over the NUTS-converged subset).  If MB's agreement with NUTS is
      stable across severities, MB's extra error under misspecification is attributable to the
      model, not the amortization.
@@ -100,7 +100,7 @@ CONDITIONS: dict[str, list[tuple[str, str]]] = {
 AGREE_METRICS = [
     ('r', 'r ↑'),
     ('sigma_ratio', 'σ-ratio ->1'),
-    ('rank_mad', 'rank-MAD ↓'),
+    ('pit_distance', 'PIT-Δ ↓'),
     ('delta_nll', 'ΔLOO-NLL ↓'),
 ]
 
@@ -394,7 +394,7 @@ def render_agreement_tex(rows: list[dict], dp: int = 3) -> str:
 
     header = (
         r'\mathrm{condition} & \mathrm{model} & $n$ & $n_{\mathrm{conv}}$ & \%\,\mathrm{NUTS} & '
-        r'$r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & $\Delta\mathrm{LOO\text{-}NLL}$'
+        r'$r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\text{-}\Delta}$ & $\Delta\mathrm{LOO\text{-}NLL}$'
     )
     lines = [
         r'\begin{tabular}{llrrr|cccc}',

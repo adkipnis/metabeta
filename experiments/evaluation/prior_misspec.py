@@ -9,7 +9,7 @@ and the reason the perturbation happens at generation time rather than in memory
 Two dose-response tables, sharing their whole collection and table layer with
 experiments/evaluation/likelihood_misspec.py:
 
-  1. MB<->NUTS agreement per condition (r, σ-ratio, rank-MAD, ΔLOO-NLL; median ± MAD over the
+  1. MB<->NUTS agreement per condition (r, σ-ratio, PIT-Δ, ΔLOO-NLL; median ± MAD over the
      NUTS-converged subset).  Both sides now fit the *same* wrong prior, so stable agreement
      across conditions means MB's extra error is attributable to the misspecification rather
      than to the amortization.

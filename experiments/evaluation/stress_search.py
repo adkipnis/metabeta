@@ -9,7 +9,7 @@ error.
 One report per family and axis, baseline first, sharing the collection and table layer of
 likelihood_misspec.py and prior_misspec.py:
 
-  1. MB<->NUTS agreement per level (r, σ-ratio, rank-MAD, ΔLOO-NLL; median ± MAD over the
+  1. MB<->NUTS agreement per level (r, σ-ratio, PIT-Δ, ΔLOO-NLL; median ± MAD over the
      NUTS-converged subset) with % NUTS-converged.
   2. IMH acceptance and the share of datasets MetaBeta's IMH warnings flag (all datasets).
   3. The stressed parameters per dataset, since the pooled metrics of 1 are dominated by the
