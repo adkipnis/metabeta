@@ -843,7 +843,7 @@ class PriorSensitivity:
         metric_cols = [
             'r',
             'sigma_ratio',
-            'rank_mad',
+            'pit_distance',
             'delta_loo_nll',
             'accept_rate',
             'key_z',
@@ -969,7 +969,7 @@ class PriorSensitivity:
         return f', the Bambi default {default:g} capped at the training maximum'
 
     def write_agreement_table(self, frames: dict[str, pd.DataFrame]) -> None:
-        cols = ['r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'accept_rate']
+        cols = ['r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'accept_rate']
         md_rows, tex_rows, reliable = [], [], []
         for name, df in frames.items():
             nuts = df[df.nuts_subgrid & (df.method == 'NUTS')]
@@ -992,7 +992,7 @@ class PriorSensitivity:
             'method',
             'r',
             'σ-ratio',
-            'rank-MAD',
+            'PIT-Δ',
             'ΔLOO-NLL',
             'IMH acc.',
             'flagged (converged)',
@@ -1013,7 +1013,7 @@ class PriorSensitivity:
             '% entries: median ± MAD over converged NUTS sub-grid points (nuts_converged)',
             r'\begin{tabular}{ll|ccccccc}',
             r'    \toprule',
-            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & '
+            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\text{-}\Delta}$ & '
             r'$\Delta\mathrm{LOO\text{-}NLL}$ & acc. & flagged (conv.) & flagged (all) \\',
             r'    \midrule',
             *tex_rows,
@@ -1222,7 +1222,7 @@ class PriorSensitivity:
                 flags = int(g.flagged.astype(bool).sum())
                 cells = [
                     med_mad(g[c])
-                    for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                    for c in ('r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'key_z')
                 ]
                 cells = [c.replace(' ± ', r' \pm ') for c in cells]
                 if cells[3].startswith('-0.00 '):  # a median that rounds to zero carries no sign
@@ -1240,7 +1240,7 @@ class PriorSensitivity:
                     f'- {method}: '
                     + ', '.join(
                         f'{c} {med_mad(g[c], 3)}'
-                        for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                        for c in ('r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'key_z')
                     )
                     + f', flagged {flags}/{len(conv)}'
                     + (f', IMH acceptance {med_mad(g.accept_rate)}' if method == 'MB' else '')
@@ -1321,7 +1321,7 @@ class PriorSensitivity:
             'prior_grid': [
                 r'\begin{tabular}{ll|ccccc|c|c}',
                 r'    \toprule',
-                r'    dataset & model & $r$ & $\sigma$-ratio & rank-MAD & $\Delta\mathrm{LOO\text{-}NLL}$ & '
+                r'    dataset & model & $r$ & $\sigma$-ratio & $\mathrm{PIT\text{-}\Delta}$ & $\Delta\mathrm{LOO\text{-}NLL}$ & '
                 r'$|\Delta \mathrm{med}| / \mathrm{sd}$ & flagged & IMH acc. \\',
                 r'    \midrule',
                 *agree_rows[:-1],
