@@ -20,17 +20,18 @@ values for raw MB only.
 Metrics (median ± MAD over datasets; metabeta.evaluation.scores.agreement, from BayesVet):
   r          - Pearson r of posterior means (method vs NUTS), pooled active params
   σ-ratio    - per-dataset median(std_method / std_NUTS) across active params
-  rank-MAD   - per-dataset mean |empirical quantile − expected| for NUTS-in-MB rank fracs
+  PIT-Δ      - per-dataset median of BayesVet's PIT distance (NUTS draws' PITs under the
+               method's marginal vs the uniform) across active params
   ΔNLL       - LOO-NLL(method) − LOO-NLL(NUTS), per dataset
   Δtime (s)  - tpd(method) − tpd(NUTS), seconds per dataset, timed as in the oracle runtime
                tables: NUTS is the escalating composite (``nuts``: cheapest converged level,
                wall time of every level tried), MB the batch-of-1 latency cached by
                runtimes.py (``--ds_type real``); the accuracy reference stays ``nuts2``
 
-r, σ-ratio and rank-MAD pool all active entries of a dataset, so with many groups the group
+r, σ-ratio and PIT-Δ pool all active entries of a dataset, so with many groups the group
 effects dominate them. ``real_<run>_<data_id>_per_dataset.npz`` keeps every per-dataset value,
 pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses, and with
-them BayesVet's PIT distance and W1 (the per-dataset median over active params). Its
+them rank-MAD and W1. Its
 ``NUTS-null/...`` entries hold the same scores of the reference against itself, half of its four
 chains against the other half (scores.chain_split_null), the null that MB's scores are judged by,
 and ``<method>/split/...`` each method's scores against the null's reference halves
@@ -217,14 +218,14 @@ def _build_row(
     label: str,
     r: np.ndarray,
     sigma_ratio: np.ndarray,
-    rank_mad: np.ndarray,
+    pit_distance: np.ndarray,
     delta_nll: np.ndarray,
     delta_tpd: np.ndarray | None,
 ) -> dict:
     values = {
         'r': r,
         'sigma_ratio': sigma_ratio,
-        'rank_mad': rank_mad,
+        'pit_distance': pit_distance,
         'delta_nll': delta_nll,
         'delta_tpd': delta_tpd,
     }
@@ -502,7 +503,7 @@ def evaluate_real(
         values = {
             'r': pooled['r'],
             'sigma_ratio': pooled['sigma_ratio'],
-            'rank_mad': pooled['rank_mad'],
+            'pit_distance': pooled['pit_distance'],
             'delta_nll': (summary.per_dataset.loo_nll - nuts_nll).float().numpy(),
         }
         row = _build_row(label=label, delta_tpd=delta_tpd, **values)
@@ -510,7 +511,7 @@ def evaluate_real(
         row['per_dataset'] = {
             'index': np.flatnonzero(secondary[label][2] if label in secondary else conv_full),
             **values,
-            'pit_distance': pooled['pit_distance'],
+            'rank_mad': pooled['rank_mad'],
             'w1_distance': pooled['w1_distance'],
             **{f'{k}/{m}': v for k, metrics in agreement.items() for m, v in metrics.items()},
             **_split_keys(split),
@@ -530,15 +531,15 @@ def evaluate_real(
 # ---------------------------------------------------------------------------
 # Table output
 
-METRICS = ['r', 'sigma_ratio', 'rank_mad', 'delta_nll', 'delta_tpd']
+METRICS = ['r', 'sigma_ratio', 'pit_distance', 'delta_nll', 'delta_tpd']
 
-HEADERS_MD = ['method', 'r ↑', 'σ-ratio -> 1', 'rank-MAD ↓', 'ΔLOO-NLL ↓', 'Δtime ↓']
+HEADERS_MD = ['method', 'r ↑', 'σ-ratio -> 1', 'PIT-Δ ↓', 'ΔLOO-NLL ↓', 'Δtime ↓']
 
 HEADERS_TEX = [
     r'$\mathrm{model}$',
     r'$r$',
     r'$\sigma\text{-ratio}$',
-    r'$\mathrm{rank\text{-}MAD}$',
+    r'$\mathrm{PIT\text{-}\Delta}$',
     r'$\Delta\mathrm{LOO\text{-}NLL}$',
     r'$\Delta\mathrm{time}$',
 ]
