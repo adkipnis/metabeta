@@ -3,7 +3,7 @@
 κ₂(X) = σ_max/σ_min of each dataset's stacked fixed-effects design (a property of the
 input) is the independent variable; datasets are binned by it. Within each bin we report
 per-dataset agreement to the NUTS reference, reusing real_posterior.py's metrics: r (mean
-correlation), σ-ratio (std_MB/std_NUTS -> 1), rank-MAD (marginal shape -> 0), and ΔLOO-NLL.
+correlation), σ-ratio (std_MB/std_NUTS -> 1), PIT-Δ (marginal shape -> 0), and ΔLOO-NLL.
 These are paired to NUTS on the same dataset, so the intrinsic posterior widening at high κ
 cancels; % NUTS-converged per bin marks the reference's own operating boundary.
 
@@ -99,7 +99,7 @@ METRIC_KEYS = (
 AGREE_METRICS = [
     ('r', 'r ↑'),
     ('sigma_ratio', 'σ-ratio ->1'),
-    ('rank_mad', 'rank-MAD ↓'),
+    ('pit_distance', 'PIT-Δ ↓'),
     ('delta_nll', 'ΔLOO-NLL ↓'),
 ]
 
@@ -391,7 +391,7 @@ def render_binned_tex(rows: list[dict], dp: int = 3) -> str:
 
     header = (
         r'$\kappa_2(X)$ & \mathrm{model} & $n$ & $n_{\mathrm{conv}}$ & \%\,\mathrm{NUTS} & '
-        r'$\tilde\kappa$ & $r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & '
+        r'$\tilde\kappa$ & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\text{-}\Delta}$ & '
         r'$\Delta\mathrm{LOO\text{-}NLL}$'
     )
     lines = [
@@ -426,7 +426,7 @@ def spearman_table(records: dict[str, np.ndarray], methods: list[str]) -> list[d
     """Rank correlation of κ with each agreement metric over all converged datasets (no bins).
 
     Sign gives the direction of degradation: for r (->1) negative ρ is degradation; for
-    σ-ratio, rank-MAD, ΔLOO-NLL, positive ρ is degradation (or, for σ-ratio, growing
+    σ-ratio, PIT-Δ, ΔLOO-NLL, positive ρ is degradation (or, for σ-ratio, growing
     over-dispersion). Rank-based, so the singular (κ=∞) datasets contribute as the top ranks.
     """
     kappa, conv = records['kappa'], records['converged']
