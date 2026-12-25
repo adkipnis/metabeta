@@ -120,7 +120,7 @@ def stressed_shift(stress_col: np.ndarray | None) -> Callable:
             weights = None if p.weights is None else p.weights.double().numpy()  # (B, s)
             # padded parameters have an SD of 0 in both, which sel masks out
             with np.errstate(divide='ignore', invalid='ignore'):
-                difference = marginals.mean_difference(candidate, reference, weights)  # (B, P)
+                difference = marginals.bias(candidate, reference, weights)  # (B, P)
                 ratio = marginals.sigma_ratio(candidate, reference, weights)  # (B, P)
                 shift = np.where(sel, np.abs(difference), np.nan)
                 log_ratio = np.where(sel, np.log(ratio), np.nan)
