@@ -418,7 +418,7 @@ class PowerAnalysis:
         self._detections(units, conv, 'comp', p_comp)
         units.loc[units.nuts_level == 2, ['comp_lo', 'comp_hi', 'comp_detect']] = np.nan
         agreement = scores.agreement(p_mb, p_nuts, batch)['all']
-        for metric in ('r', 'sigma_ratio', 'rank_mad'):
+        for metric in ('r', 'sigma_ratio', 'rank_mad', 'pit_distance'):
             units.loc[conv, metric] = agreement[metric]
         units.loc[conv, 'delta_nll'] = loo['mb'] - loo['nuts']
         units['delta_tpd'] = float(mb_tpd) - units['nuts_duration']
@@ -510,7 +510,7 @@ class PowerAnalysis:
         bradley = type1.index.get_level_values('prior').isin(self.design.get('bradley', ()))
         type1_ok = type1.between(0.025, 0.075) | ~bradley
 
-        metrics = ['r', 'sigma_ratio', 'rank_mad', 'delta_nll', 'delta_tpd']
+        metrics = ['r', 'sigma_ratio', 'pit_distance', 'delta_nll', 'delta_tpd']
         rows = []
         for keys, group in units[units.converged].groupby(['prior', 'm']):
             stats_ = {k: _median_mad(group[k].to_numpy(dtype=float)) for k in metrics}
