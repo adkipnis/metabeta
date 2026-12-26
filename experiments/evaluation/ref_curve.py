@@ -13,7 +13,7 @@ runtime cache next to the data when one has been pulled from the cluster.
 
 The false-convergence check compares every NUTS / ADVI / Pathfinder level and Laplace to the
 ``nuts2`` reference with the paper's paired agreement metrics (real_posterior.py: r of the
-posterior means, sigma-ratio, rank-MAD). NUTS levels are split by their own diagnostics, so
+posterior means, sigma-ratio, PIT-Δ). NUTS levels are split by their own diagnostics, so
 the table answers whether a run that passes the criterion also agrees with the reference and
 how far a run that fails it is off.
 
@@ -101,7 +101,7 @@ LABELS = {
     'mb_cuda': 'MB (GPU)',
 }
 METRICS = ('NRMSE', 'EACE', 'LOO-NLL')
-AGREEMENT = ('r', 'sigma_ratio', 'rank_mad')
+AGREEMENT = ('r', 'sigma_ratio', 'rank_mad', 'pit_distance')
 
 
 # =============================================================================
@@ -327,7 +327,7 @@ class CurveExperiment:
         ref = subset_proposal(reference, common[ref_success])
         batch = subset_batch(ctx['data'], common)  # the metrics read only its masks
         agreement = scores.agreement(p, ref, batch)['all']
-        metrics = {metric: agreement[metric] for metric in ('r', 'sigma_ratio', 'rank_mad')}
+        metrics = {metric: agreement[metric] for metric in AGREEMENT}
         groups = {'all': np.ones(int(common.sum()), bool)}
         if own is not None:
             own = own[common[success]]
@@ -348,12 +348,12 @@ class CurveExperiment:
         lines += [f"{r['data_id']},{r['method']},{r['metric']},{r['value']:.6g}" for r in self.rows]
         (stem.with_suffix('.csv')).write_text('\n'.join(lines) + '\n')
 
-        header = ['data id', 'method', 'group', 'n', 'r ↑', 'σ-ratio -> 1', 'rank-MAD ↓']
+        header = ['data id', 'method', 'group', 'n', 'r ↑', 'σ-ratio -> 1', 'PIT-Δ ↓']
         md = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
         for r in self.agreement:
             md.append(
                 f"| {r['data_id']} | {LABELS.get(r['method'], r['method'])} | {r['group']} | {r['n']} "
-                f"| {r['r']:.3f} | {r['sigma_ratio']:.3f} | {r['rank_mad']:.3f} |"
+                f"| {r['r']:.3f} | {r['sigma_ratio']:.3f} | {r['pit_distance']:.3f} |"
             )
         text = (
             f'# Agreement with the {REFERENCE_TAG} reference (median over datasets)\n\n'
