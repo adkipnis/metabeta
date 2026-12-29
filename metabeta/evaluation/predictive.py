@@ -267,58 +267,6 @@ def posterior_predictive_coverage(
     return coverage, width
 
 
-def interval_check(
-    t_obs: torch.Tensor,  # (b, )
-    t_rep: torch.Tensor,  # (b, s)
-    alpha: float = 0.05,
-) -> dict[str, torch.Tensor]:
-    # TODO: incorporate importance weights
-    lo = torch.quantile(t_rep, alpha / 2, dim=-1)
-    hi = torch.quantile(t_rep, 1 - alpha / 2, dim=-1)
-    outside = (t_obs < lo) | (hi < t_obs)
-    left = (t_rep <= t_obs.unsqueeze(-1)).float().mean(-1)
-    right = (t_rep >= t_obs.unsqueeze(-1)).float().mean(-1)
-    tail_area = 2.0 * torch.minimum(left, right)
-    return {
-        'lo': lo,
-        'hi': hi,
-        'outside': outside,
-        'outside_rate': outside.float().mean(),
-        'tail_area': tail_area,
-    }
-
-
-def _group_means(y: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    n = mask.sum(dim=2).clamp_min(1.0)   # (b, m, 1)
-    return (y * mask).sum(dim=2) / n   # (b, m, s)
-
-
-def ppc_within_group_sd(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
-    mask_n = data['mask_n'].unsqueeze(-1).float()   # (b, m, n, 1)
-    mask_m = data['mask_m'].unsqueeze(-1).float()   # (b, m, 1)
-    means = _group_means(y_rep, mask_n)   # (b, m, s)
-    n_i = data['ns'].clamp_min(1).unsqueeze(-1)   # (b, m, 1)
-    var = ((y_rep - means.unsqueeze(2)).square() * mask_n).sum(dim=2) / n_i
-    var_within = (var * mask_m).sum(dim=1) / data['m'].unsqueeze(-1)
-    return var_within.sqrt()
-
-
-def ppc_between_group_sd(y_rep: torch.Tensor, data: dict[str, torch.Tensor]) -> torch.Tensor:
-    mask_n = data['mask_n'].unsqueeze(-1).float()   # (b, m, n, 1)
-    mask_m = data['mask_m'].unsqueeze(-1).float()   # (b, m, 1)
-    means = _group_means(y_rep, mask_n)
-    m = data['m'].unsqueeze(-1)
-    mean = (means * mask_m).sum(dim=1) / m
-    var_between = ((means - mean.unsqueeze(1)).square() * mask_m).sum(dim=1) / m
-    return var_between.sqrt()
-
-
-def ppc_icc(sd_between: torch.Tensor, sd_within: torch.Tensor) -> torch.Tensor:
-    var_between = sd_between.square()
-    var_within = sd_within.square()
-    return var_between / (var_between + var_within + 1e-12)
-
-
 def posterior_predictive_deviance(
     pp: D.Distribution,
     data: dict[str, torch.Tensor],

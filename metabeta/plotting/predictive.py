@@ -7,14 +7,8 @@ from torch import distributions as D
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 
-from metabeta.evaluation.predictive import (
-    posterior_predictive_sample,
-    ppc_icc,
-    ppc_within_group_sd,
-    ppc_between_group_sd,
-    interval_check,
-)
-from metabeta.utils.plot import DPI, niceify, save_plot
+from metabeta.evaluation.predictive import posterior_predictive_sample
+from metabeta.utils.plot import niceify, save_plot
 
 
 def to_numpy(t: torch.Tensor) -> np.ndarray:
@@ -130,91 +124,5 @@ def plot_ppd(
     # store
     if plot_dir is not None:
         save_plot(plot_dir, 'posterior_predictive_densities', epoch=epoch)
-    plt.show()
-    plt.close(fig)
-
-
-def _PPCintervals(
-    ax: Axes,
-    t_obs_tensor: torch.Tensor,  # (b, m, n)
-    res: dict[str, torch.Tensor],
-    ylabel: str,
-    legend: bool = True,
-) -> None:
-    # prepare
-    t_obs = to_numpy(t_obs_tensor)
-    lo = to_numpy(res['lo'])
-    hi = to_numpy(res['hi'])
-    outside = to_numpy(res['outside'])
-    stats = {'Outside': res['outside_rate'].item() * 100}
-
-    # plot ordered T_obs and PPI
-    order = np.argsort(t_obs)
-    x = np.arange(len(t_obs))
-    ax.scatter(
-        x,
-        t_obs[order],
-        label=r'$T_{obs}$',
-        c=np.where(outside[order], 'crimson', 'black'),
-        s=14,
-        zorder=3,
-    )
-    ax.vlines(
-        x,
-        lo[order],
-        hi[order],
-        label=r'$T_{rep}$ (95%)',
-        color='0.6',
-        lw=1.5,
-        alpha=0.9,
-    )
-
-    info = {
-        'xlabel': 'Dataset Index (sorted)',
-        'ylabel': ylabel,
-        'despine': True,
-        'stats': stats,
-        'stats_suffix': '%',
-        'show_legend': legend,
-    }
-    niceify(ax, info)
-
-
-def plot_ppc(
-    pp: D.Distribution,
-    data: dict[str, torch.Tensor],
-    plot_dir: Path | None = None,
-    epoch: int | None = None,
-) -> None:
-    y_obs = data['y'].unsqueeze(-1)
-    y_rep = posterior_predictive_sample(pp, data)
-    fig, axs = plt.subplots(figsize=(6 * 3, 6), ncols=3, dpi=DPI)
-
-    # within group SD
-    sd_within_rep = ppc_within_group_sd(y_rep, data)
-    sd_within_obs = ppc_within_group_sd(y_obs, data).squeeze(-1)
-    sd_within_res = interval_check(sd_within_obs, sd_within_rep)
-    _PPCintervals(axs[0], sd_within_obs, sd_within_res, 'Within Group SD', legend=True)
-
-    # between group SD
-    sd_between_rep = ppc_between_group_sd(y_rep, data)
-    sd_between_obs = ppc_between_group_sd(y_obs, data).squeeze(-1)
-    sd_between_res = interval_check(sd_between_obs, sd_between_rep)
-    _PPCintervals(axs[1], sd_between_obs, sd_between_res, 'Between Group SD', legend=False)
-
-    # ICC
-    icc_rep = ppc_icc(sd_between_rep, sd_within_rep)
-    icc_obs = ppc_icc(sd_between_obs, sd_within_obs)
-    icc_res = interval_check(icc_obs, icc_rep)
-    _PPCintervals(axs[2], icc_obs, icc_res, 'Intra-Class Correlation', legend=False)
-
-    # format
-    for ax in axs.flat:
-        ax.set_box_aspect(1)
-    fig.tight_layout()
-
-    # store
-    if plot_dir is not None:
-        save_plot(plot_dir, 'posterior_predictive_checks', epoch=epoch)
     plt.show()
     plt.close(fig)

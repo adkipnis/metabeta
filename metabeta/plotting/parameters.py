@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-from matplotlib import pyplot as plt
 import seaborn as sns
 
 from metabeta.utils.results import Proposal, get_all_names, get_corr_rfx_names
@@ -50,16 +49,6 @@ def _prior_pdf_on(ax, x_grid, pdf, **kwargs):
     ax2.set_yticks([])
     ax2.set_yticklabels([])
     ax.set_xlim(xlim)
-
-
-def _histplot(x, **kwargs):
-    ax2 = plt.gca().twinx()
-    sns.histplot(x, **kwargs, ax=ax2)
-    plt.gca().spines['right'].set_visible(False)
-    plt.gca().spines['top'].set_visible(False)
-    ax2.set_ylabel('')
-    ax2.set_yticks([])
-    ax2.set_yticklabels([])
 
 
 def plot_parameters(
