@@ -22,33 +22,34 @@ RHO = [r'$\rho_{01}$']
 LOCALS = [r'$\alpha_{0}$', r'$\alpha_{1}$']
 
 
-def _data() -> dict[str, torch.Tensor]:
-    """Six datasets with d = q = 2, where the first one lacks its last group."""
+def _data(d: int = 2, q: int = 2) -> dict[str, torch.Tensor]:
+    """Six datasets, where the first one lacks its last group."""
     torch.manual_seed(0)
-    mask_mq = torch.ones(B, M, 2, dtype=torch.bool)
+    mask_mq = torch.ones(B, M, q, dtype=torch.bool)
     mask_mq[0, -1] = False
-    corr = torch.eye(2).repeat(B, 1, 1)
+    corr = torch.eye(q).repeat(B, 1, 1)
     corr[:, 0, 1] = corr[:, 1, 0] = 2 * torch.rand(B) - 1
     return {
-        'ffx': torch.randn(B, 2),
-        'sigma_rfx': torch.rand(B, 2),
+        'ffx': torch.randn(B, d),
+        'sigma_rfx': torch.rand(B, q),
         'sigma_eps': torch.rand(B),
         'corr_rfx': corr,
-        'rfx': torch.randn(B, M, 2),
-        'mask_d': torch.ones(B, 2, dtype=torch.bool),
-        'mask_q': torch.ones(B, 2, dtype=torch.bool),
+        'rfx': torch.randn(B, M, q),
+        'mask_d': torch.ones(B, d, dtype=torch.bool),
+        'mask_q': torch.ones(B, q, dtype=torch.bool),
         'mask_mq': mask_mq,
     }
 
 
 def _summary(data: dict[str, torch.Tensor], seed: int) -> EvaluationSummary:
     torch.manual_seed(seed)
-    corr = torch.eye(2).repeat(B, S, 1, 1)
+    d, q = data['ffx'].shape[-1], data['rfx'].shape[-1]
+    corr = torch.eye(q).repeat(B, S, 1, 1)
     corr[..., 0, 1] = corr[..., 1, 0] = 2 * torch.rand(B, S) - 1
     proposal = Proposal(
         {
-            'global': {'samples': torch.randn(B, S, 5)},
-            'local': {'samples': torch.randn(B, M, S, 2)},
+            'global': {'samples': torch.randn(B, S, d + q + 1)},
+            'local': {'samples': torch.randn(B, M, S, q)},
         },
         has_sigma_eps=True,
         corr_rfx=corr,
@@ -91,3 +92,23 @@ def test_grid_of_two_methods_is_a_pdf_whose_legend_only_names_parameters(
     assert [text.get_text() for text in legend.get_texts()] == expected
     monkeypatch.undo()
     plt.close(figure)
+
+
+def test_legend_of_a_large_model_leaves_the_height_of_one_row(monkeypatch):
+    """The 27 names of the largest model stand beside a single row, as in training."""
+    closed = []
+    monkeypatch.setattr(plt, 'close', closed.append)
+
+    for d, q in ((2, 2), (16, 5)):
+        data = _data(d, q)
+        plot_comparison([_summary(data, seed=1)], ['MB'], [S], data, np.random.default_rng(0))
+
+    small, large = closed
+    (legend,) = large.legends
+    assert len(legend.get_texts()) == 27
+    assert large.get_figheight() == small.get_figheight()
+    height = legend.get_window_extent(large.canvas.get_renderer()).height / large.dpi
+    assert height < large.get_figheight()
+    monkeypatch.undo()
+    for figure in closed:
+        plt.close(figure)
