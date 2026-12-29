@@ -219,6 +219,21 @@ def test_predictive_fit_skips_padded_outcomes():
     np.testing.assert_allclose(fit.numpy(), expected, rtol=1e-6)
 
 
+def test_predictive_fit_of_an_infinite_draw_is_nan_and_leaves_the_other_datasets():
+    b, m, n, s = 3, 2, 5, 40
+    torch.manual_seed(0)
+    eta = torch.randn(b, m, n, s)
+    failed = eta.clone()
+    failed[1, 0, 0, 0] = float('inf')
+    data = {'y': torch.randn(b, m, n), 'mask_n': torch.ones(b, m, n, dtype=torch.bool)}
+
+    fit = scores.predictive_fit(D.Normal(failed, 1.0), data, None, 0)
+
+    assert torch.isnan(fit).tolist() == [False, True, False]
+    expected = scores.predictive_fit(D.Normal(eta, 1.0), data, None, 0)
+    torch.testing.assert_close(fit[[0, 2]], expected[[0, 2]])
+
+
 # ---------------------------------------------------------------------------
 # a method against a reference posterior
 # ---------------------------------------------------------------------------
@@ -249,6 +264,18 @@ def _chains(b: int, m: int, s: int, shift: float, d: int = 2, q: int = 2) -> Pro
         {
             'global': {'samples': one.samples_g.repeat(1, 4, 1) + shifts[:, None]},
             'local': {'samples': one.samples_l.repeat(1, 1, 4, 1) + shifts[:, None]},
+        },
+        has_sigma_eps=True,
+    )
+
+
+def _half(proposal: Proposal, chains: tuple[int, int], s: int) -> Proposal:
+    """Two of the chains of s draws each."""
+    draws = torch.cat([torch.arange(k * s, (k + 1) * s) for k in chains])
+    return Proposal(
+        {
+            'global': {'samples': proposal.samples_g[:, draws]},
+            'local': {'samples': proposal.samples_l[:, :, draws]},
         },
         has_sigma_eps=True,
     )
@@ -304,6 +331,41 @@ def test_split_agreement_uses_the_null_s_reference_halves():
     np.testing.assert_allclose(split['all']['w1_distance'], 0.0, atol=1e-12)
     # W1 in the reference's SDs, which the shifted chain inflates
     assert (full['all']['w1_distance'] > 0.3).all()
+
+
+def test_split_agreement_averages_the_sigma_ratio_as_the_null_does():
+    """The candidate is wider than one reference half and narrower than another, which a plain mean
+    of the ratios would cancel."""
+    b, m, s = 3, 4, 100
+    widths = torch.tensor([1.0, 1.5, 0.5, 0.6]).repeat_interleave(s)[:, None]  # (4 s, 1)
+    one = _chains(b, m, s, shift=0.0)
+    reference = Proposal(
+        {
+            'global': {'samples': one.samples_g * widths},
+            'local': {'samples': one.samples_l * widths},
+        },
+        has_sigma_eps=True,
+    )
+    candidate = Proposal(
+        {
+            'global': {'samples': one.samples_g[:, :s]},
+            'local': {'samples': one.samples_l[:, :, :s]},
+        },
+        has_sigma_eps=True,
+    )
+
+    # σ_ε is a class of one parameter, whose median is its score
+    split = scores.split_agreement(candidate, reference, _masks(b, m))['sigma_eps']['sigma_ratio']
+
+    halves = [_half(reference, half, s) for half in scores.REFERENCE_HALVES]
+    ratios = np.stack(
+        [
+            scores.agreement(candidate, half, _masks(b, m))['sigma_eps']['sigma_ratio']
+            for half in halves
+        ]
+    )  # (3, b)
+    assert (ratios.max(0) > 1).all() and (ratios.min(0) < 1).all()
+    np.testing.assert_allclose(split, np.exp(np.abs(np.log(ratios)).mean(0)))
 
 
 def test_chain_split_null_splits_by_chain():

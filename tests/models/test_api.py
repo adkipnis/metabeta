@@ -943,6 +943,32 @@ def test_imh_footer_reports_safeguards_then_fit_metrics(api: MetaBeta):
     assert list(_footer(api.posterior_summary(raw))) == ['draws', 'MAP z', 'R²']
 
 
+def test_a_fit_with_an_infinite_draw_leaves_the_other_fits(
+    api: MetaBeta, monkeypatch: pytest.MonkeyPatch
+):
+    """Two priors make one batch of two rows, whose second row holds an infinite draw."""
+    run = MetaBeta._run_routed
+
+    def fail(self, *args, **kwargs):
+        proposal, stats = run(self, *args, **kwargs)
+        proposal.samples_g[1, 0, 0] = float('inf')
+        return proposal, stats
+
+    monkeypatch.setattr(MetaBeta, '_run_routed', fail)
+    priors = {'default': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
+
+    result = api.sample(
+        _sleepstudy(),
+        formula='Reaction ~ Days + (1 | Subject)',
+        priors=priors,
+        n_samples=64,
+        fit_preprocessor=True,
+        refine=False,
+    )
+
+    assert torch.isnan(result.diagnostics['fit_vals']).tolist() == [False, True]
+
+
 def test_plot_ppd_renders_at_notebook_size(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
     shown = []
     monkeypatch.setattr(
