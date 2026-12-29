@@ -52,13 +52,6 @@ def get_all_names(d: int, q: int, has_sigma_eps: bool = True) -> dict[str, list[
     }
 
 
-def join_sigmas(data: dict[str, torch.Tensor]) -> torch.Tensor:
-    parts = [data['sigma_rfx']]
-    if 'sigma_eps' in data:
-        parts.append(data['sigma_eps'].unsqueeze(-1))
-    return torch.cat(parts, dim=-1)
-
-
 def join_globals(data: dict[str, torch.Tensor]) -> torch.Tensor:
     parts = [data['ffx'], data['sigma_rfx']]
     if 'sigma_eps' in data:
