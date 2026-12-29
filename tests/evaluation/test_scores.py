@@ -106,6 +106,57 @@ def test_rfx_ranks_pool_groups_and_skip_inactive_ones():
     torch.testing.assert_close(ranks[1, 0, 0], below)
 
 
+def test_stack_pads_each_class_to_the_rows_of_the_random_effects():
+    """Two datasets with two groups give four rows, and only the random effects fill the last
+    two."""
+    nan = float('nan')
+
+    stacked, names = scores.stack(
+        {
+            'ffx': torch.tensor([[1.0, 2.0], [3.0, nan]]),
+            'sigma_rfx': torch.tensor([[4.0], [5.0]]),
+            'sigma_eps': torch.tensor([6.0, 7.0]),  # the means carry no parameter axis
+            'rfx': torch.tensor([[[8.0], [9.0]], [[10.0], [nan]]]),
+        }
+    )
+
+    expected = [
+        [1.0, 2.0, 4.0, 6.0, 8.0],
+        [3.0, nan, 5.0, 7.0, 9.0],
+        [nan, nan, nan, nan, 10.0],
+        [nan, nan, nan, nan, nan],
+    ]
+    np.testing.assert_array_equal(stacked, expected)
+    assert names == [
+        r'$\beta_{0}$',
+        r'$\beta_{1}$',
+        r'$\sigma_0$',
+        r'$\sigma_\epsilon$',
+        r'$\alpha_{0}$',
+    ]
+
+
+def test_stack_names_the_correlations_in_the_order_of_their_columns():
+    """The correlations of q = 3 random effects, without a σ_ε (a binary outcome)."""
+    corr = torch.tensor([[1.0, 0.1, 0.2], [0.1, 1.0, 0.3], [0.2, 0.3, 1.0]])
+
+    stacked, names = scores.stack(
+        {
+            'sigma_rfx': torch.tensor([[1.0, 2.0, 3.0]]),
+            'corr_rfx': corr_to_lower(corr[None]),
+            'rfx': torch.zeros(1, 2, 3),
+        }
+    )
+
+    assert stacked.shape == (2, 9)
+    values = dict(zip(names, stacked[0]))
+    assert np.isclose(values[r'$\rho_{01}$'], 0.1)
+    assert np.isclose(values[r'$\rho_{02}$'], 0.2)
+    assert np.isclose(values[r'$\rho_{12}$'], 0.3)
+    assert np.isnan(stacked[1, :6]).all()
+    assert r'$\sigma_\epsilon$' not in names
+
+
 # ---------------------------------------------------------------------------
 # the posterior predictive against the outcomes
 # ---------------------------------------------------------------------------
