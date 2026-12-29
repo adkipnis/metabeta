@@ -147,27 +147,25 @@ def _pad_m(t: torch.Tensor, target_m: int, value: float = 0.0) -> torch.Tensor:
     return torch.cat([t, t.new_full(pad_shape, value)], dim=m_dim)
 
 
-def _cat_small_data(small_data_list: list[dict]) -> dict:
-    """Concatenate per-batch small-data dicts, padding m-dim tensors to global max_m."""
+def _cat_small_data(small_data_list: list[dict], m: int) -> dict:
+    """Concatenate per-batch small-data dicts, padding m-dim tensors to m groups."""
     m_dim_keys = {'rfx', 'mask_m', 'mask_mq', 'ns'}
-    global_m = max(sd['rfx'].shape[-2] for sd in small_data_list if 'rfx' in sd)
     out = {}
     for key in small_data_list[0]:
         parts = [sd[key] for sd in small_data_list]
         if key in m_dim_keys:
-            parts = [_pad_m(p, global_m) for p in parts]
+            parts = [_pad_m(p, m) for p in parts]
         out[key] = torch.cat(parts, dim=0)
     return out
 
 
-def _cat_classes(per_class_list: list[dict], value: float = 0.0) -> dict:
-    """Concatenate per-batch dicts of parameter classes, padding rfx to global max_m."""
-    global_m = max(e['rfx'].shape[-2] for e in per_class_list if 'rfx' in e)
+def _cat_classes(per_class_list: list[dict], m: int, value: float = 0.0) -> dict:
+    """Concatenate per-batch dicts of parameter classes, padding rfx to m groups."""
     out = {}
     for key in per_class_list[0]:
         parts = [e[key] for e in per_class_list]
         if key == 'rfx':
-            parts = [_pad_m(p, global_m, value) for p in parts]
+            parts = [_pad_m(p, m, value) for p in parts]
         out[key] = torch.cat(parts, dim=0)
     return out
 
@@ -177,7 +175,12 @@ def _merge_summaries(
     small_data_list: list[dict],
     batch_sizes: list[int],
     dataset_indices: list[torch.Tensor],
+    m: int,
 ) -> EvaluationSummary:
+    """One summary of all batches. Its random effects are padded to `m` groups, the most of any
+    dataset in the split (also where the fits of that dataset's batch failed), so that they line up
+    with the split's ground truth.
+    """
     total = sum(batch_sizes)
     order_idx = torch.cat(dataset_indices).long()
     if order_idx.numel() != total:
@@ -206,9 +209,9 @@ def _merge_summaries(
     )
 
     # --- aggregated: score the pooled ranks and means once ---
-    all_estimates = _cat_classes([p.aggregated.estimates for p in partials])
-    all_ranks = _cat_classes([p.aggregated.ranks for p in partials], value=float('nan'))
-    all_small = _cat_small_data(small_data_list)
+    all_estimates = _cat_classes([p.aggregated.estimates for p in partials], m)
+    all_ranks = _cat_classes([p.aggregated.ranks for p in partials], m, value=float('nan'))
+    all_small = _cat_small_data(small_data_list, m)
     all_estimates = {key: value[restore_idx] for key, value in all_estimates.items()}
     all_ranks = {key: value[restore_idx] for key, value in all_ranks.items()}
     all_small = {
@@ -284,7 +287,8 @@ def _cache(
         return
 
     print(f'  [{method}] merging ...')
-    summary = _merge_summaries(partials, small_data_list, batch_sizes, dataset_indices)
+    m = int(dl.dataset.raw['m'].max())
+    summary = _merge_summaries(partials, small_data_list, batch_sizes, dataset_indices, m)
     summary.save(cache_path)
     logger.info('Saved: %s', cache_path)
     print(f'\n{method} ({fit_path.stem}):\n{summary_table(summary, likelihood_family)}')
