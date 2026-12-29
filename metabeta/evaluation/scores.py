@@ -14,6 +14,7 @@ contents:
 truths            gets the ground truth per class, NaN where inactive
 ranks             gets the fractional ranks of the ground truth per class
 parameter_scores  gets r, NRMSE, ECE and EACE per class from the ranks and means
+stack             stacks the classes into one array with its parameter names, for a plot
 nll               scores the posterior predictive in-sample
 loo               scores the posterior predictive by PSIS-LOO
 predictive_fit    scores the predictive means by R² or AUC (deviance for counts)
@@ -32,7 +33,7 @@ from bayesvet import agreement as marginals
 from bayesvet import correctness, nulls, prediction
 from metabeta.evaluation.predictive import posterior_predictive_deviance
 from metabeta.utils.regularization import corr_to_lower
-from metabeta.utils.results import Proposal
+from metabeta.utils.results import Proposal, get_corr_rfx_names, get_names
 
 # a k̂ above it marks an outcome whose PSIS-LOO estimate is unreliable (Vehtari et al., 2024)
 LOO_K_MAX = 0.7
@@ -115,6 +116,24 @@ def parameter_scores(
         out['ece'][key] = torch.from_numpy(correctness.coverage_error(_columns(ranked)))
         out['eace'][key] = torch.from_numpy(correctness.absolute_coverage_error(_columns(ranked)))
     return out
+
+
+def stack(per_class: dict[str, torch.Tensor]) -> tuple[np.ndarray, list[str]]:
+    """The values of several classes (e.g. their ranks) as one array (rows, P), and the names of
+    its P parameters. Row i holds dataset i for a global parameter and the i-th (dataset, group)
+    pair for a random effect, and is NaN where a class has no such row.
+    """
+    blocks = {
+        key: _columns(x if x.ndim > 1 else x.unsqueeze(-1))  # the means of sigma_eps are (b,)
+        for key, x in per_class.items()
+    }
+    rows = max(len(block) for block in blocks.values())
+    padded = [
+        np.pad(block, ((0, rows - len(block)), (0, 0)), constant_values=np.nan)
+        for block in blocks.values()
+    ]
+    names = [name for key, block in blocks.items() for name in _names(key, block.shape[1])]
+    return np.concatenate(padded, axis=1), names
 
 
 # =====================================================================================
@@ -410,6 +429,18 @@ def _columns(x: torch.Tensor) -> np.ndarray:
     (b m, q).
     """
     return _numpy(x).reshape(-1, x.shape[-1])
+
+
+def _names(key: str, p: int) -> list[str]:
+    """The names of a class's p parameters."""
+    if key == 'sigma_eps':
+        return get_names('sigmas', 0)
+    if key == 'sigma_rfx':
+        return get_names('sigmas', p, has_sigma_eps=False)
+    if key == 'corr_rfx':
+        q = round((1 + np.sqrt(1 + 8 * p)) / 2)  # from p = q (q - 1) / 2
+        return get_corr_rfx_names(q)
+    return get_names(key, p)
 
 
 def _log_likelihood(log_p: torch.Tensor, mask_n: torch.Tensor) -> np.ndarray:
