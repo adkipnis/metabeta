@@ -12,6 +12,7 @@ from matplotlib import pyplot as plt
 from metabeta.evaluation import scores
 from metabeta.evaluation.point import get_point_estimates
 from metabeta.plotting import plot_comparison
+from metabeta.utils.dataloader import subset_batch
 from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
 from metabeta.utils.results import Proposal
 
@@ -43,20 +44,20 @@ def _data(d: int = 2, q: int = 2) -> dict[str, torch.Tensor]:
 
 def _summary(data: dict[str, torch.Tensor], seed: int) -> EvaluationSummary:
     torch.manual_seed(seed)
-    d, q = data['ffx'].shape[-1], data['rfx'].shape[-1]
-    corr = torch.eye(q).repeat(B, S, 1, 1)
-    corr[..., 0, 1] = corr[..., 1, 0] = 2 * torch.rand(B, S) - 1
+    (b, d), q = data['ffx'].shape, data['rfx'].shape[-1]
+    corr = torch.eye(q).repeat(b, S, 1, 1)
+    corr[..., 0, 1] = corr[..., 1, 0] = 2 * torch.rand(b, S) - 1
     proposal = Proposal(
         {
-            'global': {'samples': torch.randn(B, S, d + q + 1)},
-            'local': {'samples': torch.randn(B, M, S, q)},
+            'global': {'samples': torch.randn(b, S, d + q + 1)},
+            'local': {'samples': torch.randn(b, M, S, q)},
         },
         has_sigma_eps=True,
         corr_rfx=corr,
     )
     ranks, means = scores.ranks(proposal, data), get_point_estimates(proposal, 'mean')
     return EvaluationSummary(
-        per_dataset=PerDatasetMetrics(posterior_nll=torch.zeros(B)),
+        per_dataset=PerDatasetMetrics(posterior_nll=torch.zeros(b)),
         aggregated=AggregatedMetrics(
             **scores.parameter_scores(ranks, means, scores.truths(data)),
             ranks=ranks,
@@ -90,6 +91,50 @@ def test_grid_of_two_methods_is_a_pdf_whose_legend_only_names_parameters(
     (figure,) = closed
     (legend,) = figure.legends
     assert [text.get_text() for text in legend.get_texts()] == expected
+    monkeypatch.undo()
+    plt.close(figure)
+
+
+def test_masks_pair_each_method_with_its_own_datasets(monkeypatch):
+    data = _data()
+    masks = [np.arange(B) < 4, np.arange(B) != 2]
+    targets = []
+
+    def capture(ax, estimates, truth, *args, **kwargs):
+        assert estimates.shape == truth.shape
+        targets.append(truth)
+
+    monkeypatch.setattr('bayesvet.plotting.recovery_from_scores', capture)
+    summaries = [_summary(subset_batch(data, mask), seed=1) for mask in masks]
+    plot_comparison(summaries, ['MB', 'ADVI'], [S, S], data, np.random.default_rng(0), masks=masks)
+
+    fixed_effects = targets[0], targets[3]  # the first of the three recovery panels per method
+    for truth, mask in zip(fixed_effects, masks):
+        np.testing.assert_allclose(truth, data['ffx'][mask].numpy())
+
+
+def test_tick_labels_of_a_wide_range_stay_apart(monkeypatch):
+    """Random effects between -30 and 23, about the range of the huge Gaussian test set."""
+    data = _data()
+    data['rfx'] = torch.linspace(-30, 23, data['rfx'].numel()).reshape(data['rfx'].shape)
+    closed = []
+    monkeypatch.setattr(plt, 'close', closed.append)
+
+    plot_comparison([_summary(data, seed=1)], ['MB'], [S], data, np.random.default_rng(0))
+
+    (figure,) = closed
+    renderer = figure.canvas.get_renderer()
+    ax = next(ax for ax in figure.axes if ax.get_title() == 'Random Effects')
+    figure.draw(renderer)
+    low, high = ax.get_xlim()
+    labels = [
+        label.get_window_extent(renderer)
+        for tick, label in zip(ax.get_xticks(), ax.get_xticklabels())
+        if low <= tick <= high
+    ]
+    assert len(labels) >= 3
+    gaps = [right.x0 - left.x1 for left, right in zip(labels, labels[1:])]
+    assert min(gaps) > 0.2 * labels[0].height
     monkeypatch.undo()
     plt.close(figure)
 

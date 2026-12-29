@@ -24,6 +24,10 @@ _RECOVERY_PANELS = {
 # keeps the text readable once the grid shrinks to a page's width
 _FONT_SIZE = 14
 
+# the most intervals between a recovery panel's x ticks (the labels of BayesVet's 6 can collide at
+# this font size)
+_RECOVERY_INTERVALS = 5
+
 # the largest share of the grid's height that the legend takes
 _LEGEND_SHARE = 0.9
 
@@ -40,12 +44,14 @@ def plot_comparison(
     ending: str = 'pdf',
     show: bool = False,
     show_corr_rfx: bool = False,
+    masks: list[np.ndarray] | None = None,
 ) -> Path | None:
     """One row per method: the recovery of each parameter class, the coverage and the calibration.
 
     They come from the ranks and posterior means of the method's summary and the ground truth in
     `data`, which sit on the same scale. `n_samples` holds the number of posterior draws behind
-    each summary, which sets the calibration bands that `rng` simulates.
+    each summary, which sets the calibration bands that `rng` simulates. `masks` picks each
+    summary's datasets out of `data` where the methods cover different ones.
     """
     panels = {
         title: keys
@@ -53,10 +59,13 @@ def plot_comparison(
         if show_corr_rfx or title != 'Correlations'
     }
     truth = scores.truths(data)
+    truths = [truth] * len(summaries)
+    if masks is not None:
+        truths = [{key: x[torch.from_numpy(mask)] for key, x in truth.items()} for mask in masks]
     # BayesVet sizes each text when it is added, so the context spans the whole figure
     with plt.rc_context({'font.size': _FONT_SIZE}):
         fig, axs = plotting.comparison(labels, [*panels, 'Coverage', 'Calibration'])
-        for row, summary, s in zip(axs, summaries, n_samples, strict=True):
+        for row, summary, s, truth in zip(axs, summaries, n_samples, truths, strict=True):
             ag = summary.aggregated
             # only a Gaussian outcome has a σ_ε
             shown = [[key for key in keys if key in ag.ranks] for keys in panels.values()]
@@ -93,6 +102,7 @@ def _plot_recovery(
         },
         corner='lower right',
     )
+    ax.locator_params(axis='x', nbins=_RECOVERY_INTERVALS)  # BayesVet's y ticks follow
 
 
 def _plot_coverage(ax: Axes, ag: AggregatedMetrics, ranks: np.ndarray, names: list[str]) -> None:
