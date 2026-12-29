@@ -1,6 +1,7 @@
 """Tests for the comparison plot of evaluation/evaluate.py, which reads the summaries."""
 
 import argparse
+import os
 from pathlib import Path
 
 import matplotlib
@@ -13,8 +14,10 @@ import torch
 
 from metabeta.evaluation import scores
 from metabeta.evaluation.evaluate import Evaluator, setup
-from metabeta.utils.evaluation import EvaluationSummary
+from metabeta.utils.dataloader import subset_batch
+from metabeta.utils.evaluation import EvaluationSummary, subset_proposal
 from metabeta.utils.fits import save_fits
+from metabeta.utils.posterior_eval import load_or_compute_summary
 from metabeta.utils.results import Proposal
 
 B, M, N, S = 5, 3, 6, 40
@@ -197,3 +200,106 @@ def test_plot_is_on_by_default(monkeypatch):
     )
 
     assert setup().plot is True
+
+
+# the reference did not converge on the second dataset, and ADVI failed on the fourth
+CONVERGED = np.array([True, False, True, True, True])
+ADVI_SUCCEEDED = np.array([True, True, True, False, True])
+
+
+@pytest.fixture
+def oracle(tmp_path, monkeypatch) -> Evaluator:
+    """An evaluator beside the summaries that oracle_posterior.py stores for its `_conv` tables,
+    which fails the test if it loads or samples a draw."""
+    evaluator = _evaluator(tmp_path, models='MB,NUTS,ADVI', oracle_summaries=True)
+    batch, path = _batch(), evaluator.data_path_test
+    evaluator.ckpt_dir = tmp_path / 'run'
+    evaluator.ckpt_dir.mkdir()
+    (evaluator.ckpt_dir / 'latest.pt').touch()
+    np.savez(path, m=np.full(B, M), y=np.zeros((B, N)))
+    diagnostics = {
+        'nuts2_rhat': np.where(CONVERGED, 1.0, 1.2)[:, None],
+        'nuts2_ess': np.full((B, 1), 900.0),
+        'nuts2_ess_tail': np.full((B, 1), 900.0),
+        'nuts2_divergences': np.zeros((B, 4), dtype=np.int64),
+        'nuts2_draws': np.full(B, 2000),
+        'nuts2_level': np.full(B, 2),
+    }
+    save_fits(path, 'nuts2', diagnostics)
+    save_fits(path, 'nuts', {'nuts_ffx': np.zeros((B, 2, 30))})
+    save_fits(path, 'advi1', {'advi1_ffx': np.zeros((B, 2, 20)), 'advi1_failed': ~ADVI_SUCCEEDED})
+    checkpoint = dict(ckpt_dir=evaluator.ckpt_dir, prefix='latest', n_samples=S, seed=0)
+    for seed, (method, mask, key) in enumerate(
+        [
+            ('mb', CONVERGED, checkpoint),
+            ('nuts', CONVERGED, {}),
+            ('advi1', CONVERGED & ADVI_SUCCEEDED, {}),
+        ]
+    ):
+        proposal = subset_proposal(_proposal(seed), mask)
+        load_or_compute_summary(
+            proposal, subset_batch(batch, mask), path, method, mask, 0, False, **key
+        )
+
+    def load_batch(partition, fits=()):
+        assert fits == (), 'the batch was loaded with the draws of the fits'
+        return None, batch, path
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('posterior draws were loaded or sampled')
+
+    monkeypatch.setattr(evaluator, '_get_partition_data', load_batch)
+    for name in ('_fit_proposal_from_npz', '_fit2proposal', '_load_or_sample_mb', '_refine_mb'):
+        monkeypatch.setattr(evaluator, name, refuse)
+    return evaluator
+
+
+def test_oracle_summaries_are_scored_against_their_own_datasets(oracle, monkeypatch):
+    """Recomputing r from the plotted means and truths gives each summary's own r, which fails
+    when a row is paired with the datasets of another."""
+    calls = {}
+
+    def capture(summaries, labels, n_samples, data, rng, masks, **kwargs):
+        calls.update(summaries=summaries, labels=labels, n=n_samples, data=data, masks=masks)
+
+    monkeypatch.setattr('metabeta.evaluation.evaluate.plot_comparison', capture)
+    oracle.go()
+
+    assert calls['labels'] == ['MB$^0$', 'NUTS', 'ADVI']
+    assert calls['n'] == [S, 30, 20]
+    assert [int(mask.sum()) for mask in calls['masks']] == [4, 4, 3]
+    truth = scores.truths(calls['data'])
+    for summary, mask in zip(calls['summaries'], calls['masks'], strict=True):
+        ag, own = summary.aggregated, {key: x[mask] for key, x in truth.items()}
+        rescored = scores.parameter_scores(ag.ranks, ag.estimates, own)
+        torch.testing.assert_close(rescored['corr']['ffx'], ag.corr['ffx'])
+        torch.testing.assert_close(rescored['nrmse']['rfx'], ag.nrmse['rfx'])
+
+
+def test_oracle_summaries_draw_a_figure(oracle):
+    oracle.go()
+
+    path = oracle.plot_dir / 'comparison_latest.pdf'
+    assert path.read_bytes().startswith(b'%PDF')
+
+
+@pytest.mark.parametrize('fault', ['missing', 'stale'])
+def test_missing_or_stale_oracle_summary_raises(oracle, plotted, tmp_path, fault):
+    (path,) = tmp_path.glob('summary_test_advi1_*.bv.pt')
+    if fault == 'missing':
+        path.unlink()
+    else:
+        os.utime(path, (0, 0))
+
+    with pytest.raises(FileNotFoundError, match='advi1'):
+        oracle.go()
+    assert plotted == []
+
+
+def test_oracle_summaries_exist_for_the_test_partition_only(monkeypatch):
+    argv = ['evaluate.py', '--data_path_test', 'test.npz', '--models', 'NUTS']
+    argv += ['--oracle_summaries', '--partition', 'all']
+    monkeypatch.setattr('sys.argv', argv)
+
+    with pytest.raises(ValueError, match='test partition'):
+        setup()

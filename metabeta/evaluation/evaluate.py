@@ -56,6 +56,7 @@ from metabeta.utils.posterior_eval import (
     fit2proposal,
     fit_batch_mask,
     load_or_refine,
+    load_summary,
     posthoc_defaults,
     valid_methods,
 )
@@ -140,6 +141,12 @@ def setup() -> argparse.Namespace:
         help='Save a comparison plot, drawn from the summaries (default: true)',
     )
     parser.add_argument(
+        '--oracle_summaries', action=argparse.BooleanOptionalAction, default=False,
+        help='Read the summaries behind the tables of oracle_posterior.py (same --n_samples and '
+             '--seed), each model on the datasets of its table row; a missing one raises '
+             '(default: false)',
+    )
+    parser.add_argument(
         '--show', action=argparse.BooleanOptionalAction, default=False,
         help='Open the figure in an interactive window; blocks until closed (default: false)',
     )
@@ -153,6 +160,8 @@ def setup() -> argparse.Namespace:
     )
     # fmt: on
     args = parser.parse_args()
+    if args.oracle_summaries and args.partition != 'test':
+        raise ValueError('--oracle_summaries covers the test partition only')
 
     if hasattr(args, 'checkpoint') and args.checkpoint:
         checkpoint_path = Path(args.checkpoint)
@@ -1027,6 +1036,44 @@ class Evaluator:
             self.plot(partition, summaries, batch)
         return rows
 
+    def _oracle_rows(self, models: list[str], fit_label: str) -> list[dict]:
+        """Rows and plot from the summaries behind the tables of oracle_posterior.py, without a
+        posterior draw.
+
+        Each model keeps the datasets of its table row, the converged ones that it fitted, so the
+        rows can differ in their datasets (ADVI fails on some Bernoulli ones).
+        """
+        data_path = self._partition_data_path('test')
+        n = self._dataset_count_from_path(data_path)
+        reference = self._reference_mask('test', n)
+        checkpoint = dict(
+            ckpt_dir=self.ckpt_dir,
+            prefix=self.checkpoint_prefix,
+            n_samples=self.cfg.n_samples,
+            seed=self.cfg.seed,
+        )
+        summaries: dict[str, EvaluationSummary] = {}
+        masks: dict[str, np.ndarray] = {}
+        for model in self._active_models('test', models):
+            is_fit = model in _FIT_MODELS
+            mask = self._common_mask(
+                [reference, self._fit_mask_from_path(data_path, model) if is_fit else None], n
+            )
+            # oracle_posterior.py names its caches by a mask even when it keeps every dataset
+            masks[model] = np.ones(n, dtype=bool) if mask is None else mask
+            summaries[model] = load_summary(
+                data_path,
+                self._method_name(model),
+                masks[model],
+                self.cfg.likelihood_family,
+                self.cfg.rescale,
+                **({} if is_fit else checkpoint),
+            )
+        if self.cfg.plot and summaries:
+            _, batch, _ = self._get_partition_data('test')
+            self.plot('test', summaries, batch, masks)
+        return [self._make_row(self._display_model(m), s, fit_label) for m, s in summaries.items()]
+
     def _table_only_cache_error(self, partition: str) -> RuntimeError:
         data_path = self._partition_data_path(partition)
         return RuntimeError(
@@ -1055,9 +1102,10 @@ class Evaluator:
         partition: str,
         summaries: dict[str, EvaluationSummary],
         batch: dict[str, torch.Tensor],
+        masks: dict[str, np.ndarray] | None = None,
     ) -> None:
         """Draw the comparison grid of each model's summary against the ground truth of the batch
-        it covers."""
+        it covers, or of the datasets that its mask picks from the batch."""
         if self.cfg.rescale:
             batch = rescale_data(batch)
         plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
@@ -1071,6 +1119,7 @@ class Evaluator:
             plot_dir=plot_dir,
             plot_name=self._plot_name(self.cfg.plot_suffix),
             show=self.cfg.show,
+            masks=None if masks is None else [masks[model] for model in summaries],
         )
         logger.info('Saved comparison plot to %s', saved_path)
 
@@ -1431,6 +1480,9 @@ class Evaluator:
         multi = len(partitions) > 1
         rows: list[dict] = []
         for partition in partitions:
+            if getattr(self.cfg, 'oracle_summaries', False):
+                rows.extend(self._oracle_rows(models, fit_label))
+                continue
             cached_rows = None
             if self.cfg.plot or self._table_only_mode():
                 cached_rows = self._cached_rows_for_partition(partition, models, fit_label, multi)
