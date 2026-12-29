@@ -583,6 +583,28 @@ def _summary_cache_path(
     return data_path.parent / name
 
 
+def load_summary(
+    data_path: Path,
+    method: str,
+    mask: np.ndarray | None,
+    lf: int,
+    rescale: bool,
+    ckpt_dir: Path | None = None,
+    prefix: str | None = None,
+    n_samples: int | None = None,
+    seed: int | None = None,
+) -> EvaluationSummary:
+    """A summary that load_or_compute_summary stored under these keys, for a caller without the
+    draws: a missing or stale one raises."""
+    path = _summary_cache_path(
+        data_path, method, mask, lf, rescale, ckpt_dir, prefix, n_samples, seed
+    )
+    if not path.exists() or path.stat().st_mtime < cache_ref_mtime(data_path, ckpt_dir, prefix):
+        raise FileNotFoundError(f'no {method} summary newer than its data and checkpoint at {path}')
+    logger.info('Loaded cached %s summary from %s', method, path)
+    return EvaluationSummary.load(path)
+
+
 def load_or_compute_summary(
     proposal: Proposal,
     batch: dict[str, torch.Tensor],
