@@ -108,13 +108,15 @@ def _small_data(values: list[float], m: int) -> dict[str, torch.Tensor]:
     }
 
 
-def _merge() -> EvaluationSummary:
-    """Two batches of 2 datasets with 1 group and 1 dataset with 2 groups, in shuffled order."""
+def _merge(m: int = 2) -> EvaluationSummary:
+    """Two batches of 2 datasets with 1 group and 1 dataset with 2 groups, in shuffled order, from
+    a split of at most m groups."""
     return _merge_summaries(
         partials=[_summary([30.0, 10.0], [[0.1], [0.4]]), _summary([20.0], [[0.6, 0.9]])],
         small_data_list=[_small_data([30.0, 10.0], m=1), _small_data([20.0], m=2)],
         batch_sizes=[2, 1],
         dataset_indices=[torch.tensor([2, 0]), torch.tensor([1])],
+        m=m,
     )
 
 
@@ -146,6 +148,15 @@ def test_merge_summaries_scores_the_active_groups_only():
         merged.aggregated.ece['rfx'].numpy(), correctness.coverage_error(active)
     )
     np.testing.assert_allclose(merged.aggregated.corr['ffx'].numpy(), [1.0])
+
+
+def test_merge_summaries_keeps_the_groups_of_a_batch_without_fits():
+    """The split's largest dataset has 3 groups, and its fit failed."""
+    merged, without = _merge(m=3), _merge()
+
+    assert merged.aggregated.ranks['rfx'].shape == (3, 3, 1)
+    assert merged.aggregated.estimates['rfx'].shape == (3, 3, 1)
+    torch.testing.assert_close(merged.aggregated.ece['rfx'], without.aggregated.ece['rfx'])
 
 
 def test_force_refresh_env_switch(monkeypatch):
