@@ -992,7 +992,7 @@ class PriorSensitivity:
             'method',
             'r',
             'σ-ratio',
-            'PIT-Δ',
+            'PIT dist.',
             'ΔLOO-NLL',
             'IMH acc.',
             'flagged (converged)',
@@ -1013,7 +1013,7 @@ class PriorSensitivity:
             '% entries: median ± MAD over converged NUTS sub-grid points (nuts_converged)',
             r'\begin{tabular}{ll|ccccccc}',
             r'    \toprule',
-            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\text{-}\Delta}$ & '
+            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\ dist.}$ & '
             r'$\Delta\mathrm{LOO\text{-}NLL}$ & acc. & flagged (conv.) & flagged (all) \\',
             r'    \midrule',
             *tex_rows,
@@ -1321,7 +1321,7 @@ class PriorSensitivity:
             'prior_grid': [
                 r'\begin{tabular}{ll|ccccc|c|c}',
                 r'    \toprule',
-                r'    dataset & model & $r$ & $\sigma$-ratio & $\mathrm{PIT\text{-}\Delta}$ & $\Delta\mathrm{LOO\text{-}NLL}$ & '
+                r'    dataset & model & $r$ & $\sigma$-ratio & $\mathrm{PIT\ dist.}$ & $\Delta\mathrm{LOO\text{-}NLL}$ & '
                 r'$|\Delta \mathrm{med}| / \mathrm{sd}$ & flagged & IMH acc. \\',
                 r'    \midrule',
                 *agree_rows[:-1],

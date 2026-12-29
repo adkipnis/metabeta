@@ -20,7 +20,7 @@ values for raw MB only.
 Metrics (median ± MAD over datasets; metabeta.evaluation.scores.agreement, from BayesVet):
   r          - Pearson r of posterior means (method vs NUTS), pooled active params
   σ-ratio    - per-dataset median(std_method / std_NUTS) across active params
-  PIT-Δ      - per-dataset median of BayesVet's PIT distance (NUTS draws' PITs under the
+  PIT dist.  - per-dataset median of BayesVet's PIT distance (NUTS draws' PITs under the
                method's marginal vs the uniform) across active params
   ΔNLL       - LOO-NLL(method) − LOO-NLL(NUTS), per dataset
   Δtime (s)  - tpd(method) − tpd(NUTS), seconds per dataset, timed as in the oracle runtime
@@ -28,7 +28,7 @@ Metrics (median ± MAD over datasets; metabeta.evaluation.scores.agreement, from
                wall time of every level tried), MB the batch-of-1 latency cached by
                runtimes.py (``--ds_type real``); the accuracy reference stays ``nuts2``
 
-r, σ-ratio and PIT-Δ pool all active entries of a dataset, so with many groups the group
+r, σ-ratio and PIT distance pool all active entries of a dataset, so with many groups the group
 effects dominate them. ``real_<run>_<data_id>_per_dataset.npz`` keeps every per-dataset value,
 pooled and per parameter block (ffx, sigma_rfx, sigma_eps, rfx), for subset analyses, and with
 them rank-MAD and W1. Its
@@ -533,13 +533,13 @@ def evaluate_real(
 
 METRICS = ['r', 'sigma_ratio', 'pit_distance', 'delta_nll', 'delta_tpd']
 
-HEADERS_MD = ['method', 'r ↑', 'σ-ratio -> 1', 'PIT-Δ ↓', 'ΔLOO-NLL ↓', 'Δtime ↓']
+HEADERS_MD = ['method', 'r ↑', 'σ-ratio -> 1', 'PIT dist. ↓', 'ΔLOO-NLL ↓', 'Δtime ↓']
 
 HEADERS_TEX = [
     r'$\mathrm{model}$',
     r'$r$',
     r'$\sigma\text{-ratio}$',
-    r'$\mathrm{PIT\text{-}\Delta}$',
+    r'$\mathrm{PIT\ dist.}$',
     r'$\Delta\mathrm{LOO\text{-}NLL}$',
     r'$\Delta\mathrm{time}$',
 ]
