@@ -13,7 +13,7 @@ runtime cache next to the data when one has been pulled from the cluster.
 
 The false-convergence check compares every NUTS / ADVI / Pathfinder level and Laplace to the
 ``nuts2`` reference with the paper's paired agreement metrics (real_posterior.py: r of the
-posterior means, sigma-ratio, PIT-Δ). NUTS levels are split by their own diagnostics, so
+posterior means, sigma-ratio, PIT distance). NUTS levels are split by their own diagnostics, so
 the table answers whether a run that passes the criterion also agrees with the reference and
 how far a run that fails it is off.
 
@@ -348,7 +348,7 @@ class CurveExperiment:
         lines += [f"{r['data_id']},{r['method']},{r['metric']},{r['value']:.6g}" for r in self.rows]
         (stem.with_suffix('.csv')).write_text('\n'.join(lines) + '\n')
 
-        header = ['data id', 'method', 'group', 'n', 'r ↑', 'σ-ratio -> 1', 'PIT-Δ ↓']
+        header = ['data id', 'method', 'group', 'n', 'r ↑', 'σ-ratio -> 1', 'PIT dist. ↓']
         md = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
         for r in self.agreement:
             md.append(

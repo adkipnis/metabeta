@@ -113,6 +113,32 @@ def test_masks_pair_each_method_with_its_own_datasets(monkeypatch):
         np.testing.assert_allclose(truth, data['ffx'][mask].numpy())
 
 
+@pytest.mark.parametrize('show_corr_rfx', [False, True])
+def test_coverage_box_averages_over_the_plotted_classes(monkeypatch, show_corr_rfx):
+    data = _data()
+    summary = _summary(data, seed=1)
+    ag = summary.aggregated
+    for errors, value in ((ag.ece, 0.1), (ag.eace, 0.2)):
+        for key in errors:
+            errors[key] = torch.full_like(errors[key], value)
+        errors['corr_rfx'] = torch.full_like(errors['corr_rfx'], 0.9)
+    boxes = []
+
+    def capture(*args, annotations, **kwargs):
+        boxes.append(annotations)
+
+    monkeypatch.setattr('bayesvet.plotting.coverage_from_scores', capture)
+    plot_comparison(
+        [summary], ['MB'], [S], data, np.random.default_rng(0), show_corr_rfx=show_corr_rfx
+    )
+
+    # 2 fixed effects, 3 scales and 2 random effects, then the one correlation
+    expected = {'ECE': 0.1, 'EACE': 0.2}
+    if show_corr_rfx:
+        expected = {'ECE': (7 * 0.1 + 0.9) / 8, 'EACE': (7 * 0.2 + 0.9) / 8}
+    assert boxes == [pytest.approx(expected)]
+
+
 def test_tick_labels_of_a_wide_range_stay_apart(monkeypatch):
     """Random effects between -30 and 23, about the range of the huge Gaussian test set."""
     data = _data()
