@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 
 from bayesvet import correctness, plotting
 from metabeta.evaluation import scores
@@ -22,6 +23,9 @@ _RECOVERY_PANELS = {
 
 # keeps the text readable once the grid shrinks to a page's width
 _FONT_SIZE = 14
+
+# the largest share of the grid's height that the legend takes
+_LEGEND_SHARE = 0.9
 
 
 def plot_comparison(
@@ -60,7 +64,7 @@ def plot_comparison(
             ranks, names = scores.stack({key: ag.ranks[key] for keys in shown for key in keys})
             _plot_coverage(row[-2], ag, ranks, names)
             _plot_calibration(row[-1], ranks, names, ag.ranks['rfx'].shape[-1], s, rng)
-        plotting.legend(fig, position='right')
+        _add_legend(fig)
 
     saved_path = None
     if plot_dir is not None:
@@ -116,3 +120,19 @@ def _plot_calibration(
     band_labels = ['_global'] * (len(names) - q) + ['_local'] * q
     bands = correctness.simultaneous_bands(ranks, s, rng)
     plotting.posterior_pit_from_scores(ax, bands, names, param_colors(names), band_labels)
+
+
+def _add_legend(fig: Figure) -> None:
+    """Names the parameters right of the grid, in smaller text if they would stand taller than it
+    (e.g. 27 parameters beside one row)."""
+    size = fig.get_size_inches()
+    plotting.legend(fig, position='right')
+    (legend,) = fig.legends
+    height = legend.get_window_extent(fig.canvas.get_renderer()).height / fig.dpi  # inches
+    shrink = _LEGEND_SHARE * size[1] / height
+    if shrink < 1:
+        # BayesVet has grown the figure by the tall legend, so start over from the grid
+        legend.remove()
+        fig.set_size_inches(size)
+        with plt.rc_context({'legend.fontsize': shrink * legend.prop.get_size_in_points()}):
+            plotting.legend(fig, position='right')
