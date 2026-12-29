@@ -71,8 +71,9 @@ def plot_comparison(
             shown = [[key for key in keys if key in ag.ranks] for keys in panels.values()]
             for ax, keys in zip(row, shown):
                 _plot_recovery(ax, ag, truth, keys)
-            ranks, names = scores.stack({key: ag.ranks[key] for keys in shown for key in keys})
-            _plot_coverage(row[-2], ag, ranks, names)
+            plotted = [key for keys in shown for key in keys]
+            ranks, names = scores.stack({key: ag.ranks[key] for key in plotted})
+            _plot_coverage(row[-2], ag, ranks, names, plotted)
             _plot_calibration(row[-1], ranks, names, ag.ranks['rfx'].shape[-1], s, rng)
         _add_legend(fig)
 
@@ -105,7 +106,9 @@ def _plot_recovery(
     ax.locator_params(axis='x', nbins=_RECOVERY_INTERVALS)  # BayesVet's y ticks follow
 
 
-def _plot_coverage(ax: Axes, ag: AggregatedMetrics, ranks: np.ndarray, names: list[str]) -> None:
+def _plot_coverage(
+    ax: Axes, ag: AggregatedMetrics, ranks: np.ndarray, names: list[str], keys: list[str]
+) -> None:
     levels = correctness.REPORTED_LEVELS
     plotting.coverage_from_scores(
         ax,
@@ -113,7 +116,10 @@ def _plot_coverage(ax: Axes, ag: AggregatedMetrics, ranks: np.ndarray, names: li
         levels,
         names,
         param_colors(names),
-        annotations={'ECE': dict_mean(ag.ece), 'EACE': dict_mean(ag.eace)},
+        annotations={
+            'ECE': dict_mean({key: ag.ece[key] for key in keys}),
+            'EACE': dict_mean({key: ag.eace[key] for key in keys}),
+        },
         corner='lower right',
     )
 
