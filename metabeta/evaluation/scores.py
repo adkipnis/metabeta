@@ -172,7 +172,8 @@ def predictive_fit(
     likelihood_family: int,
 ) -> torch.Tensor:
     """The fit of the predictive means per dataset (b,): R² for Gaussian outcomes, AUC for
-    binary ones and v2's mean deviance for counts (BayesVet has none).
+    binary ones and v2's mean deviance for counts (BayesVet has none). A dataset with a
+    non-finite mean (e.g. from an infinite draw) gets NaN, where BayesVet would raise for all.
     """
     if likelihood_family == 2:
         return posterior_predictive_deviance(pp, data, w=weights).cpu()
@@ -182,11 +183,12 @@ def predictive_fit(
     else:
         normalized = weights / weights.sum(-1, keepdim=True)  # (b, s)
         means = (means * normalized[:, None, None, :]).sum(-1)  # (b, m, n)
-    b = means.shape[0]
-    present = data['mask_n'].bool().reshape(b, -1).cpu()  # (b, m n)
-    outcomes = data['y'].reshape(b, -1).cpu().double().masked_fill(~present, float('nan'))
+    means = means.flatten(1).cpu().double()  # (b, m n)
+    present = data['mask_n'].bool().flatten(1).cpu()  # (b, m n)
+    failed = (~means.isfinite() & present).any(1, keepdim=True)  # (b, 1)
+    outcomes = data['y'].flatten(1).cpu().double().masked_fill(~present | failed, float('nan'))
     score = prediction.r2 if likelihood_family == 0 else prediction.auc
-    fit = score(_numpy(means.reshape(b, 1, -1).cpu().double()), _numpy(outcomes))
+    fit = score(_numpy(means.unsqueeze(1)), _numpy(outcomes))
     return torch.from_numpy(fit)
 
 
