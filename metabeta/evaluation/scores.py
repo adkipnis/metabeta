@@ -226,8 +226,9 @@ def split_agreement(
 ) -> dict[str, dict[str, np.ndarray]]:
     """`agreement` against each reference half of `chain_split_null` (REFERENCE_HALVES), with
     each score averaged over the halves (per parameter before the median), as the null averages
-    its splits. The candidate then faces a reference of the null's size and autocorrelation, so
-    its scores compare with the null's. The reference's draws are chain-major.
+    its splits: the sigma ratio as exp(mean |log ratio|), the others as their mean. The candidate
+    then faces a reference of the null's size and autocorrelation, so its scores compare with the
+    null's. The reference's draws are chain-major.
     """
     out = _empty_agreement(candidate)
     weights = _numpy(candidate.weights)  # (b, s)
@@ -244,6 +245,8 @@ def split_agreement(
             metric: np.mean([scores[metric] for scores, _ in halves], axis=0)
             for metric in PER_PARAMETER
         }  # (P,) each
+        log_ratios = [np.log(scores['sigma_ratio']) for scores, _ in halves]  # (P,) each
+        per_parameter['sigma_ratio'] = np.exp(np.mean(np.abs(log_ratios), axis=0))
         pooled = {
             key: {metric: np.mean([p[key][metric] for _, p in halves]) for metric in metrics}
             for key, metrics in halves[0][1].items()
