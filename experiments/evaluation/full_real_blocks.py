@@ -58,7 +58,8 @@ def populations(data_id: str, whole: str, source: str | None) -> dict[str, tuple
 
 
 def methods(npz) -> list[str]:
-    return list(dict.fromkeys(k.split('/')[0] for k in npz.files))
+    """The scored methods, without NUTS's chain-split null (which has no ΔLOO-NLL)."""
+    return [m for m in dict.fromkeys(k.split('/')[0] for k in npz.files) if m != 'NUTS-null']
 
 
 def cell(values: np.ndarray, dp: int = 2) -> str:
