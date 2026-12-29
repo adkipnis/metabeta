@@ -230,6 +230,9 @@ def collect_condition(
             np.flatnonzero(failed).tolist(),
         )
         keep &= ~failed
+    # NaN in every draw marks a dataset as absent for BayesVet, which raises on a single one
+    scored = {m: _blank(p, failed) for m, p in proposals.items()}
+    scored_nuts = _blank(proposal_nuts, failed)
 
     out = {
         'size': np.array([size] * B, dtype=object),
@@ -237,7 +240,7 @@ def collect_condition(
         'nuts:loo': nuts_loo,
     }
     entries = {NUTS_LABEL: kept_entries(proposal_nuts)}
-    null = scores.chain_split_null(proposal_nuts, batch)['all']
+    null = scores.chain_split_null(scored_nuts, batch)['all']
     for metric in scores.AGREEMENT_METRICS:
         out[f'nuts-null:{metric}'] = null[metric]
     for m in methods:
@@ -259,8 +262,8 @@ def collect_condition(
             seed=cfg.seed,
             summary_chunk_size=cfg.summary_chunk_size,
         )
-        agreement = scores.agreement(proposal, proposal_nuts, batch)['all']
-        split = scores.split_agreement(proposal, proposal_nuts, batch)['all']
+        agreement = scores.agreement(scored[m], scored_nuts, batch)['all']
+        split = scores.split_agreement(scored[m], scored_nuts, batch)['all']
         for metric in scores.AGREEMENT_METRICS:
             out[f'{m}:{metric}'] = agreement[metric]
             out[f'{m}:split:{metric}'] = split[metric]
@@ -275,7 +278,7 @@ def collect_condition(
                 out[f'{m}:{k}'] = imh[k]
         entries[METHOD_LABELS.get(m, m)] = kept_entries(proposal)
     if extra is not None:
-        out.update(extra(proposals, proposal_nuts, batch))
+        out.update(extra(scored, scored_nuts, batch))
     return {'agree': {k: v[keep] for k, v in out.items()}, 'entries': entries}
 
 
@@ -284,6 +287,16 @@ def _finite_draws(proposal) -> np.ndarray:
     g = torch.isfinite(proposal.samples_g).flatten(1).all(1)
     l = torch.isfinite(proposal.samples_l).flatten(1).all(1)
     return (g & l).numpy()
+
+
+def _blank(proposal: Proposal, rows: np.ndarray) -> Proposal:
+    """The proposal with NaN in every draw of the datasets in the boolean mask ``rows`` (b,)."""
+    if not rows.any():
+        return proposal
+    blank = subset_proposal(proposal, np.ones(len(rows), dtype=bool))  # a copy
+    blank.samples_g[rows] = float('nan')
+    blank.samples_l[rows] = float('nan')
+    return blank
 
 
 def align_sizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
