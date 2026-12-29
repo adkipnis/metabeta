@@ -37,6 +37,7 @@ def plot_comparison(
     plot_dir: Path | None = None,
     plot_name: str = 'comparison',
     epoch: int | None = None,
+    ending: str = 'pdf',
     show: bool = False,
     show_corr_rfx: bool = False,
 ) -> Path | None:
@@ -68,7 +69,7 @@ def plot_comparison(
 
     saved_path = None
     if plot_dir is not None:
-        saved_path = save_plot(plot_dir, plot_name, epoch=epoch, ending='pdf')
+        saved_path = save_plot(plot_dir, plot_name, epoch=epoch, ending=ending)
     if show:
         plt.show()
     plt.close(fig)
