@@ -114,49 +114,6 @@ def test_band_handles_pass_through_untouched():
     plt.close(fig)
 
 
-def test_right_legend_fits_inside_the_figure_for_the_largest_model():
-    from matplotlib.lines import Line2D as _Line2D
-
-    from metabeta.plotting.comparison import (
-        _PLOT_RIGHT_MARGIN,
-        _RIGHT_LEGEND_FONTSIZE,
-        _RIGHT_LEGEND_X,
-    )
-    from metabeta.utils.plot import DPI
-
-    nrows, ncols = 3, 5
-    fig, axs = plt.subplots(nrows, ncols, figsize=(6 * ncols, 6 * nrows), dpi=DPI, squeeze=False)
-    for ax in axs.flat:
-        ax.set_box_aspect(1)
-    handles = [
-        _Line2D(
-            [],
-            [],
-            marker='o',
-            ls='',
-            markersize=np.sqrt(70),
-            color=PALETTE[i % len(PALETTE)],
-            label=f'p{i}',
-        )
-        for i in range(MAX_SERIES)
-    ]
-    legend = fig.legend(
-        handles,
-        [h.get_label() for h in handles],
-        loc='center left',
-        bbox_to_anchor=(_RIGHT_LEGEND_X, 0.5),
-        fontsize=_RIGHT_LEGEND_FONTSIZE,
-        markerscale=2.5,
-    )
-    fig.tight_layout(rect=(0.0, 0.0, _PLOT_RIGHT_MARGIN, 1.0))
-    fig.canvas.draw()
-
-    height = legend.get_window_extent(fig.canvas.get_renderer()).height
-    # a taller legend would grow the canvas under bbox_inches='tight'
-    assert height <= fig.get_figheight() * fig.dpi
-    plt.close(fig)
-
-
 def test_extended_entries_match_the_pastel_tier_lightness():
     """Additions past tab20's 20 must not read as darker than the colours around them."""
     lab = _srgb2lab(np.array([mcolors.to_rgb(c) for c in PALETTE]))

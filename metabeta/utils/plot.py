@@ -221,7 +221,6 @@ INFO = {
     'title_fs': 33,
     'title_pad': 15,
     'ticks_ls': 20,
-    'show_x': True,
     'xlabel_fs': 33,
     'xlabel_pad': 10,
     'show_y': True,
@@ -237,8 +236,6 @@ INFO = {
     'stats_fs': 22,
     'stats_loc_x': 0.69,
     'stats_loc_y': 0.05,
-    'stats_ha': 'center',  # anchor side of (stats_loc_x, stats_loc_y); 'right' insets the box
-    'stats_box': True,
     'grid_alpha': 0.8,
 }
 
@@ -266,10 +263,7 @@ def niceify(ax: Axes, info: dict[str, float | str | int]) -> None:
         ax.set_title(title, fontsize=fs, pad=pad)
 
     # x label
-    if not info['show_x']:
-        ax.set_xlabel('')
-        ax.tick_params(axis='x', labelcolor='w', size=1)
-    elif info.get('xlabel') is not None:
+    if info.get('xlabel') is not None:
         label = str(info['xlabel'])
         fs = int(info['xlabel_fs'])
         pad = int(info['xlabel_pad'])
@@ -303,20 +297,17 @@ def niceify(ax: Axes, info: dict[str, float | str | int]) -> None:
         fs = int(info['stats_fs'])
         x_loc = float(info['stats_loc_x'])
         y_loc = float(info['stats_loc_y'])
-        bbox = None
-        if info['stats_box']:
-            bbox = dict(
-                boxstyle='round',
-                facecolor=(1, 1, 1, 0.7),
-                edgecolor=(0, 0, 0, 0.15),
-            )
+        bbox = dict(
+            boxstyle='round',
+            facecolor=(1, 1, 1, 0.7),
+            edgecolor=(0, 0, 0, 0.15),
+        )
         ax.text(
             x_loc,
             y_loc,
             '\n'.join(txt),
             transform=ax.transAxes,
-            ha=str(info['stats_ha']),
-            # keep the lines centred inside the box regardless of how the box is anchored
+            ha='center',
             ma='center',
             va='bottom',
             fontsize=fs,

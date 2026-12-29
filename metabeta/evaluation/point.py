@@ -1,25 +1,7 @@
-from typing import cast
 import torch
-from scipy.stats import pearsonr
-import numpy as np
 
-from metabeta.utils.results import Proposal, get_masks, weighted_quantile
+from metabeta.utils.results import Proposal, weighted_quantile
 from metabeta.utils.regularization import corr_to_lower
-
-
-def masked_mean(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    dims = tuple(range(x.dim() - 1))
-    n = mask.sum(dims).clamp_min(1.0)
-    return (x * mask).sum(dims) / n
-
-
-def masked_std(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    dims = tuple(range(x.dim() - 1))
-    n = mask.sum(dims).clamp_min(1.0)
-    mean = (x * mask).sum(dims) / n
-    square_diff = (x - mean).square() * mask
-    var = square_diff.sum(dims) / n
-    return torch.sqrt(var)
 
 
 def point_estimate(
@@ -72,81 +54,4 @@ def get_point_estimates(proposal: Proposal, method: str) -> dict[str, torch.Tens
             corr_mean = (corr_samples * w.unsqueeze(-1).unsqueeze(-1)).sum(dim=-3)
         out['corr_rfx'] = corr_to_lower(corr_mean)
 
-    return out
-
-
-def get_rmse(
-    ests: dict[str, torch.Tensor],
-    data: dict[str, torch.Tensor],
-    normalize: bool = True,
-) -> dict[str, torch.Tensor]:
-    out = {}
-    masks = get_masks(data)
-    for key, est in ests.items():
-        if key == 'corr_rfx':
-            gt = corr_to_lower(data['corr_rfx'])
-            q = data['mask_q'].shape[-1]
-            mask = torch.stack(
-                [data['mask_q'][:, i] & data['mask_q'][:, j] for i in range(q) for j in range(i)],
-                dim=-1,
-            )  # (B, d_corr)
-        else:
-            gt = data[key]   # ground truth
-            mask = masks[key]
-        se = (gt - est).square()
-        if mask is not None:
-            mse = masked_mean(se, mask)
-            norm = masked_std(gt, mask)
-        else:
-            mse = se.mean(0)
-            norm = gt.std(0, unbiased=False)
-        rmse = torch.sqrt(mse)
-        if normalize:
-            rmse /= norm
-        out[key] = rmse
-    return out
-
-
-def get_correlation(
-    locs: dict[str, torch.Tensor],
-    data: dict[str, torch.Tensor],
-) -> dict[str, torch.Tensor]:
-    out = {}
-    masks = get_masks(data)
-    for key, est in locs.items():
-        if key == 'corr_rfx':
-            gt = corr_to_lower(data['corr_rfx'])  # (b, d_corr)
-            q = data['mask_q'].shape[-1]
-            pair_masks = [
-                data['mask_q'][:, i] & data['mask_q'][:, j] for i in range(q) for j in range(i)
-            ]
-            corr = np.array(
-                [
-                    cast(np.float32, pearsonr(gt[pm, k].numpy(), est[pm, k].numpy())[0])
-                    if pm.sum() >= 2 and gt[pm, k].std().item() > 0 and est[pm, k].std().item() > 0
-                    else float('nan')
-                    for k, pm in enumerate(pair_masks)
-                ],
-                dtype=np.float32,
-            )
-            out[key] = torch.tensor(corr)
-            continue
-        gt = data[key]
-        mask = masks[key]
-        if mask is not None:
-            D = mask.shape[-1]
-            corr = np.zeros(D, dtype=np.float32)
-            for i in range(D):
-                mask_i = mask[..., i]
-                gt_i = gt[mask_i, i]
-                est_i = est[mask_i, i]
-                if len(gt_i) < 2 or gt_i.std().item() == 0 or est_i.std().item() == 0:
-                    corr[i] = float('nan')
-                else:
-                    corr[i] = cast(np.float32, pearsonr(gt_i, est_i)[0])
-        elif len(gt) < 2 or gt.std().item() == 0 or est.std().item() == 0:
-            corr = np.float32('nan')
-        else:
-            corr = cast(np.float32, pearsonr(gt, est)[0])
-        out[key] = torch.tensor(corr)
     return out

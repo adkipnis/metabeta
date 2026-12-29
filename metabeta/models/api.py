@@ -21,6 +21,7 @@ from tqdm import tqdm
 import metabeta
 from metabeta.datasets.preprocessor import DataPreprocessor, PreprocessReport
 from metabeta.evaluation import predictive as _predictive
+from metabeta.evaluation import scores as _scores
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.evidence import t_evidence
 from metabeta.posthoc.laplace_glmm import exact_importance_sampler
@@ -679,8 +680,9 @@ class MetaBeta:
 
         Every call also stores a fit metric (R², AUC or deviance) in
         ``RouterResult.diagnostics``; ``plot_ppd`` and ``posterior_predictive`` build the posterior
-        predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its Pareto k̂, which cost
-        about as much as the rest of the diagnostics together.
+        predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its share of outcomes with
+        a Pareto k̂ > 0.7, which cost about as much as the rest of the diagnostics together and
+        need at least 30 draws.
 
         ``evidence=True`` also returns each dataset's log marginal likelihood log p(y) on the raw
         response scale in ``RouterResult.evidence``; the log Bayes factor between two models of
@@ -1359,22 +1361,15 @@ class MetaBeta:
         lf = int(batch['likelihood_family'].flatten()[0].item())
         pp = _predictive.get_posterior_predictive(proposal, batch, likelihood_family=lf)
 
-        if lf == 0:
-            vals = _predictive.posterior_predictive_r2(pp, batch, w=proposal.weights)
-        elif lf == 1:
-            vals = _predictive.posterior_predictive_auc(pp, batch, w=proposal.weights)
-        else:
-            vals = _predictive.posterior_predictive_deviance(pp, batch, w=proposal.weights)
+        vals = _scores.predictive_fit(pp, batch, proposal.weights, lf)
         diags = {'fit_vals': vals}
         if not loo:
             return diags
 
         # PSIS over every observation, the costly part, then the PPC NLL and parameter summaries
         log_p = pp.log_prob(batch['y'].unsqueeze(-1))  # (B, m, n, S)
-        ppc_nll = _predictive.posterior_predictive_nll(pp, batch, mode='mixture', log_p=log_p)
-        loo_nll_vals, pareto_k_vals = _predictive.psis_loo_nll(
-            pp, batch, w=proposal.weights, reff=proposal.reff, log_p=log_p
-        )
+        ppc_nll = _scores.nll(log_p, batch['mask_n'], proposal.weights)
+        loo_nll_vals, loo_k_share_vals = _scores.loo(log_p, batch['mask_n'], proposal.weights)
 
         def _summarize(samples: torch.Tensor, dim: int) -> dict[str, torch.Tensor]:
             s = samples.float()
@@ -1395,7 +1390,7 @@ class MetaBeta:
             'ppc_nll': ppc_nll,
             'param_summary': param_summary,
             'loo_nll_vals': loo_nll_vals,
-            'pareto_k_vals': pareto_k_vals,
+            'loo_k_share_vals': loo_k_share_vals,
         }
 
     @staticmethod
@@ -1412,7 +1407,10 @@ class MetaBeta:
             'fit_label': label if b == 1 else f'Mean {label}',
         }
         if 'loo_nll_vals' in diags:
-            out |= {'loo_nll': agg(diags['loo_nll_vals']), 'pareto_k': agg(diags['pareto_k_vals'])}
+            out |= {
+                'loo_nll': agg(diags['loo_nll_vals']),
+                'loo_k_share': agg(diags['loo_k_share_vals']),
+            }
         return diags | out
 
     def _validate_parameter_keys(self, batch: Mapping[str, Any]) -> None:
@@ -2343,8 +2341,8 @@ class MetaBeta:
 
         ``prior_id`` picks the row: the name a prior had in ``sample(priors={name: ...})``,
         or its index.  The last line lists the safeguards, then the fit metric
-        (R²/AUC/Deviance), then LOO-NLL and its LOO k̂ when ``sample()`` was called with
-        ``loo=True``.  For per-group random effects use ``rfx_summary()``.
+        (R²/AUC/Deviance), then LOO-NLL and its share of k̂ > 0.7 when ``sample()`` was called
+        with ``loo=True``.  For per-group random effects use ``rfx_summary()``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2363,7 +2361,7 @@ class MetaBeta:
         fit_vals = d.get('fit_vals')
         fit = at(fit_vals, d.get('fit'))
         loo_nll = at(d.get('loo_nll_vals'), d.get('loo_nll'))
-        pareto_k = at(d.get('pareto_k_vals'), d.get('pareto_k'))
+        loo_k_share = at(d.get('loo_k_share_vals'), d.get('loo_k_share'))
         fit_label = d.get('fit_label', 'fit')
         if fit_vals is not None and fit_label.startswith('Mean '):
             fit_label = fit_label[5:]
@@ -2392,7 +2390,7 @@ class MetaBeta:
             fit=fit,
             fit_label=fit_label,
             loo_nll=loo_nll,
-            pareto_k=pareto_k,
+            loo_k_share=loo_k_share,
             accept_rate=accept,
             ess_min=ess_min,
             random_walk=random_walk,
@@ -3232,7 +3230,7 @@ def posterior_table(
     fit: float | None = None,
     fit_label: str = 'fit',
     loo_nll: float | None = None,
-    pareto_k: float | None = None,
+    loo_k_share: float | None = None,
     accept_rate: float | None = None,
     ess_min: float | None = None,
     random_walk: bool = False,
@@ -3254,7 +3252,7 @@ def posterior_table(
     Deviations (sigma_rfx + residual), and Correlations (posterior mean, when
     q > 1).  For per-group random effects use ``MetaBeta.rfx_summary()``.
     Contraction requires ``prior_params`` (populated automatically by
-    ``MetaBeta.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
+    ``MetaBeta.sample()``).  LOO-NLL and its share of k̂ > 0.7 require ``loo=True``.  ``nuts`` holds the max R-hat,
     the min bulk and tail ESS and the divergences of a ``MetaBeta.nuts`` result.
     """
     fmt = 'github'
@@ -3437,8 +3435,8 @@ def posterior_table(
         footer_parts.append(f'{fit_label} = {fit:.3f}')
     if loo_nll is not None:
         footer_parts.append(f'LOO-NLL = {loo_nll:.3f}')
-    if pareto_k is not None:
-        footer_parts.append(f'LOO k̂ = {pareto_k:.3f}')
+    if loo_k_share is not None:
+        footer_parts.append(f'LOO k̂ > {_scores.LOO_K_MAX:g} = {loo_k_share:.1%}')
     parts += ['', '   '.join(footer_parts)]
 
     return '\n'.join(parts)

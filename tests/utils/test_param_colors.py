@@ -5,11 +5,10 @@ matplotlib.use('Agg', force=True)
 import numpy as np
 from matplotlib import colors as mcolors
 
-from metabeta.plotting.comparison import _RECOVERY_ALPHA
 from metabeta.utils.plot import param_color, param_colors
 from metabeta.utils.results import get_corr_rfx_names, get_names
 
-SCATTER_ALPHA = _RECOVERY_ALPHA  # the real value, so thresholds test what is drawn
+SCATTER_ALPHA = 0.4  # of the points in BayesVet's recovery plot (look.plot_scatter)
 
 
 def _lab(colors: list[str], alpha: float | None = None) -> np.ndarray:

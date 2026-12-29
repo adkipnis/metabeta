@@ -939,8 +939,34 @@ def test_imh_footer_reports_safeguards_then_fit_metrics(api: MetaBeta):
     safeguards_then_fit = ['draws', 'acceptance', 'min ESS', 'PSIS k̂', 'MAP z', 'R²']
     assert list(footer) == safeguards_then_fit
     loo_footer = _footer(api.posterior_summary(with_loo))
-    assert list(loo_footer) == safeguards_then_fit + ['LOO-NLL', 'LOO k̂']
+    assert list(loo_footer) == safeguards_then_fit + ['LOO-NLL', 'LOO k̂ > 0.7']
     assert list(_footer(api.posterior_summary(raw))) == ['draws', 'MAP z', 'R²']
+
+
+def test_a_fit_with_an_infinite_draw_leaves_the_other_fits(
+    api: MetaBeta, monkeypatch: pytest.MonkeyPatch
+):
+    """Two priors make one batch of two rows, whose second row holds an infinite draw."""
+    run = MetaBeta._run_routed
+
+    def fail(self, *args, **kwargs):
+        proposal, stats = run(self, *args, **kwargs)
+        proposal.samples_g[1, 0, 0] = float('inf')
+        return proposal, stats
+
+    monkeypatch.setattr(MetaBeta, '_run_routed', fail)
+    priors = {'default': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
+
+    result = api.sample(
+        _sleepstudy(),
+        formula='Reaction ~ Days + (1 | Subject)',
+        priors=priors,
+        n_samples=64,
+        fit_preprocessor=True,
+        refine=False,
+    )
+
+    assert torch.isnan(result.diagnostics['fit_vals']).tolist() == [False, True]
 
 
 def test_plot_ppd_renders_at_notebook_size(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
@@ -1318,7 +1344,7 @@ def test_chunked_call_matches_the_unchunked_call(api: MetaBeta):
     assert parts.diagnostics.keys() == whole.diagnostics.keys()
     assert parts.safeguards['map_z'].shape == (5,)
     assert parts.evidence['log_evidence'].shape == (5,)
-    for key in ('fit_vals', 'loo_nll_vals', 'pareto_k_vals'):
+    for key in ('fit_vals', 'loo_nll_vals', 'loo_k_share_vals'):
         assert parts.diagnostics[key].shape == (5,), key
     assert parts.diagnostics['param_summary']['ffx']['mean'].shape == (5, 4)
     assert parts.diagnostics['fit_label'] == 'Mean R²'
@@ -1969,7 +1995,7 @@ def test_nuts_recomputes_loo_and_drops_the_evidence(api: MetaBeta):
     nuts = api.nuts(result, **_NUTS_SMALL)
 
     assert result.evidence is not None and nuts.evidence is None
-    assert {'loo_nll', 'pareto_k'} <= set(nuts.diagnostics)
+    assert {'loo_nll', 'loo_k_share'} <= set(nuts.diagnostics)
     assert nuts.diagnostics['loo_nll'] != result.diagnostics['loo_nll']
 
 

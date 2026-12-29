@@ -52,13 +52,6 @@ def get_all_names(d: int, q: int, has_sigma_eps: bool = True) -> dict[str, list[
     }
 
 
-def join_sigmas(data: dict[str, torch.Tensor]) -> torch.Tensor:
-    parts = [data['sigma_rfx']]
-    if 'sigma_eps' in data:
-        parts.append(data['sigma_eps'].unsqueeze(-1))
-    return torch.cat(parts, dim=-1)
-
-
 def join_globals(data: dict[str, torch.Tensor]) -> torch.Tensor:
     parts = [data['ffx'], data['sigma_rfx']]
     if 'sigma_eps' in data:
@@ -365,7 +358,7 @@ def concat_proposals_batch(proposals: list[Proposal]) -> Proposal:
 # gathered weights, cumsum, contiguous cdf), so this bounds its transient peak near 4 GB.
 # Above it, the batch dimension is processed in chunks; quantiles are per-dataset, so the
 # chunking is exact. Without it the huge test split (512 x 200 groups x 4000 draws x q)
-# needs ~50 GB per call, and get_credible_intervals makes one call per alpha.
+# needs ~50 GB per call.
 WQ_MAX_ELEMENTS = 2**27
 
 

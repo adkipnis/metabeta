@@ -1,184 +1,139 @@
+"""comparison.py draws BayesVet's grid of inference methods from their evaluation summaries."""
+
 from pathlib import Path
+
+import numpy as np
 import torch
 from matplotlib import pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 
-from metabeta.utils.evaluation import (
-    EvaluationSummary,
-    dict_mean,
-)
-from metabeta.utils.plot import DPI, legend_proxy, save_plot
-from metabeta.utils.results import get_names, get_corr_rfx_names, Proposal
-from metabeta.plotting.recovery import _prepare_recovery_data, _plot_recovery_grouped
-from metabeta.plotting.coverage import _plot_coverage
-from metabeta.plotting.sbc import _plot_sbc_row
+from bayesvet import correctness, plotting
+from metabeta.evaluation import scores
+from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, dict_mean
+from metabeta.utils.plot import param_colors, save_plot
 
-_COL_TITLES = [
-    'Fixed Effects',
-    'Variances',
-    'Random Effects',
-    'Empirical Coverage',
-    'Δ Uniform ECDF',
-]
-_COL_TITLES_CORR = [
-    'Fixed Effects',
-    'Variances',
-    'Correlations',
-    'Random Effects',
-    'Empirical Coverage',
-    'Δ Uniform ECDF',
-]
-# translucent enough to show dense structure, opaque enough to match the legend swatch
-_RECOVERY_ALPHA = 0.45
-_LINE_ALPHA = 0.85
-_RIGHT_LEGEND_FONTSIZE = 30
-# tuned against _PLOT_RIGHT_MARGIN; legend ends near 0.96, inside the figure
-_RIGHT_LEGEND_X = 0.890
-_PLOT_RIGHT_MARGIN = 0.89
-# vertical gap between rows (inches) after trimming the surplus height left by the square axes
-_ROW_GAP_IN = 0.35
+# the parameter classes of each recovery panel, the random effects last
+_RECOVERY_PANELS = {
+    'Fixed Effects': ['ffx'],
+    'Variances': ['sigma_rfx', 'sigma_eps'],
+    'Correlations': ['corr_rfx'],
+    'Random Effects': ['rfx'],
+}
 
+# keeps the text readable once the grid shrinks to a page's width
+_FONT_SIZE = 14
 
-def _trim_row_gaps(fig, axs, rect, gap_in: float = _ROW_GAP_IN, passes: int = 2) -> None:
-    """Shrink the figure height so the square rows sit ``gap_in`` apart.
-
-    The axes are square (box_aspect=1) but the columns end up narrower than their nominal slot,
-    so tight_layout spreads the surplus height as whitespace between rows. Measure the gap it
-    produced, remove the excess from the figure height, and lay out again.
-    """
-    if axs.shape[0] < 2:
-        return
-    for _ in range(passes):
-        fig_h = fig.get_size_inches()[1]
-        pos = [ax.get_position() for ax in axs[:, 0]]
-        gaps = [(pos[i].y0 - pos[i + 1].y1) * fig_h for i in range(len(pos) - 1)]
-        excess = sum(max(g - gap_in, 0.0) for g in gaps)
-        if excess < 1e-2:
-            return
-        fig.set_size_inches(fig.get_size_inches()[0], fig_h - excess)
-        fig.tight_layout(rect=rect)
-
-
-def _right_legend_handles(axs) -> dict[str, object]:
-    handles_by_label: dict[str, object] = {}
-    for ax in axs.flat:
-        handles, axis_labels = ax.get_legend_handles_labels()
-        for handle, axis_label in zip(handles, axis_labels):
-            if (
-                axis_label.startswith('_')
-                or axis_label.startswith('95% CB')
-                or axis_label in handles_by_label
-            ):
-                continue
-            # opaque stand-in: plotted artists are translucent, washing out the swatches
-            handles_by_label[axis_label] = legend_proxy(handle, axis_label)
-    return handles_by_label
+# the largest share of the grid's height that the legend takes
+_LEGEND_SHARE = 0.9
 
 
 def plot_comparison(
     summaries: list[EvaluationSummary],
-    proposals: list[Proposal],
     labels: list[str],
+    n_samples: list[int],
     data: dict[str, torch.Tensor],
+    rng: np.random.Generator,
     plot_dir: Path | None = None,
     plot_name: str = 'comparison',
     epoch: int | None = None,
+    ending: str = 'pdf',
     show: bool = False,
     show_corr_rfx: bool = False,
-    legend_right: bool = False,
 ) -> Path | None:
-    col_titles = _COL_TITLES_CORR if show_corr_rfx else _COL_TITLES
-    n_rec = 4 if show_corr_rfx else 3
-    ncols = n_rec + 2
-    nrows = len(summaries)
-    fig, axs = plt.subplots(nrows, ncols, figsize=(6 * ncols, 6 * nrows), dpi=DPI, squeeze=False)
+    """One row per method: the recovery of each parameter class, the coverage and the calibration.
 
-    for i, (summary, proposal, label) in enumerate(zip(summaries, proposals, labels)):
-        upper = i == 0
-        lower = i == nrows - 1
-
-        # cols 0-(n_rec-1): recovery scatter
-        targets, estimates, masks, names, metrics = _prepare_recovery_data(
-            summary, data, show_corr_rfx=show_corr_rfx
-        )
-        _plot_recovery_grouped(
-            axs[i, :n_rec],  # type: ignore
-            targets=targets,
-            estimates=estimates,
-            masks=masks,
-            metrics=metrics,
-            names=names,
-            titles=col_titles[:n_rec],
-            ylabel=label,
-            upper=upper,
-            lower=lower,
-            alpha=_RECOVERY_ALPHA,
-            show_legend=False if legend_right else None,
-        )
-
-        # col n_rec: coverage
-        names_cov = (
-            get_names('ffx', proposal.d)
-            + get_names('sigmas', proposal.q, has_sigma_eps=proposal.has_sigma_eps)
-            + (get_corr_rfx_names(proposal.q) if show_corr_rfx and proposal.d_corr > 0 else [])
-            + get_names('rfx', proposal.q)
-        )
-        stats_cov = {
-            'ECE': 100 * dict_mean(summary.aggregated.ece),
-            'EACE': 100 * dict_mean(summary.aggregated.eace),
-        }
-        _plot_coverage(
-            axs[i, n_rec],
-            summary.aggregated.coverage,
-            names_cov,
-            stats_cov,
-            title=col_titles[n_rec] if upper else None,
-            show_legend=False,
-            show_x=lower,
-            show_corr_rfx=show_corr_rfx,
-            line_alpha=_LINE_ALPHA,
-        )
-        axs[i, n_rec].set_ylabel('')
-
-        # col n_rec+1: SBC
-        _plot_sbc_row(
-            axs[i, n_rec + 1],
-            proposal,
-            data,
-            diff=True,
-            title=col_titles[n_rec + 1] if upper else None,
-            show_legend=False,
-            show_band_legend=upper,
-            show_x=lower,
-            show_corr_rfx=show_corr_rfx,
-            draw_legend=True,
-            line_alpha=_LINE_ALPHA,
-        )
-        axs[i, n_rec + 1].set_ylabel('')
-
-    for ax in axs.flat:
-        ax.set_box_aspect(1)
-    if legend_right:
-        handles_by_label = _right_legend_handles(axs)
-        if handles_by_label:
-            fig.legend(
-                handles_by_label.values(),
-                handles_by_label.keys(),
-                loc='center left',
-                bbox_to_anchor=(_RIGHT_LEGEND_X, 0.5),
-                fontsize=_RIGHT_LEGEND_FONTSIZE,
-                markerscale=2.5,
-            )
-        rect = (0.0, 0.0, _PLOT_RIGHT_MARGIN, 1.0)
-    else:
-        rect = (0.0, 0.0, 1.0, 1.0)
-    fig.tight_layout(rect=rect)
-    _trim_row_gaps(fig, axs, rect)
+    They come from the ranks and posterior means of the method's summary and the ground truth in
+    `data`, which sit on the same scale. `n_samples` holds the number of posterior draws behind
+    each summary, which sets the calibration bands that `rng` simulates.
+    """
+    panels = {
+        title: keys
+        for title, keys in _RECOVERY_PANELS.items()
+        if show_corr_rfx or title != 'Correlations'
+    }
+    truth = scores.truths(data)
+    # BayesVet sizes each text when it is added, so the context spans the whole figure
+    with plt.rc_context({'font.size': _FONT_SIZE}):
+        fig, axs = plotting.comparison(labels, [*panels, 'Coverage', 'Calibration'])
+        for row, summary, s in zip(axs, summaries, n_samples, strict=True):
+            ag = summary.aggregated
+            # only a Gaussian outcome has a σ_ε
+            shown = [[key for key in keys if key in ag.ranks] for keys in panels.values()]
+            for ax, keys in zip(row, shown):
+                _plot_recovery(ax, ag, truth, keys)
+            ranks, names = scores.stack({key: ag.ranks[key] for keys in shown for key in keys})
+            _plot_coverage(row[-2], ag, ranks, names)
+            _plot_calibration(row[-1], ranks, names, ag.ranks['rfx'].shape[-1], s, rng)
+        _add_legend(fig)
 
     saved_path = None
     if plot_dir is not None:
-        save_plot(plot_dir, plot_name, epoch=epoch, ending='pdf')
-        saved_path = save_plot(plot_dir, plot_name, epoch=epoch, ending='png')
+        saved_path = save_plot(plot_dir, plot_name, epoch=epoch, ending=ending)
     if show:
         plt.show()
     plt.close(fig)
     return saved_path
+
+
+def _plot_recovery(
+    ax: Axes, ag: AggregatedMetrics, truth: dict[str, torch.Tensor], keys: list[str]
+) -> None:
+    estimates, names = scores.stack({key: ag.estimates[key] for key in keys})
+    targets, _ = scores.stack({key: truth[key] for key in keys})
+    plotting.recovery_from_scores(
+        ax,
+        estimates,
+        targets,
+        names,
+        param_colors(names),
+        annotations={
+            'r': dict_mean({key: ag.corr[key] for key in keys}),
+            'NRMSE': dict_mean({key: ag.nrmse[key] for key in keys}),
+        },
+        corner='lower right',
+    )
+
+
+def _plot_coverage(ax: Axes, ag: AggregatedMetrics, ranks: np.ndarray, names: list[str]) -> None:
+    levels = correctness.REPORTED_LEVELS
+    plotting.coverage_from_scores(
+        ax,
+        correctness.coverage(ranks, levels),
+        levels,
+        names,
+        param_colors(names),
+        annotations={'ECE': dict_mean(ag.ece), 'EACE': dict_mean(ag.eace)},
+        corner='lower right',
+    )
+
+
+def _plot_calibration(
+    ax: Axes,
+    ranks: np.ndarray,  # (rows, P), the random effects in the last q columns
+    names: list[str],
+    q: int,
+    s: int,
+    rng: np.random.Generator,
+) -> None:
+    # one band for the global parameters and one for the random effects (more would hide the
+    # lines), and the underscore keeps both out of the legend
+    band_labels = ['_global'] * (len(names) - q) + ['_local'] * q
+    bands = correctness.simultaneous_bands(ranks, s, rng)
+    plotting.posterior_pit_from_scores(ax, bands, names, param_colors(names), band_labels)
+
+
+def _add_legend(fig: Figure) -> None:
+    """Names the parameters right of the grid, in smaller text if they would stand taller than it
+    (e.g. 27 parameters beside one row)."""
+    size = fig.get_size_inches()
+    plotting.legend(fig, position='right')
+    (legend,) = fig.legends
+    height = legend.get_window_extent(fig.canvas.get_renderer()).height / fig.dpi  # inches
+    shrink = _LEGEND_SHARE * size[1] / height
+    if shrink < 1:
+        # BayesVet has grown the figure by the tall legend, so start over from the grid
+        legend.remove()
+        fig.set_size_inches(size)
+        with plt.rc_context({'legend.fontsize': shrink * legend.prop.get_size_in_points()}):
+            plotting.legend(fig, position='right')

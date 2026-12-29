@@ -10,14 +10,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from matplotlib import pyplot as plt
 
 from metabeta.datasets.preprocessor import (
     preprocess,
     preprocess_all_groups,
 )
-from metabeta.plotting import plot_dataset
-from metabeta.utils.plot import DPI
 
 logger = logging.getLogger(__name__)
 DATASETS_DIR = Path(__file__).resolve().parent
@@ -77,7 +74,6 @@ def process_dataset(
     group_name: str = '',
     partition: str = 'auto',
     save: bool = True,
-    plot: bool = False,
 ):
     assert partition in ['validation', 'test', 'auto']
 
@@ -146,15 +142,6 @@ def process_dataset(
             np.savez_compressed(fn_out, **{k: v for k, v in data.items() if v is not None})
             print(f'Saved to {fn_out.relative_to(DATASETS_DIR)}')
 
-        if plot and data['n'] * data['d'] < 1e6:
-            dat = np.concatenate([data['y'][:, None], data['X']], axis=-1)
-            names = ['y'] + data['columns'].tolist()
-            fig = plot_dataset(dat, names, kde=len(dat) < 10_000)
-            if save:
-                fn_plot = DATASETS_DIR / 'preprocessed' / 'plots' / f'{stem}.pdf'
-                fig.savefig(fn_plot, dpi=DPI)
-                plt.close()
-
         out[stem] = data
 
     return out
@@ -172,7 +159,6 @@ def batch_process(root: str, group_name: str = '', partition: str = 'auto'):
 if __name__ == '__main__':
     (DATASETS_DIR / 'preprocessed' / 'validation').mkdir(parents=True, exist_ok=True)
     (DATASETS_DIR / 'preprocessed' / 'test').mkdir(parents=True, exist_ok=True)
-    (DATASETS_DIR / 'preprocessed' / 'plots').mkdir(parents=True, exist_ok=True)
 
     batch_process('from-r', partition='test', group_name='group')
     batch_process('srm', partition='auto')

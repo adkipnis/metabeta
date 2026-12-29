@@ -92,7 +92,7 @@ def test_simulator_synthesizer_end_to_end(rng, prior, ns, dims):
     _, _, d, q = dims
 
     design = Synthesizer(rng)
-    sim = Simulator(rng=rng, prior=prior, design=design, ns=ns, plot=False)
+    sim = Simulator(rng=rng, prior=prior, design=design, ns=ns)
     dataset = sim.sample()
 
     _basic_dataset_assertions(dataset, d=d, q=q)
@@ -148,8 +148,8 @@ def test_simulator_reproducible_given_seed(dims, ns):
     design1 = Synthesizer(rng1)
     design2 = Synthesizer(rng2)
 
-    sim1 = Simulator(rng=rng1, prior=prior1, design=design1, ns=ns, plot=False)
-    sim2 = Simulator(rng=rng2, prior=prior2, design=design2, ns=ns, plot=False)
+    sim1 = Simulator(rng=rng1, prior=prior1, design=design1, ns=ns)
+    sim2 = Simulator(rng=rng2, prior=prior2, design=design2, ns=ns)
 
     ds1 = sim1.sample()
     ds2 = sim2.sample()
@@ -202,7 +202,7 @@ def test_simulator_emulator_updates_ns_if_present(rng, prior, ns, dims):
     except Exception as e:
         pytest.skip(f'Emulator not available in test env: {e}')
 
-    sim = Simulator(rng=rng, prior=prior, design=design, ns=ns, plot=False)
+    sim = Simulator(rng=rng, prior=prior, design=design, ns=ns)
     ds = sim.sample()
 
     _basic_dataset_assertions(ds, d=d, q=q)

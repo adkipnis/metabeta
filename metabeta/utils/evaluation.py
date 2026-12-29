@@ -19,7 +19,7 @@ class PerDatasetMetrics:
 
     posterior_nll: torch.Tensor                   # (B,)
     loo_nll: torch.Tensor | None = None           # (B,)
-    loo_pareto_k: torch.Tensor | None = None      # (B,)
+    loo_k_share: torch.Tensor | None = None       # (B,)  share of outcomes with k̂ > 0.7
     pp_fit: torch.Tensor | None = None            # (B,)  R² | AUC | deviance
     pp_cov_coverage: torch.Tensor | None = None   # (n_alphas, B)
     pp_cov_width: torch.Tensor | None = None      # (n_alphas, B)
@@ -36,8 +36,8 @@ class PerDatasetMetrics:
         return _finite_median(self.loo_nll) if self.loo_nll is not None else None
 
     @property
-    def mloo_k(self) -> float | None:
-        return float(self.loo_pareto_k.nanmedian()) if self.loo_pareto_k is not None else None
+    def mloo_k_share(self) -> float | None:
+        return float(self.loo_k_share.nanmedian()) if self.loo_k_share is not None else None
 
     @property
     def mfit(self) -> float | None:
@@ -57,7 +57,7 @@ class PerDatasetMetrics:
     def pp_eace(self) -> float | None:
         if self.pp_cov_coverage is None:
             return None
-        from metabeta.evaluation.intervals import ALPHAS
+        from metabeta.evaluation.predictive import ALPHAS
 
         n = min(len(ALPHAS), self.pp_cov_coverage.shape[0])
         nominals = self.pp_cov_coverage.new_tensor([1.0 - a for a in ALPHAS[:n]])
@@ -68,7 +68,7 @@ class PerDatasetMetrics:
     def pp_width_90(self) -> float | None:
         if self.pp_cov_width is None:
             return None
-        from metabeta.evaluation.intervals import ALPHAS
+        from metabeta.evaluation.predictive import ALPHAS
 
         try:
             idx = ALPHAS.index(0.1)
@@ -83,7 +83,7 @@ class PerDatasetMetrics:
         return PerDatasetMetrics(
             posterior_nll=self.posterior_nll[idx],
             loo_nll=s1(self.loo_nll),
-            loo_pareto_k=s1(self.loo_pareto_k),
+            loo_k_share=s1(self.loo_k_share),
             pp_fit=s1(self.pp_fit),
             pp_cov_coverage=s2(self.pp_cov_coverage),
             pp_cov_width=s2(self.pp_cov_width),
@@ -95,21 +95,22 @@ class PerDatasetMetrics:
 
 @dataclass
 class AggregatedMetrics:
-    """Metrics already aggregated over datasets. Not meaningfully subsettable."""
+    """Metrics pooled over datasets (scores.parameter_scores), with the ranks and posterior means
+    they come from. Not meaningfully subsettable."""
 
-    corr: dict[str, torch.Tensor]
+    corr: dict[str, torch.Tensor]       # (p,) per class
     nrmse: dict[str, torch.Tensor]
-    coverage: dict[float, dict[str, torch.Tensor]]
-    ece: dict[str, torch.Tensor]    # mean |coverage_error| over alphas, per param dim
-    eace: dict[str, torch.Tensor]   # mean abs|coverage_error| over alphas
-    lcr: dict[str, torch.Tensor]    # mean log-coverage-ratio over alphas
-    abs_lcr: dict[str, torch.Tensor]
-    estimates: dict[str, torch.Tensor]
-    rfx_joint_ece: float | None = None
-    rfx_joint_eace: float | None = None
+    ece: dict[str, torch.Tensor]
+    eace: dict[str, torch.Tensor]
+    ranks: dict[str, torch.Tensor]      # (B, p), rfx (B, m, q), NaN where inactive
+    estimates: dict[str, torch.Tensor]  # posterior means
 
 
-_SUMMARY_VERSION = 2
+# 3: the metrics of BayesVet (#101)
+_SUMMARY_VERSION = 3
+
+# every summary cache ends in it, so that a cache of v2's metrics is never read or overwritten
+SUMMARY_SUFFIX = '.bv.pt'
 
 
 def _finite_median(tensor: torch.Tensor) -> float | None:
@@ -138,8 +139,10 @@ class EvaluationSummary:
         )
 
     def save(self, path: Path | str) -> None:
-        # write-then-rename, so a concurrent reader never loads a partial file
         path = Path(path)
+        if not path.name.endswith(SUMMARY_SUFFIX):
+            raise ValueError(f'a summary cache ends in {SUMMARY_SUFFIX}, not {path.name}')
+        # write-then-rename, so a concurrent reader never loads a partial file
         tmp = path.with_name(f'{path.name}.tmp{os.getpid()}')
         pd, ag = self.per_dataset, self.aggregated
         torch.save(
@@ -148,7 +151,7 @@ class EvaluationSummary:
                 # PerDatasetMetrics
                 'posterior_nll': pd.posterior_nll,
                 'loo_nll': pd.loo_nll,
-                'loo_pareto_k': pd.loo_pareto_k,
+                'loo_k_share': pd.loo_k_share,
                 'pp_fit': pd.pp_fit,
                 'pp_cov_coverage': pd.pp_cov_coverage,
                 'pp_cov_width': pd.pp_cov_width,
@@ -158,14 +161,10 @@ class EvaluationSummary:
                 # AggregatedMetrics
                 'corr': ag.corr,
                 'nrmse': ag.nrmse,
-                'coverage': ag.coverage,
                 'ece': ag.ece,
                 'eace': ag.eace,
-                'lcr': ag.lcr,
-                'abs_lcr': ag.abs_lcr,
+                'ranks': ag.ranks,
                 'estimates': ag.estimates,
-                'rfx_joint_ece': ag.rfx_joint_ece,
-                'rfx_joint_eace': ag.rfx_joint_eace,
                 # top-level
                 'tpd': self.tpd,
             },
@@ -182,7 +181,7 @@ class EvaluationSummary:
         per_dataset = PerDatasetMetrics(
             posterior_nll=d['posterior_nll'],
             loo_nll=d.get('loo_nll'),
-            loo_pareto_k=d.get('loo_pareto_k'),
+            loo_k_share=d.get('loo_k_share'),
             pp_fit=d.get('pp_fit'),
             pp_cov_coverage=d.get('pp_cov_coverage'),
             pp_cov_width=d.get('pp_cov_width'),
@@ -193,14 +192,10 @@ class EvaluationSummary:
         aggregated = AggregatedMetrics(
             corr=d['corr'],
             nrmse=d['nrmse'],
-            coverage=d['coverage'],
             ece=d['ece'],
             eace=d['eace'],
-            lcr=d['lcr'],
-            abs_lcr=d['abs_lcr'],
+            ranks=d['ranks'],
             estimates=d['estimates'],
-            rfx_joint_ece=d.get('rfx_joint_ece'),
-            rfx_joint_eace=d.get('rfx_joint_eace'),
         )
         return cls(per_dataset=per_dataset, aggregated=aggregated, tpd=d.get('tpd'))
 

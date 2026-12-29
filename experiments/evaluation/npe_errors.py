@@ -23,12 +23,10 @@ from scipy.stats import spearmanr
 
 from metabeta.evaluation.evaluate import Evaluator
 from metabeta.evaluation.evaluate import setup as evaluator_setup
-from metabeta.evaluation.intervals import ALPHAS, get_credible_interval
+from bayesvet import correctness
+from metabeta.evaluation import scores
 from metabeta.evaluation.point import get_point_estimates
-from metabeta.evaluation.predictive import (
-    get_posterior_predictive,
-    psis_loo_nll,
-)
+from metabeta.evaluation.predictive import ALPHAS, get_posterior_predictive
 from metabeta.utils.dataloader import to_device
 from metabeta.utils.evaluation import Proposal, get_masks
 from metabeta.analytical.fit import glmm
@@ -37,7 +35,6 @@ from metabeta.utils.preprocessing import rescale_data
 SEP = '=' * 80
 THIN = '-' * 60
 TOP_K = 10      # failure cases to list in detail
-EPS_CI = 1e-6   # tolerance for inside-CI check
 
 
 # ─── Formatting helpers ───────────────────────────────────────────────────────
@@ -97,7 +94,7 @@ def per_dataset_nrmse(
 ) -> dict[str, np.ndarray]:
     """Per-dataset NRMSE for each parameter group.
 
-    Uses the same per-last-dimension normalization as get_rmse in point.py:
+    Uses the same per-last-dimension normalization as v2's get_rmse (ddof 0):
     std_d is computed across all B datasets for each parameter dimension d
     separately.  Avoids division-by-zero for scalar parameters (q=1, d=1)
     because the std is across datasets, not within a single dataset.
@@ -130,7 +127,7 @@ def per_dataset_nrmse(
 
         if key == 'rfx':
             mask_mq = masks['rfx']  # (B, m, q)
-            # per-q std across (B, m) - same as get_rmse's masked_std with dims=(0,1)
+            # per-q std across (B, m) - same as v2's get_rmse masked_std with dims=(0,1)
             std_per_q = _masked_std(gt, mask_mq).clamp_min(1e-8)     # (q,)
             mask_f = mask_mq.float()
             n_act = mask_f.sum(dim=(1, 2)).clamp_min(1.0)            # (B,)
@@ -140,7 +137,7 @@ def per_dataset_nrmse(
 
         elif mask is not None:
             mask_f = mask.float()
-            # per-dim std across B - same as get_rmse's masked_std with dims=(0,)
+            # per-dim std across B - same as v2's get_rmse masked_std with dims=(0,)
             std_per_dim = _masked_std(gt, mask_f).clamp_min(1e-8)    # (d,) or (q,)
             n_act = mask_f.sum(-1).clamp_min(1.0)                    # (B,)
             se_normed = se / std_per_dim.square()                     # (B, d)
@@ -148,7 +145,7 @@ def per_dataset_nrmse(
             out[key] = mse_normed_b.sqrt().numpy()
 
         else:
-            # sigma_eps - std across B, same as get_rmse's gt.std(0, unbiased=False)
+            # sigma_eps - std across B, same as v2's get_rmse gt.std(0, unbiased=False)
             mse_b = se.squeeze(-1)                                    # (B,)
             norm = float(gt.squeeze(-1).std(unbiased=False).clamp_min(1e-8))
             out[key] = (mse_b.sqrt() / norm).numpy()
@@ -168,50 +165,19 @@ def combined_nrmse(nrmse: dict[str, np.ndarray], exclude: tuple[str, ...] = ('rf
 def per_dataset_coverage_error(
     proposal: Proposal,
     data: dict[str, torch.Tensor],
-    alphas: list[float] = ALPHAS,
 ) -> dict[str, np.ndarray]:
-    """Mean absolute (coverage − nominal) per dataset, averaged over alphas.
+    """BayesVet's EACE per dataset, over the dataset's active parameters of each class.
 
-    Returns {param_key: (B,) float32 array}.
+    Returns {param_key: (B,) array}.
     """
-    masks = get_masks(data, proposal.has_sigma_eps)
-    acc: dict[str, list[np.ndarray]] = {}
-
-    for alpha in alphas:
-        nominal = 1.0 - alpha
-        ci_dict = get_credible_interval(proposal, alpha)
-
-        for key, ci in ci_dict.items():
-            if key == 'corr_rfx':
-                continue
-
-            gt = data[key]
-            mask = masks.get(key)
-
-            if key == 'sigma_eps':
-                gt = gt.unsqueeze(-1)
-                ci = ci.unsqueeze(-1)
-
-            # ci: (B, [m,] 2, d)  -  lower at [..., 0, :], upper at [..., 1, :]
-            above = ci[..., 0, :] - EPS_CI <= gt
-            below = gt <= ci[..., 1, :] + EPS_CI
-            inside = (above & below).float()
-
-            if key == 'rfx':
-                mask_mq = masks['rfx']
-                n_act = mask_mq.float().sum(dim=(1, 2)).clamp_min(1.0)
-                cov_b = (inside * mask_mq).sum(dim=(1, 2)) / n_act
-            elif mask is not None:
-                mask_f = mask.float()
-                n_act = mask_f.sum(-1).clamp_min(1.0)
-                cov_b = (inside * mask_f).sum(-1) / n_act
-            else:
-                cov_b = inside.squeeze(-1)
-
-            err_b = (cov_b - nominal).abs().numpy()
-            acc.setdefault(key, []).append(err_b)
-
-    return {k: np.stack(v).mean(0) for k, v in acc.items()}
+    out = {}
+    for key, ranked in scores.ranks(proposal, data).items():
+        if key == 'corr_rfx':
+            continue
+        # the parameters take the batch axis, so that each dataset is one column
+        columns = ranked.reshape(ranked.shape[0], -1).numpy().T  # (p, B)
+        out[key] = correctness.absolute_coverage_error(columns)
+    return out
 
 
 # ─── Per-dataset LOO-NLL ──────────────────────────────────────────────────────
@@ -224,8 +190,8 @@ def per_dataset_loo_nll(
 ) -> np.ndarray:
     """PSIS-LOO NLL per dataset. Returns (B,) float32 array."""
     pp = get_posterior_predictive(proposal, data, likelihood_family)
-    loo_nll, _ = psis_loo_nll(pp, data, w=proposal.weights)
-    return loo_nll.numpy()
+    log_p = pp.log_prob(data['y'].unsqueeze(-1))  # (B, m, n, s)
+    return scores.loo(log_p, data['mask_n'], proposal.weights)[0].numpy()
 
 
 # ─── Coverage calibration table ───────────────────────────────────────────────
@@ -237,40 +203,28 @@ def print_coverage_calibration(
 ) -> None:
     """Print overall empirical coverage at each alpha level for all methods."""
     _section('COVERAGE CALIBRATION BY ALPHA LEVEL  (empirical vs nominal)')
-    masks = get_masks(data)
     header = f'  {"alpha":>6}  {"nominal":>8}'
     for label in proposals:
         header += f'  {label + "_cov":>10}  {label + "_ECE":>8}'
     print(header)
     print(f'  {THIN}')
 
-    for alpha in ALPHAS:
-        nominal = 1.0 - alpha
+    levels = 1.0 - np.array(ALPHAS)
+    # per method, the coverage of each class (its ranks pooled), averaged over the classes
+    coverages = {}
+    for label, proposal in proposals.items():
+        ranked = scores.ranks(proposal, data)
+        per_class = [
+            correctness.coverage(x.reshape(-1, 1).numpy(), levels)[:, 0]
+            for key, x in ranked.items()
+            if key != 'corr_rfx'
+        ]
+        coverages[label] = np.mean(per_class, axis=0)  # (levels,)
+    for a, (alpha, nominal) in enumerate(zip(ALPHAS, levels)):
         row = f'  {alpha:6.2f}  {nominal:8.4f}'
-        for label, proposal in proposals.items():
-            ci_dict = get_credible_interval(proposal, alpha)
-            covs: list[float] = []
-            for key, ci in ci_dict.items():
-                if key == 'corr_rfx':
-                    continue
-                gt = data[key]
-                mask = masks.get(key)
-                if key == 'sigma_eps':
-                    gt = gt.unsqueeze(-1)
-                    ci = ci.unsqueeze(-1)
-                inside = ((ci[..., 0, :] - EPS_CI <= gt) & (gt <= ci[..., 1, :] + EPS_CI)).float()
-                if key == 'rfx':
-                    m = masks['rfx']
-                    cov = (inside * m).sum() / m.float().sum().clamp_min(1.0)
-                elif mask is not None:
-                    m = mask.float()
-                    cov = (inside * m).sum() / m.sum().clamp_min(1.0)
-                else:
-                    cov = inside.mean()
-                covs.append(cov.item())
-            actual = float(np.mean(covs))
-            ece = actual - nominal
-            row += f'  {actual:10.4f}  {ece:+8.4f}'
+        for label in proposals:
+            actual = coverages[label][a]
+            row += f'  {actual:10.4f}  {actual - nominal:+8.4f}'
         print(row)
 
 

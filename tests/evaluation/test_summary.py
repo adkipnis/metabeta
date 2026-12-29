@@ -1,8 +1,10 @@
 """Tests for evaluation/summary.py."""
 
+import pytest
 import torch
 
 from metabeta.evaluation.summary import get_summary
+from metabeta.utils.evaluation import dict_mean
 from metabeta.utils.results import Proposal
 
 
@@ -57,3 +59,14 @@ def test_summary_chunks_slice_the_nested_statistics():
     whole = get_summary(proposal, batch, dataset_chunk_size=16)
     single = get_summary(proposal, batch, dataset_chunk_size=1)
     assert torch.allclose(single.per_dataset.loo_nll, whole.per_dataset.loo_nll)
+
+
+def test_dict_mean_includes_corr_rfx():
+    values = {
+        'ffx': torch.tensor([0.1]),
+        'sigma_rfx': torch.tensor([0.2]),
+        'corr_rfx': torch.tensor([0.9]),
+        'rfx': torch.tensor([0.3]),
+    }
+
+    assert dict_mean(values) == pytest.approx(0.375)

@@ -100,13 +100,14 @@ def test_imh_summary_cache_is_keyed_by_checkpoint(tmp_path):
 
     assert 'summary_test_imhMarginal_data=small-n-mixed_model=large_seed=13_latest' in imh_path.name
     # refined methods also carry the IS/IMH weight-definition version (WEIGHTS_VERSION)
-    assert f'_s1000_seed0_k0_predcov0_w{WEIGHTS_VERSION}_all.pt' in imh_path.name
+    assert f'_s1000_seed0_k0_predcov0_w{WEIGHTS_VERSION}_all.bv.pt' in imh_path.name
     # fit methods stay keyed by the data file alone
-    assert nuts_path.name == 'summary_test_nuts.pt'
+    assert nuts_path.name == 'summary_test_nuts.bv.pt'
 
 
 def test_mb_summary_cache_name_is_unchanged(tmp_path):
-    """The generalised cache key must still produce the exact legacy MB filename."""
+    """The generalised cache key must still produce the exact legacy MB filename, tagged with
+    the metrics of BayesVet."""
     evaluator = _evaluator(n_samples=1000, seed=7, k=0, pred_coverage=True)
     evaluator.run_name = 'run'
     evaluator.checkpoint_prefix = 'best'
@@ -115,7 +116,7 @@ def test_mb_summary_cache_name_is_unchanged(tmp_path):
 
     path = evaluator._summary_cache_path('test', 'mb', mask=None)
 
-    assert path.name == 'summary_test_mb_run_best_s1000_seed7_k0_predcov1_all.pt'
+    assert path.name == 'summary_test_mb_run_best_s1000_seed7_k0_predcov1_all.bv.pt'
 
 
 def test_mb_imh_proposal_adds_refinement_time_per_dataset(monkeypatch, tmp_path):
@@ -195,6 +196,8 @@ def test_mb_imh_refines_in_rescaled_space(monkeypatch, tmp_path):
 def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
     evaluator = _evaluator(
         plot=True,
+        plot_suffix='',
+        show=False,
         all_datasets=False,
         rescale=False,
         n_samples=1000,
@@ -245,10 +248,10 @@ def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
         lambda proposal, batch, partition, method, mask=None: _light_summary(),
     )
     monkeypatch.setattr(evaluator, '_align_to_common', lambda proposal, *args: proposal)
+    monkeypatch.setattr('metabeta.evaluation.evaluate.count_draws', lambda *args: 1000)
     monkeypatch.setattr(
-        evaluator,
-        'plot',
-        lambda proposals, summaries, labels, batch, plot_dir=None: labels_seen.extend(labels),
+        'metabeta.evaluation.evaluate.plot_comparison',
+        lambda summaries, labels, *args, **kwargs: labels_seen.extend(labels),
     )
 
     evaluator._eval_partition_light(
@@ -276,11 +279,9 @@ def _light_summary():
         aggregated=AggregatedMetrics(
             corr={'ffx': torch.tensor([0.5])},
             nrmse={'ffx': torch.tensor([0.6])},
-            coverage={},
             ece={'ffx': torch.tensor([0.0])},
             eace={'ffx': torch.tensor([0.1])},
-            lcr={},
-            abs_lcr={},
+            ranks={},
             estimates={},
         ),
         tpd=1.0,
@@ -317,21 +318,18 @@ def test_common_mask_alignment_handles_unmasked_mb_imh():
     assert aligned.samples_g.shape[0] == 1
 
 
-def test_plot_does_not_block_on_a_gui_window(monkeypatch):
+def test_plot_does_not_block_on_a_gui_window(monkeypatch, tmp_path):
     """Batch runs must not open an interactive figure that has to be closed by hand."""
-    evaluator = _evaluator(rescale=False, plot_suffix='', show=False)
-    evaluator.plot_dir = None
+    evaluator = _evaluator(rescale=False, plot_suffix='', show=False, n_samples=1000, seed=0)
+    evaluator.plot_dir = tmp_path
     seen = {}
 
     monkeypatch.setattr(
         'metabeta.evaluation.evaluate.plot_comparison',
         lambda *a, **k: seen.update(k) or None,
     )
-    monkeypatch.setattr(
-        Evaluator, '_summary_for_plot', staticmethod(lambda summary, proposal, batch: summary)
-    )
 
-    evaluator.plot([_proposal()], [_light_summary()], ['MB'], {'X': torch.zeros(1, 1)})
+    evaluator.plot('test', {'MB': _light_summary()}, {'X': torch.zeros(1, 1)})
 
     assert seen['show'] is False
 

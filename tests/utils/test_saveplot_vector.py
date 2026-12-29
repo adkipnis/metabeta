@@ -1,4 +1,4 @@
-"""Vector output must stay small: point clouds are rasterized, everything else stays vector."""
+"""Vector output must stay small: save_plot embeds rasterized point clouds at a lower dpi."""
 
 import matplotlib
 
@@ -7,41 +7,19 @@ matplotlib.use('Agg', force=True)
 import numpy as np
 from matplotlib import pyplot as plt
 
-from metabeta.plotting.recovery import _plot_recovery
 from metabeta.utils.plot import DPI, VECTOR_RASTER_DPI, save_plot
 
 
-def _recovery_figure(n: int = 4000, d: int = 3):
-    rng = np.random.default_rng(0)
-    targets = rng.normal(size=(n, d))
-    estimates = targets + rng.normal(scale=0.3, size=(n, d))
+def _scatter_figure(n: int = 4000):
+    x, y = np.random.default_rng(0).normal(size=(2, n))
     fig, ax = plt.subplots(figsize=(6, 6), dpi=DPI)
-    _plot_recovery(
-        ax,
-        targets=targets,
-        estimates=estimates,
-        mask=np.ones((n, d), dtype=bool),
-        stats={'r': 0.95},
-        names=[rf'$\beta_{{{i}}}$' for i in range(d)],
-        colors=['#1f77b4', '#ff7f0e', '#2ca02c'],
-    )
-    return fig, ax
-
-
-def test_scatter_is_rasterized_but_text_is_not():
-    fig, ax = _recovery_figure()
-    try:
-        scatters = ax.collections
-        assert scatters, 'expected scatter collections'
-        assert all(s.get_rasterized() for s in scatters)
-        assert not any(t.get_rasterized() for t in ax.texts)
-    finally:
-        plt.close(fig)
+    ax.scatter(x, y, alpha=0.4, rasterized=True)
+    return fig
 
 
 def test_pdf_defaults_to_the_lower_raster_dpi(tmp_path):
     assert VECTOR_RASTER_DPI < DPI
-    fig, _ = _recovery_figure()
+    fig = _scatter_figure()
     try:
         save_plot(tmp_path, 'lo', ending='pdf')
         save_plot(tmp_path, 'hi', ending='pdf', dpi=DPI)
@@ -54,7 +32,7 @@ def test_pdf_defaults_to_the_lower_raster_dpi(tmp_path):
 
 
 def test_png_keeps_full_dpi(tmp_path):
-    fig, _ = _recovery_figure(n=200)
+    fig = _scatter_figure(n=200)
     try:
         save_plot(tmp_path, 'raster', ending='png')
     finally:

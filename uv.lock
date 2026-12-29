@@ -1,10 +1,10 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'linux'",
-    "python_full_version < '3.14' and sys_platform == 'linux'",
     "python_full_version >= '3.14' and sys_platform == 'darwin'",
+    "python_full_version < '3.14' and sys_platform == 'linux'",
     "python_full_version < '3.14' and sys_platform == 'darwin'",
 ]
 supported-markers = [
@@ -198,6 +198,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7d/b2/51899539b6ceeeb420d40ed3cd4b7a40519404f9baf3d4ac99dc413a834b/babel-2.18.0.tar.gz", hash = "sha256:b80b99a14bd085fcacfa15c9165f651fbb3406e66cc603abf11c5750937c992d", size = 9959554, upload-time = "2026-02-01T12:30:56.078Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/77/f5/21d2de20e8b8b0408f0681956ca2c69f1320a3848ac50e6e7f39c6159675/babel-2.18.0-py3-none-any.whl", hash = "sha256:e2b422b277c2b9a9630c1d7903c2a00d0830c409c59ac8cae9081c92f1aeba35", size = 10196845, upload-time = "2026-02-01T12:30:53.445Z" },
+]
+
+[[package]]
+name = "bayesvet"
+version = "0.8.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "arviz-stats" },
+    { name = "numpy" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/67/71/d38c9c20c92e7f162155ce1cea26d6cb965d0068c2488a07f4a6c30d9cc4/bayesvet-0.8.0.tar.gz", hash = "sha256:887c6b611feba2be20233a392b04b16c6e8b5f20aaac9173afee3fa04946be39", size = 64820845, upload-time = "2026-12-28T22:59:50.414Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fb/bf/44092b97ee76bd8610e31a3beb092ed86504d5cad99608e4b7d01bc3fba1/bayesvet-0.8.0-py3-none-any.whl", hash = "sha256:b0fefde078f7a0d1da8335b419c01a041b9b56a8811790593f5456e47a6dac8c", size = 61993, upload-time = "2026-12-28T22:59:48.346Z" },
 ]
 
 [[package]]
@@ -777,7 +792,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (platform_machine == 'aarch64' and sys_platform == 'linux')" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1399,8 +1414,10 @@ wheels = [
 name = "metabeta"
 version = "0.10.1"
 source = { editable = "." }
+default-groups = ["dev", "research", "simulation"]
 dependencies = [
     { name = "arviz-stats" },
+    { name = "bayesvet" },
     { name = "huggingface-hub" },
     { name = "joblib" },
     { name = "matplotlib" },
@@ -1457,11 +1474,12 @@ simulation = [
 requires-dist = [
     { name = "arviz", marker = "extra == 'nuts'", specifier = ">=1.3.0" },
     { name = "arviz-stats", specifier = ">=1.3.0" },
+    { name = "bayesvet", specifier = ">=0.8.0" },
     { name = "huggingface-hub", specifier = ">=1.14.0" },
     { name = "joblib", specifier = ">=1.5.2" },
     { name = "matplotlib", specifier = ">=3.10.0" },
     { name = "metabeta", extras = ["nuts"], marker = "extra == 'research'" },
-    { name = "numpy", specifier = ">=2.1.3" },
+    { name = "numpy", specifier = ">=2.3" },
     { name = "pandas", specifier = ">=2.2.3" },
     { name = "pmlb", marker = "extra == 'research'", specifier = ">=1.0.1.post3" },
     { name = "pyarrow", marker = "extra == 'research'", specifier = ">=24.0.0" },
@@ -1471,7 +1489,7 @@ requires-dist = [
     { name = "pytensor", marker = "extra == 'nuts'", specifier = ">=3.3.4" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "schedulefree", marker = "extra == 'research'", specifier = ">=1.4.1" },
-    { name = "scikit-learn", specifier = ">=1.6.1" },
+    { name = "scikit-learn", specifier = ">=1.8" },
     { name = "scipy", specifier = ">=1.16.3" },
     { name = "seaborn", specifier = ">=0.13.2" },
     { name = "statsmodels", marker = "extra == 'research'", specifier = ">=0.14.6" },
@@ -2936,7 +2954,7 @@ name = "terminado"
 version = "0.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "ptyprocess", marker = "os_name != 'nt'" },
+    { name = "ptyprocess" },
     { name = "tornado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8a/11/965c6fd8e5cc254f1fe142d547387da17a8ebfd75a3455f637c663fb38a0/terminado-0.18.1.tar.gz", hash = "sha256:de09f2c4b85de4765f7714688fff57d3e75bad1f909b589fde880460c753fd2e", size = 32701, upload-time = "2024-03-12T14:34:39.026Z" }

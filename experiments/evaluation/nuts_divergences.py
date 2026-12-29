@@ -10,7 +10,7 @@ and the NUTS LOO-NLL.
 
 Only the small diagnostic arrays of each test.nuts{k}.npz are read (never the
 posterior sample tensors); per-dataset LOO-NLL comes from the cached
-full-split NUTS evaluation summary (summary_test_nuts.pt) written by
+full-split NUTS evaluation summary (summary_test_nuts.bv.pt) written by
 evaluate.py / ablation.py, where available.
 
 Run from repo root:
@@ -29,6 +29,7 @@ from metabeta.utils.evaluation import (
     ESS_MIN,
     NUTS_DIAG_KEYS,
     RHAT_MAX,
+    SUMMARY_SUFFIX,
     EvaluationSummary,
     nuts_checks,
 )
@@ -118,7 +119,7 @@ def benchmark_row(data_id: str, tag: str, per: dict[str, np.ndarray]) -> dict:
 
 def load_loo_nll(data_dir: Path, b: int) -> np.ndarray | None:
     """Per-dataset NUTS LOO-NLL from the cached full-split summary, if it matches."""
-    path = data_dir / 'summary_test_nuts.pt'
+    path = data_dir / f'summary_test_nuts{SUMMARY_SUFFIX}'
     if not path.exists():
         return None
     try:
@@ -368,7 +369,7 @@ def main() -> None:
             '\n## Divergence drivers (Normal sampled)\n\n'
             f'σ̃ε is the generative noise scale in standardized space (σε/sd(y)); '
             f'"% divg." columns give the share of datasets with >=1 divergent transition.\n'
-            'LOO-NLL is the composite-NUTS posterior predictive LOO-NLL from `summary_test_nuts.pt`. '
+            'LOO-NLL is the composite-NUTS posterior predictive LOO-NLL from `summary_test_nuts.bv.pt`. '
             'Spearman stars: *p<.05, **p<.01, ***p<.001.\n\n'
             f'{driver_md}\n'
         )
