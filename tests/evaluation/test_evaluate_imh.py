@@ -196,6 +196,8 @@ def test_mb_imh_refines_in_rescaled_space(monkeypatch, tmp_path):
 def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
     evaluator = _evaluator(
         plot=True,
+        plot_suffix='',
+        show=False,
         all_datasets=False,
         rescale=False,
         n_samples=1000,
@@ -246,10 +248,10 @@ def test_mb_imh_appears_in_light_path_plot_labels(monkeypatch, tmp_path):
         lambda proposal, batch, partition, method, mask=None: _light_summary(),
     )
     monkeypatch.setattr(evaluator, '_align_to_common', lambda proposal, *args: proposal)
+    monkeypatch.setattr('metabeta.evaluation.evaluate.count_draws', lambda *args: 1000)
     monkeypatch.setattr(
-        evaluator,
-        'plot',
-        lambda proposals, summaries, labels, batch, plot_dir=None: labels_seen.extend(labels),
+        'metabeta.evaluation.evaluate.plot_comparison',
+        lambda summaries, labels, *args, **kwargs: labels_seen.extend(labels),
     )
 
     evaluator._eval_partition_light(
@@ -316,21 +318,18 @@ def test_common_mask_alignment_handles_unmasked_mb_imh():
     assert aligned.samples_g.shape[0] == 1
 
 
-def test_plot_does_not_block_on_a_gui_window(monkeypatch):
+def test_plot_does_not_block_on_a_gui_window(monkeypatch, tmp_path):
     """Batch runs must not open an interactive figure that has to be closed by hand."""
-    evaluator = _evaluator(rescale=False, plot_suffix='', show=False)
-    evaluator.plot_dir = None
+    evaluator = _evaluator(rescale=False, plot_suffix='', show=False, n_samples=1000, seed=0)
+    evaluator.plot_dir = tmp_path
     seen = {}
 
     monkeypatch.setattr(
         'metabeta.evaluation.evaluate.plot_comparison',
         lambda *a, **k: seen.update(k) or None,
     )
-    monkeypatch.setattr(
-        Evaluator, '_summary_for_plot', staticmethod(lambda summary, proposal, batch: summary)
-    )
 
-    evaluator.plot([_proposal()], [_light_summary()], ['MB'], {'X': torch.zeros(1, 1)})
+    evaluator.plot('test', {'MB': _light_summary()}, {'X': torch.zeros(1, 1)})
 
     assert seen['show'] is False
 

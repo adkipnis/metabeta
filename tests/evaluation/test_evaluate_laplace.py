@@ -4,7 +4,6 @@ import pytest
 import torch
 
 from metabeta.evaluation.evaluate import Evaluator
-from metabeta.plotting.comparison import _right_legend_handles
 from metabeta.utils.evaluation import AggregatedMetrics, EvaluationSummary, PerDatasetMetrics
 from metabeta.utils.fits import fit_path, save_fits
 from metabeta.utils.posterior_cache import save_proposal_cache
@@ -37,36 +36,6 @@ def test_evaluator_resolves_laplace_fit_model():
     assert evaluator._resolve_models() == ['LAPLACE']
 
 
-def test_summary_for_plot_recomputes_estimates_from_live_proposal():
-    summary = _summary()
-    summary.aggregated.estimates = {'ffx': torch.full((2, 1), -99.0)}
-    proposal = Proposal(
-        {
-            'global': {
-                'samples': torch.tensor([[[1.0, 10.0], [3.0, 12.0]], [[5.0, 14.0], [7.0, 16.0]]])
-            },
-            'local': {'samples': torch.zeros(2, 1, 2, 1)},
-        },
-        has_sigma_eps=False,
-    )
-
-    data = {
-        'ffx': torch.tensor([[1.5], [6.5]]),
-        'sigma_rfx': torch.ones(2, 1),
-        'rfx': torch.zeros(2, 1, 1),
-        'mask_d': torch.ones(2, 1, dtype=torch.bool),
-        'mask_q': torch.ones(2, 1, dtype=torch.bool),
-        'mask_mq': torch.ones(2, 1, 1, dtype=torch.bool),
-    }
-
-    plot_summary = Evaluator._summary_for_plot(summary, proposal, data)
-
-    torch.testing.assert_close(
-        plot_summary.aggregated.estimates['ffx'], torch.tensor([[2.0], [6.0]])
-    )
-    torch.testing.assert_close(summary.aggregated.estimates['ffx'], torch.full((2, 1), -99.0))
-
-
 def test_laplace_display_label_is_la():
     evaluator = Evaluator.__new__(Evaluator)
 
@@ -86,69 +55,6 @@ def test_laplace_display_label_is_la():
 )
 def test_plot_name_suffix_is_sanitized(suffix, expected):
     assert Evaluator._plot_name(suffix) == expected
-
-
-def test_comparison_legend_defaults_to_right(monkeypatch):
-    evaluator = Evaluator.__new__(Evaluator)
-    evaluator.cfg = argparse.Namespace(rescale=False, plot_suffix='', show=False)
-    evaluator.plot_dir = None
-    proposal = Proposal(
-        {
-            'global': {'samples': torch.zeros(1, 2, 2)},
-            'local': {'samples': torch.zeros(1, 1, 2, 1)},
-        },
-        has_sigma_eps=False,
-    )
-    seen = {}
-
-    def fake_plot_comparison(*args, **kwargs):
-        seen['legend_right'] = kwargs['legend_right']
-        return None
-
-    monkeypatch.setattr('metabeta.evaluation.evaluate.plot_comparison', fake_plot_comparison)
-    monkeypatch.setattr(
-        Evaluator,
-        '_summary_for_plot',
-        staticmethod(lambda summary, proposal, batch: summary),
-    )
-
-    evaluator.plot([proposal], [_summary()], ['MB'], {'X': torch.zeros(1, 1)})
-
-    assert seen['legend_right'] is True
-
-
-def test_right_comparison_legend_excludes_sbc_bands():
-    class FakeAxis:
-        def get_legend_handles_labels(self):
-            return (
-                ['handle_beta', 'handle_global_band', 'handle_local_band', 'handle_duplicate'],
-                ['beta0', '95% CB (global)', '95% CB (local)', 'beta0'],
-            )
-
-    handles = _right_legend_handles(np.array([[FakeAxis()]], dtype=object))
-
-    assert handles == {'beta0': 'handle_beta'}
-
-
-def test_plot_batch_strips_fit_sample_arrays():
-    evaluator = Evaluator.__new__(Evaluator)
-    batch = {
-        'X': torch.zeros(2, 3),
-        'ffx': torch.zeros(2, 1),
-        'sigma_rfx': torch.ones(2, 1),
-        'rfx': torch.zeros(2, 4, 1),
-        'mask_d': torch.ones(2, 1, dtype=torch.bool),
-        'mask_q': torch.ones(2, 1, dtype=torch.bool),
-        'mask_mq': torch.ones(2, 4, 1, dtype=torch.bool),
-        'nuts_ffx': torch.zeros(2, 1000, 1),
-        'advi_rfx': torch.zeros(2, 4, 1000, 1),
-    }
-
-    plot_batch = evaluator._plot_batch(batch)
-
-    assert 'nuts_ffx' not in plot_batch
-    assert 'advi_rfx' not in plot_batch
-    assert plot_batch['ffx'] is batch['ffx']
 
 
 def test_common_mask_intersects_failed_fit_masks():
@@ -265,6 +171,8 @@ def test_light_plot_uses_requested_display_order(monkeypatch, tmp_path):
     evaluator = Evaluator.__new__(Evaluator)
     evaluator.cfg = argparse.Namespace(
         plot=True,
+        plot_suffix='',
+        show=False,
         all_datasets=False,
         rescale=False,
         n_samples=1000,
@@ -306,10 +214,10 @@ def test_light_plot_uses_requested_display_order(monkeypatch, tmp_path):
     monkeypatch.setattr(evaluator, '_load_or_compute_summary', lambda *args, **kwargs: _summary())
     monkeypatch.setattr(evaluator, '_load_cached_summary', lambda *args, **kwargs: _summary())
     monkeypatch.setattr(evaluator, '_align_to_common', lambda proposal, *args: proposal)
+    monkeypatch.setattr('metabeta.evaluation.evaluate.count_draws', lambda *args: 1000)
     monkeypatch.setattr(
-        evaluator,
-        'plot',
-        lambda proposals, summaries, labels, batch, plot_dir=None: labels_seen.extend(labels),
+        'metabeta.evaluation.evaluate.plot_comparison',
+        lambda summaries, labels, *args, **kwargs: labels_seen.extend(labels),
     )
 
     evaluator._eval_partition_light(
@@ -513,6 +421,7 @@ def test_save_tables_accepts_loo_nll(tmp_path):
 def test_cached_rows_do_not_require_dataloader(tmp_path):
     evaluator = Evaluator.__new__(Evaluator)
     evaluator.cfg = argparse.Namespace(
+        plot=False,
         all_datasets=False,
         n_samples=1000,
         seed=0,
