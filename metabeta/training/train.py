@@ -39,16 +39,12 @@ from metabeta.utils.evaluation import (
     EvaluationSummary,
     dict_mean,
 )
-from metabeta.utils.results import Proposal, concat_proposals_batch
+from metabeta.utils.results import concat_proposals_batch
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.importance import ImportanceSampler
 from metabeta.evaluation.summary import get_summary, summary_table
 from metabeta.evaluation.predictive import get_posterior_predictive, posterior_predictive_nll
-from metabeta.plotting import (
-    plot_recovery,
-    plot_coverage,
-    plot_sbc,
-)
+from metabeta.plotting import plot_comparison
 
 logger = logging.getLogger('train.py')
 
@@ -670,50 +666,25 @@ batch size: {self.cfg.bs}{f' × {self.cfg.accum_steps} = {self.cfg.bs * self.cfg
 
         # make plots
         if getattr(self.cfg, 'plot', False):
-            self.plot(proposal, eval_summary, batch)
+            self.plot(eval_summary, batch)
         return eval_summary
 
-    def plot(
-        self,
-        proposal: Proposal,
-        eval_summary: EvaluationSummary,
-        batch: dict[str, torch.Tensor],
-    ) -> None:
-        show = not self.cfg.wandb
-        show_corr_rfx = self.model.d_corr > 0
-        path_r = plot_recovery(
-            eval_summary,
+    def plot(self, eval_summary: EvaluationSummary, batch: dict[str, torch.Tensor]) -> None:
+        """One row of the comparison grid, as a PNG since wandb shows images."""
+        path = plot_comparison(
+            [eval_summary],
+            ['MB$^0$'],  # the raw flow, as evaluate.py labels it (a run's name outgrows the row)
+            [self.cfg.n_samples],
             batch,
+            np.random.default_rng(self.cfg.seed),
             plot_dir=self.plot_dir,
             epoch=self.current_epoch,
-            show=show,
-            show_corr_rfx=show_corr_rfx,
-        )
-        path_c = plot_coverage(
-            eval_summary,
-            proposal,
-            plot_dir=self.plot_dir,
-            epoch=self.current_epoch,
-            show=show,
-            show_corr_rfx=show_corr_rfx,
-        )
-        path_s = plot_sbc(
-            proposal,
-            batch,
-            plot_dir=self.plot_dir,
-            epoch=self.current_epoch,
-            show=show,
-            show_corr_rfx=show_corr_rfx,
+            ending='png',
+            show=not self.cfg.wandb,
+            show_corr_rfx=self.model.d_corr > 0,
         )
         if self.cfg.wandb:
-            wandb.log(
-                {
-                    'plot/recovery': wandb.Image(str(path_r)),
-                    'plot/coverage': wandb.Image(str(path_c)),
-                    'plot/sbc': wandb.Image(str(path_s)),
-                    'step/epoch': self.current_epoch,
-                }
-            )
+            wandb.log({'plot/comparison': wandb.Image(str(path)), 'step/epoch': self.current_epoch})
 
     def go(self) -> None:
         # optionally load previous checkpoint
