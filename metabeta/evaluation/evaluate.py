@@ -1,17 +1,14 @@
 import time
 import sys
-import gc
 import logging
 import argparse
 import re
 import zipfile
-from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 
 import matplotlib
 import numpy as np
-from numpy.lib import format as np_format
 import torch
 from tabulate import tabulate
 from tqdm import tqdm
@@ -28,11 +25,16 @@ from metabeta.utils.config import (
 )
 from metabeta.utils.templates import load_config_from_checkpoint
 from metabeta.utils.dataloader import Dataloader, to_device, subset_batch
-from metabeta.utils.fits import REFERENCE_TAG, fit_path, load_fits
+from metabeta.utils.fits import (
+    REFERENCE_TAG,
+    count_draws,
+    fit_path,
+    load_fits,
+    read_npy_header,
+)
 from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.evaluation import (
     SUMMARY_SUFFIX,
-    AggregatedMetrics,
     EvaluationSummary,
     dict_mean,
     reference_converged,
@@ -57,9 +59,7 @@ from metabeta.utils.posterior_eval import (
     posthoc_defaults,
     valid_methods,
 )
-from metabeta.evaluation import scores
-from metabeta.evaluation.point import get_point_estimates
-from metabeta.evaluation.summary import EST_TYPE, get_summary, summary_table
+from metabeta.evaluation.summary import get_summary, summary_table
 from metabeta.plotting import plot_comparison
 
 logger = logging.getLogger('evaluate.py')
@@ -136,8 +136,8 @@ def setup() -> argparse.Namespace:
         help='Datasets per predictive-summary chunk (default: 4)',
     )
     parser.add_argument(
-        '--plot', action=argparse.BooleanOptionalAction, default=False,
-        help='Save comparison plots (default: false, since they read coverage the summaries no longer store, #101)',
+        '--plot', action=argparse.BooleanOptionalAction, default=True,
+        help='Save a comparison plot, drawn from the summaries (default: true)',
     )
     parser.add_argument(
         '--show', action=argparse.BooleanOptionalAction, default=False,
@@ -146,10 +146,6 @@ def setup() -> argparse.Namespace:
     parser.add_argument(
         '--warmup', action=argparse.BooleanOptionalAction, default=True,
         help='Run an untimed one-sample MB warm-up before timing model evaluation (default: true)',
-    )
-    parser.add_argument(
-        '--comparison_legend', type=str, choices=['panel', 'right'], default='right',
-        help='Comparison plot legend placement (default: right)',
     )
     parser.add_argument(
         '--plot_suffix', type=str, default='',
@@ -204,7 +200,7 @@ class Evaluator:
         self.cfg.batch_size = getattr(cfg, 'batch_size', 8)
         self.cfg.save_tables = getattr(cfg, 'save_tables', False)
         self.cfg.all_datasets = getattr(cfg, 'all_datasets', False)
-        self.cfg.plot = getattr(cfg, 'plot', False)
+        self.cfg.plot = getattr(cfg, 'plot', True)
         self.cfg.show = getattr(cfg, 'show', False)
         self.cfg.warmup = getattr(cfg, 'warmup', True)
         self.cfg.plot_suffix = getattr(cfg, 'plot_suffix', '')
@@ -467,13 +463,7 @@ class Evaluator:
             raise ValueError(f'axes must keep the dataset axis first, got {axes}')
         with zipfile.ZipFile(fit_path) as archive:
             with archive.open(f'{key}.npy') as handle:
-                version = np_format.read_magic(handle)
-                if version == (1, 0):
-                    shape, fortran_order, src_dtype = np_format.read_array_header_1_0(handle)
-                elif version == (2, 0):
-                    shape, fortran_order, src_dtype = np_format.read_array_header_2_0(handle)
-                else:
-                    raise ValueError(f'unsupported npy version {version} for {key}')
+                shape, fortran_order, src_dtype = read_npy_header(handle)
                 if fortran_order:
                     raise NotImplementedError(
                         f'{key} is Fortran-ordered; streaming assumes C order'
@@ -971,7 +961,8 @@ class Evaluator:
         fit_label: str,
         multi: bool,
     ) -> list[dict] | None:
-        """Return rows from existing summary caches without loading a Dataloader.
+        """Return rows from existing summary caches, and plot these if requested, without loading
+        a posterior draw. Only the plot loads the batch, for its ground truth.
 
         This is intentionally conservative. If any required cache is missing, or if common-subset
         comparison would require a cache that does not exist, the caller should fall back to the
@@ -990,6 +981,7 @@ class Evaluator:
         }
         common_mask = self._common_mask([*masks.values(), self._reference_mask(partition, n)], n)
 
+        summaries: dict[str, EvaluationSummary] = {}
         rows: list[dict] = []
         missing: list[str] = []
         for model in active:
@@ -1012,6 +1004,7 @@ class Evaluator:
                         method,
                         method,
                     )
+            summaries[model] = summary
             label = self._display_label(model, partition, multi)
             rows.append(self._make_row(label, summary, fit_label))
 
@@ -1023,10 +1016,15 @@ class Evaluator:
             )
             return None
         logger.info(
-            'Loaded %d cached table rows for partition=%s without materializing full batches.',
+            'Loaded %d cached table rows for partition=%s without loading posterior draws.',
             len(rows),
             partition,
         )
+        if self.cfg.plot:
+            _, batch, _ = self._get_partition_data(partition)
+            if common_mask is not None:
+                batch = subset_batch(batch, common_mask)
+            self.plot(partition, summaries, batch)
         return rows
 
     def _table_only_cache_error(self, partition: str) -> RuntimeError:
@@ -1036,7 +1034,7 @@ class Evaluator:
             'one requested summary cache is missing or stale. Refusing to fall back to full '
             f'evaluation of {data_path}, which can materialize very large fit arrays. '
             'Recompute stale fit summaries with cache.py, rerun MB separately with --models MB, '
-            'or pass --plot if full evaluation is intentional.'
+            'or run without --no-plot if full evaluation is intentional.'
         )
 
     def _can_fallback_from_table_only(self, partition: str, models: list[str]) -> bool:
@@ -1054,31 +1052,34 @@ class Evaluator:
 
     def plot(
         self,
-        proposals: list[Proposal],
-        summaries: list[EvaluationSummary],
-        labels: list[str],
+        partition: str,
+        summaries: dict[str, EvaluationSummary],
         batch: dict[str, torch.Tensor],
-        plot_dir: Path | None = None,
     ) -> None:
+        """Draw the comparison grid of each model's summary against the ground truth of the batch
+        it covers."""
         if self.cfg.rescale:
             batch = rescale_data(batch)
-        summaries = [
-            self._summary_for_plot(summary, proposal, batch)
-            for summary, proposal in zip(summaries, proposals)
-        ]
-        target_dir = plot_dir if plot_dir is not None else self.plot_dir
+        plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
+        plot_dir.mkdir(parents=True, exist_ok=True)
         saved_path = plot_comparison(
-            summaries,
-            proposals,
-            labels,
+            list(summaries.values()),
+            [self._plot_label(model) for model in summaries],
+            [self._count_draws(partition, model) for model in summaries],
             batch,
-            plot_dir=target_dir,
+            np.random.default_rng(self.cfg.seed),
+            plot_dir=plot_dir,
             plot_name=self._plot_name(self.cfg.plot_suffix),
             show=self.cfg.show,
-            legend_right=getattr(self.cfg, 'comparison_legend', 'right') == 'right',
         )
-        if saved_path is not None:
-            logger.info('Saved comparison plot to %s', saved_path)
+        logger.info('Saved comparison plot to %s', saved_path)
+
+    def _count_draws(self, partition: str, model: str) -> int:
+        """The number of posterior draws behind a model's summary. IMH drops its burn-in (e.g. 100
+        of 4,000 draws), which moves the calibration bands less than their simulation does."""
+        if model in _MB_MODELS:
+            return self.cfg.n_samples
+        return count_draws(self._partition_data_path(partition), _FIT_TAGS[model])
 
     def _fit_label(self) -> str:
         return {0: 'ppR2', 1: 'ppAUC', 2: 'ppDev'}.get(self.cfg.likelihood_family, 'ppR2')
@@ -1103,37 +1104,6 @@ class Evaluator:
         safe = re.sub(r'[^A-Za-z0-9_.-]+', '_', suffix)
         safe = safe.strip('._-')
         return f'comparison_{safe}' if safe else 'comparison'
-
-    def _plot_batch(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        keys = (
-            'X',
-            'y',
-            'ffx',
-            'sigma_rfx',
-            'sigma_eps',
-            'corr_rfx',
-            'rfx',
-            'mask_d',
-            'mask_q',
-            'mask_mq',
-            'sd_y',
-        )
-        return {key: batch[key] for key in keys if key in batch}
-
-    @staticmethod
-    def _summary_for_plot(
-        summary: EvaluationSummary,
-        proposal: Proposal,
-        data: dict[str, torch.Tensor],
-    ) -> EvaluationSummary:
-        estimates = get_point_estimates(proposal, EST_TYPE)
-        ranks = scores.ranks(proposal, data)
-        aggregated = AggregatedMetrics(
-            **scores.parameter_scores(ranks, estimates, scores.truths(data)),
-            ranks=ranks,
-            estimates=estimates,
-        )
-        return replace(summary, aggregated=aggregated)
 
     def _make_row(self, label: str, summary: EvaluationSummary, fit_label: str) -> dict:
         ag, pd = summary.aggregated, summary.per_dataset
@@ -1355,9 +1325,11 @@ class Evaluator:
             elif model in _MB_MODELS:
                 method = self._method_name(model)
                 s = self._load_cached_summary(partition, method, mask=common_mask)
-                raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
-                aligned[model] = self._align_to_common(raw[model][0], raw[model][1], common_mask)
                 if s is None:
+                    raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
+                    aligned[model] = self._align_to_common(
+                        raw[model][0], raw[model][1], common_mask
+                    )
                     s = self._load_or_compute_summary(
                         aligned[model], common_batch, partition, method, mask=common_mask
                     )
@@ -1368,21 +1340,7 @@ class Evaluator:
             rows.append(self._make_row(label, s, fit_label))
 
         if self.cfg.plot:
-            plot_batch = self._plot_batch(common_batch)
-            del common_batch, full_batch
-            gc.collect()
-            self._log_memory('Released full base batch before plotting partition=%s', partition)
-
-            plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
-            plot_dir.mkdir(parents=True, exist_ok=True)
-            plot_models = [model for model in active if model in aligned and model in summaries]
-            self.plot(
-                [aligned[model] for model in plot_models],
-                [summaries[model] for model in plot_models],
-                [self._plot_label(model) for model in plot_models],
-                plot_batch,
-                plot_dir=plot_dir,
-            )
+            self.plot(partition, summaries, common_batch)
         return rows
 
     def _eval_partition(
@@ -1405,7 +1363,7 @@ class Evaluator:
         dl, full_batch, _ = self._get_partition_data(partition, fits=fits)
 
         # Collect fit-model proposals first. MB can be skipped entirely when its
-        # summary cache is available and no plot/subset proposal is needed.
+        # summary cache is available.
         raw: dict[str, tuple[Proposal, np.ndarray | None]] = {
             model: self._get_proposal_and_mask(model, partition, full_batch, dl)
             for model in active
@@ -1458,29 +1416,8 @@ class Evaluator:
             label = self._display_label(model, partition, multi)
             rows.append(self._make_row(label, s, fit_label))
 
-        # Comparison plot
-        plot_dir = self.plot_dir if partition == 'test' else self.plot_dir / partition
         if self.cfg.plot:
-            for model in active:
-                if model in _MB_MODELS and model not in aligned:
-                    raw[model] = self._get_proposal_and_mask(model, partition, full_batch, dl)
-                    aligned[model] = self._align_to_common(
-                        raw[model][0], raw[model][1], common_mask
-                    )
-            plot_batch = self._plot_batch(common_batch)
-            del common_batch, full_batch
-            gc.collect()
-            self._log_memory('Released full fit batch before plotting partition=%s', partition)
-            plot_models = [model for model in active if model in aligned and model in summaries]
-            plot_dir.mkdir(parents=True, exist_ok=True)
-            self.plot(
-                [aligned[model] for model in plot_models],
-                [summaries[model] for model in plot_models],
-                [self._plot_label(model) for model in plot_models],
-                plot_batch,
-                plot_dir=plot_dir,
-            )
-
+            self.plot(partition, summaries, common_batch)
         return rows
 
     # -------------------------------------------------------------------------
@@ -1495,10 +1432,11 @@ class Evaluator:
         rows: list[dict] = []
         for partition in partitions:
             cached_rows = None
-            if self._table_only_mode():
+            if self.cfg.plot or self._table_only_mode():
                 cached_rows = self._cached_rows_for_partition(partition, models, fit_label, multi)
                 if (
                     cached_rows is None
+                    and self._table_only_mode()
                     and not self._can_fallback_from_table_only(partition, models)
                     and not self._can_light_evaluate_from_table_only(partition, models)
                 ):
@@ -1525,8 +1463,8 @@ def main() -> None:
     except MemoryError:
         logger.exception(
             'Evaluation failed with Python MemoryError [max RSS %.1f MiB]. '
-            'For cached table generation, use --no-plot --save_tables so evaluate.py can avoid '
-            'loading full fit files. For uncached summaries, lower --batch_size, --n_samples, or '
+            'With every summary cached, evaluate.py loads no fit file, so cache the missing ones '
+            'with cache.py. For uncached summaries, lower --batch_size, --n_samples, or '
             '--summary_chunk_size.',
             Evaluator._max_rss_mb(),
         )
@@ -1536,7 +1474,7 @@ def main() -> None:
             logger.exception(
                 'Evaluation failed with RuntimeError out-of-memory [max RSS %.1f MiB]. '
                 'Try --summary_chunk_size 1 for predictive coverage, reduce --batch_size or '
-                '--n_samples, or generate tables from cached summaries with --no-plot.',
+                '--n_samples, or cache the missing fit summaries with cache.py.',
                 Evaluator._max_rss_mb(),
             )
         raise
