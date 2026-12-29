@@ -2,15 +2,16 @@
 experiments/evaluation/agreement_marginals.py - Marginal posterior overlays: MB (IMH-refined) vs NUTS.
 
 For chosen datasets from the pre-generated real-data test batches (outputs/data/
-{size}-{fam}-real/test.npz with the NUTS reference fits in test.nuts2.npz), overlays the marginal posterior
-densities of the IMH-refined MB posterior (purple) and NUTS (golden) for one fixed effect, one
-sigma, one random-effect correlation, and one random effect per dataset (one row each).
+{size}-{fam}-real/test.npz with the NUTS reference fits in test.nuts2.npz), overlays the marginal
+posteriors of the IMH-refined MB posterior and NUTS for one fixed effect, one sigma, one
+random-effect correlation, and one random effect per dataset (one row each), with BayesVet's
+`marginal`.
 
 Within each dataset, the displayed parameter of each type is the one with the smallest
-normalized 1D Wasserstein distance to the NUTS marginal (quantile-matched, scaled by the NUTS
-marginal sd), unless overridden via --ffx_override. Proposals are read from the sample caches
-written by posterior_eval (load_or_sample_mb / load_or_refine), so reruns are cheap; on a cache
-miss, MB sampling and IMH refinement run live.
+Wasserstein-1 distance (W1, in NUTS SDs) to the NUTS marginal, unless overridden via
+--ffx_override. Proposals are read from the sample caches written by posterior_eval
+(load_or_sample_mb / load_or_refine), so reruns are cheap; on a cache miss, MB sampling and IMH
+refinement run live.
 
 The default datasets are the strongest-agreement examples found on the small-*-real test sets
 (NUTS-converged): cane (small-b-real, #67; best correlation agreement) and
@@ -28,12 +29,12 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import seaborn as sns
 from matplotlib import pyplot as plt
-from matplotlib.lines import Line2D
 
+from bayesvet import plotting
+from bayesvet.agreement import w1_distance
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
-from metabeta.utils.evaluation import nuts_converged
+from metabeta.utils.evaluation import nuts_converged, subset_proposal
 from metabeta.utils.fits import REFERENCE_TAG
 from metabeta.utils.posterior_eval import (
     fit2proposal,
@@ -46,8 +47,9 @@ from metabeta.utils.preprocessing import rescale_data
 from metabeta.utils.sampling import set_seed
 from metabeta.utils.device import set_device
 from metabeta.utils.logger import setup_logging
-from metabeta.utils.plot import DPI, niceify
-from metabeta.utils.results import Proposal
+from metabeta.utils.plot import VECTOR_RASTER_DPI
+from metabeta.utils.regularization import corr_to_lower
+from metabeta.utils.results import Proposal, get_corr_rfx_names, get_masks, get_names
 from metabeta.utils.experiments import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR
 
 logger = logging.getLogger(__name__)
@@ -63,16 +65,6 @@ CKPTS = {
 }
 
 FAMILY = {'n': 'normal', 'b': 'bernoulli', 'p': 'poisson'}
-
-COL_MB = '#663399'    # rebeccapurple - metabeta
-COL_NUTS = '#B8860B'  # darkgoldenrod - NUTS
-
-LW = 3.0
-FS_ROW = 26
-FS_LEGEND = 24
-
-# quantile grid for the normalized 1D Wasserstein distance
-QS = np.linspace(0.005, 0.995, 199)
 
 
 # ---------------------------------------------------------------------------
@@ -97,9 +89,6 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--seed',         type=int, default=0)
     parser.add_argument('--prefix',       type=str, default='latest')
     parser.add_argument('--device',       type=str, default='cpu')
-    parser.add_argument('--bw_adjust',    type=float, default=1.5,
-                        help='KDE bandwidth widening; IMH chains repeat draws, which shows up '
-                             'as spurious wiggles at the default bandwidth (default: 1.5)')
     parser.add_argument('--outdir',       type=str, default=str(RESULTS_DIR))
     parser.add_argument('--transparent',  action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument('--verbosity',    type=int, default=1)
@@ -109,14 +98,6 @@ def setup() -> argparse.Namespace:
 
 # ---------------------------------------------------------------------------
 # Proposal loading (cached) and panel selection
-
-
-def w1_normalized(a: np.ndarray, b: np.ndarray) -> float:
-    """Quantile-matched Wasserstein-1 between sample sets, scaled by the sd of b (NUTS)."""
-    s = b.std()
-    if s < 1e-12:
-        return float('nan')
-    return float(np.mean(np.abs(np.quantile(a, QS) - np.quantile(b, QS))) / s)
 
 
 def load_proposals(
@@ -196,72 +177,56 @@ def load_proposals(
     return batch, p_ref, p_nuts, idx_full
 
 
-def corr_samples(p: Proposal, b: int) -> np.ndarray:
-    """Off-diagonal correlation samples for dataset b, shape (S,)."""
-    c = p.corr_rfx[b]
-    c = c.reshape(-1, c.shape[-2], c.shape[-1])
-    return c[:, 1, 0].numpy()
+def class_draws(
+    p: Proposal, batch: dict[str, torch.Tensor], rfx: bool = True
+) -> dict[str, np.ndarray]:
+    """The draws per parameter type as BayesVet takes them: (b, s, p), NaN where a dataset lacks
+    the parameter. The random effects of all groups share the last axis, group by group."""
+    masks = get_masks(batch, p.has_sigma_eps)
+    draws = {'ffx': (p.ffx, masks['ffx']), 'sigma': (p.sigmas, masks['sigmas'])}
+    if p.q >= 2:
+        pairs = masks['sigma_rfx'][:, :, None] & masks['sigma_rfx'][:, None, :]
+        draws['corr'] = (corr_to_lower(p.corr_rfx), corr_to_lower(pairs))
+    if rfx:
+        draws['rfx'] = (p.rfx.transpose(1, 2).flatten(2), masks['rfx'].flatten(1))
+    return {
+        key: x.masked_fill(~mask[:, None, :], float('nan')).double().numpy()
+        for key, (x, mask) in draws.items()
+    }
 
 
-def pick_panels(
+def pick_parameters(
     p_mb: Proposal,
     p_nuts: Proposal,
     batch: dict[str, torch.Tensor],
     b: int,
     ffx_override: int | None = None,
-) -> list[tuple[str, np.ndarray, np.ndarray, float]]:
-    """Best-agreeing (min normalized W1) parameter of each type for dataset b.
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Best-agreeing (min W1) fixed effect, sigma, correlation and random effect of dataset b.
 
-    Returns [(panel_title, mb_samples, nuts_samples, w1), ...] for a fixed effect, a sigma,
-    the correlation, and a random effect. Requires q = 2 (correlation parameter present).
+    Returns their names and their MB and NUTS draws, (s, 4) each.
     """
-    d_act = int(batch['mask_d'][b].sum())
-    q_act = int(batch['mask_q'][b].sum())
-    if q_act != 2:
-        raise ValueError(f'dataset {b} has q={q_act}; the correlation panel needs q=2')
+    if batch['mask_q'][b].sum() < 2:
+        raise ValueError(f'dataset {b} has no correlation, which needs q >= 2')
+    one = np.arange(len(batch['mask_q'])) == b
+    data = subset_batch(batch, one)
+    mb, nuts = (class_draws(subset_proposal(p, one), data) for p in (p_mb, p_nuts))
 
-    def panel(name: str, mb_s: np.ndarray, nuts_s: np.ndarray) -> tuple:
-        return (name, mb_s, nuts_s, w1_normalized(mb_s, nuts_s))
-
-    # fixed effect
-    ffx = [
-        panel(rf'$\beta_{{{j}}}$', p_mb.ffx[b, :, j].numpy(), p_nuts.ffx[b, :, j].numpy())
-        for j in range(d_act)
-    ]
-    best_ffx = ffx[ffx_override] if ffx_override is not None else min(ffx, key=lambda p: p[3])
-
-    # sigma (random-effect sds + residual sd if present)
-    sigmas = [
-        panel(
-            rf'$\sigma_{{{j}}}$',
-            p_mb.sigma_rfx[b, :, j].numpy(),
-            p_nuts.sigma_rfx[b, :, j].numpy(),
-        )
-        for j in range(q_act)
-    ]
-    if p_mb.has_sigma_eps and p_nuts.has_sigma_eps:
-        sigmas.append(
-            panel(r'$\sigma_\epsilon$', p_mb.sigma_eps[b].numpy(), p_nuts.sigma_eps[b].numpy())
-        )
-    best_sigma = min(sigmas, key=lambda p: p[3])
-
-    # correlation
-    corr = panel(r'$\rho_{10}$', corr_samples(p_mb, b), corr_samples(p_nuts, b))
-
-    # random effect
-    group_mask = batch['mask_n'][b].any(-1).numpy().astype(bool)
-    rfx = [
-        panel(
-            rf'$\alpha_{{{j}}}^{{({k})}}$',
-            p_mb.rfx[b, k, :, j].numpy(),
-            p_nuts.rfx[b, k, :, j].numpy(),
-        )
-        for k in np.flatnonzero(group_mask)
-        for j in range(q_act)
-    ]
-    best_rfx = min(rfx, key=lambda p: p[3])
-
-    return [best_ffx, best_sigma, corr, best_rfx]
+    m, q = data['mask_mq'].shape[1:]
+    names = {
+        'ffx': get_names('ffx', p_mb.d),
+        'sigma': get_names('sigmas', q, p_mb.has_sigma_eps),
+        'corr': get_corr_rfx_names(q),
+        'rfx': [rf'$\alpha_{{{j}}}^{{({k})}}$' for k in range(m) for j in range(q)],
+    }
+    best = {key: int(np.nanargmin(w1_distance(mb[key], nuts[key])[0])) for key in names}
+    if ffx_override is not None:
+        best['ffx'] = ffx_override
+    return (
+        [names[key][j] for key, j in best.items()],
+        np.stack([mb[key][0, :, j] for key, j in best.items()], axis=1),
+        np.stack([nuts[key][0, :, j] for key, j in best.items()], axis=1),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -274,14 +239,9 @@ def plot_agreement(
     cfg: argparse.Namespace,
     outdir: Path,
 ) -> None:
-    sns.set_style('white')
-    nrows, ncols = len(chosen), 4
-    fig, axs = plt.subplots(
-        nrows, ncols, figsize=(5.2 * ncols, 4.0 * nrows), dpi=DPI, squeeze=False
-    )
-
     cache: dict[str, tuple] = {}
-    for i, (data_id, idx) in enumerate(chosen):
+    labels, picked = [], []
+    for data_id, idx in chosen:
         if data_id not in cache:
             cache[data_id] = load_proposals(
                 data_id,
@@ -297,73 +257,30 @@ def plot_agreement(
             raise ValueError(f'{data_id} #{idx} is not in the NUTS-converged subset')
         b = int(conv_pos[0])
 
-        panels = pick_panels(p_mb, p_nuts, batch, b, ffx_overrides.get((data_id, idx)))
         with np.load(DATA_DIR / data_id / 'test.npz', allow_pickle=True) as raw:
             src = str(np.asarray(raw['source'][idx]).item()).split('__')[0]
-        family = FAMILY[data_id.split('-')[1]]
-        logger.info(
-            '%s #%d (%s, %s): %s',
-            data_id,
-            idx,
-            src,
-            family,
-            '  '.join(f'{name} w1={v:.3f}' for name, _, _, v in panels),
-        )
+        labels.append(f"{src}\n({FAMILY[data_id.split('-')[1]]}, #{idx})")
+        picked.append(pick_parameters(p_mb, p_nuts, batch, b, ffx_overrides.get((data_id, idx))))
 
-        for j, (name, mb_s, nuts_s, _) in enumerate(panels):
-            ax = axs[i, j]
-            sns.kdeplot(
-                nuts_s,
-                ax=ax,
-                color=COL_NUTS,
-                fill=True,
-                alpha=0.35,
-                linewidth=LW,
-                cut=3,
-                bw_adjust=cfg.bw_adjust,
-            )
-            sns.kdeplot(
-                mb_s,
-                ax=ax,
-                color=COL_MB,
-                fill=True,
-                alpha=0.35,
-                linewidth=LW,
-                cut=3,
-                bw_adjust=cfg.bw_adjust,
-            )
-            info = {
-                'title': name,
-                'show_legend': False,
-                'despine': True,
-                'ylabel': f'{src}\n({family}, #{idx})' if j == 0 else None,
-                'ylabel_fs': FS_ROW,
-                'grid_alpha': 1.0,  # sentinel: skip niceify's grid
-            }
-            niceify(ax, info)
-            ax.grid(False)
-            if j > 0:
-                ax.set_ylabel('')
-            ax.set_yticks([])
-            ax.spines['left'].set_visible(False)
+    fig, axs = plotting.comparison(labels, [''] * 4)
+    title_size = axs[0, 0].title.get_fontsize()
+    for row, (names, mb, nuts) in zip(axs, picked):
+        plotting.marginal(row, mb, nuts)
+        for ax, name in zip(row, names):
+            ax.set_title(name, fontsize=title_size)
+    plotting.legend(fig, position='right')
+    for text, label in zip(fig.legends[0].get_texts(), ('MB', 'NUTS'), strict=True):
+        text.set_text(label)  # BayesVet names them Candidate and Reference
 
-    # same right-legend styling as plot_comparison (used by evaluate.py): opaque dot proxies
-    handles = [
-        Line2D([], [], marker='o', linestyle='', markersize=10, color=COL_MB, label='MB'),
-        Line2D([], [], marker='o', linestyle='', markersize=10, color=COL_NUTS, label='NUTS'),
-    ]
-    fig.legend(
-        handles=handles,
-        loc='center left',
-        bbox_to_anchor=(0.995, 0.5),
-        fontsize=FS_LEGEND,
-        markerscale=2.5,
+    out = outdir / 'agreement_marginals.pdf'
+    fig.savefig(
+        out,
+        bbox_inches='tight',
+        pad_inches=0.15,
+        dpi=VECTOR_RASTER_DPI,
+        transparent=cfg.transparent,
     )
-    fig.tight_layout(rect=(0, 0, 0.99, 1), h_pad=2.5)
-    for ending in ('png', 'pdf'):
-        out = outdir / f'agreement_marginals.{ending}'
-        fig.savefig(out, bbox_inches='tight', pad_inches=0.15, transparent=cfg.transparent)
-        logger.info('Saved plot to %s', out)
+    logger.info('Saved plot to %s', out)
     plt.close(fig)
 
 
