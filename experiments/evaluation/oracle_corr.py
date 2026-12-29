@@ -39,17 +39,17 @@ from oracle_posterior import (
     load_regime_batch,
     method_fit_batch,
 )
+from bayesvet import plotting
 from metabeta.evaluation import scores
 from metabeta.evaluation.point import get_point_estimates
 from metabeta.evaluation.summary import EST_TYPE
-from metabeta.plotting.recovery import _plot_recovery
 from metabeta.utils.dataloader import subset_batch
 from metabeta.utils.device import set_device
 from metabeta.utils.evaluation import reference_converged, simulator_clipped, subset_proposal
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR
 from metabeta.utils.fits import fit_path
 from metabeta.utils.logger import setup_logging
-from metabeta.utils.plot import DPI, legend_proxy, param_colors, save_plot
+from metabeta.utils.plot import param_colors, save_plot
 from metabeta.utils.posterior_eval import (
     SUPPORTED_METHODS,
     fit2proposal,
@@ -61,7 +61,6 @@ from metabeta.utils.posterior_eval import (
     valid_methods,
 )
 from metabeta.utils.preprocessing import rescale_data
-from metabeta.utils.regularization import corr_to_lower
 from metabeta.utils.results import Proposal, get_corr_rfx_names
 from metabeta.utils.sampling import set_seed
 
@@ -140,21 +139,20 @@ def corr_metrics(proposal: Proposal, batch: dict[str, torch.Tensor]) -> dict[str
     if 'corr_rfx' not in est:
         raise ValueError('proposal carries no correlation samples')
     ranks = {'corr_rfx': scores.ranks(proposal, batch)['corr_rfx']}
-    pooled = scores.parameter_scores(ranks, est, scores.truths(batch))
+    truth = scores.truths(batch)
+    pooled = scores.parameter_scores(ranks, est, truth)
     nrmse, corr = pooled['nrmse']['corr_rfx'], pooled['corr']['corr_rfx']
     ece, eace = pooled['ece']['corr_rfx'], pooled['eace']['corr_rfx']
 
-    pair_mask = corr_pair_mask(batch)
-    active = pair_mask.any(0)
+    active = corr_pair_mask(batch).any(0)
     return {
         'r': torch.as_tensor(corr)[active].float(),
         'NRMSE': nrmse[active].float(),
         'ECE': ece[active].float(),
         'EACE': eace[active].float(),
-        # for the recovery scatter
-        'targets': corr_to_lower(batch['corr_rfx']),
+        # for the recovery scatter, the targets NaN where a pair is inactive
+        'targets': truth['corr_rfx'],
         'estimates': est['corr_rfx'],
-        'pair_mask': pair_mask,
     }
 
 
@@ -366,47 +364,22 @@ def resolve_plot_rows(rows: list[dict], wanted: list[str]) -> list[tuple[str, di
     return out
 
 
-def plot_corr_recovery(rows: list[dict], q: int, outdir: Path, run_name: str) -> Path:
+def plot_corr_recovery(rows: list[tuple[str, dict]], q: int, outdir: Path, run_name: str) -> Path:
     """One recovery scatter per method, correlation pairs only."""
-    n = len(rows)
-    fig, axs = plt.subplots(1, n, figsize=(6 * n, 6), dpi=DPI, squeeze=False)
+    fig, axs = plotting.comparison([''], [title for title, _ in rows])
     names = get_corr_rfx_names(q)
-    for k, (ax, (title, row)) in enumerate(zip(axs[0], rows)):
-        m = row['plot']
-        _plot_recovery(
+    for ax, (_, row) in zip(axs[0], rows):
+        plotting.recovery_from_scores(
             ax,
-            targets=m['targets'].numpy(),
-            estimates=m['estimates'].numpy(),
-            mask=m['pair_mask'].numpy(),
-            stats={'r': row['r'][0], 'NRMSE': row['NRMSE'][0]},
-            names=names,
-            colors=param_colors(names),
-            title=title,
-            ylabel='Estimate' if k == 0 else '',
-            upper=True,
-            lower=True,
-            show_legend=False,
+            row['plot']['estimates'].numpy(),
+            row['plot']['targets'].numpy(),
+            names,
+            param_colors(names),
+            annotations={'r': row['r'][0], 'NRMSE': row['NRMSE'][0]},
+            corner='lower right',
         )
-        ax.set_box_aspect(1)
-    # up to q(q-1)/2 pairs: one shared legend strip below the panels instead of a box that
-    # would cover the first panel's data
-    handles, labels = axs[0, 0].get_legend_handles_labels()
-    proxies = [legend_proxy(h, lbl) for h, lbl in zip(handles, labels)]
-    fig.legend(
-        proxies,
-        labels,
-        loc='lower center',
-        ncol=len(labels),
-        fontsize=20,
-        markerscale=1.5,
-        frameon=False,
-        handletextpad=0.2,
-        columnspacing=1.2,
-        bbox_to_anchor=(0.5, 0.0),
-    )
-    fig.tight_layout(rect=(0, 0.14, 1, 1))
+    plotting.legend(fig)
     path = save_plot(outdir, f'oracle_corr_{run_name}', ending='pdf')
-    save_plot(outdir, f'oracle_corr_{run_name}', ending='png')
     plt.close(fig)
     logger.info('Saved figure -> %s', path)
     return path
