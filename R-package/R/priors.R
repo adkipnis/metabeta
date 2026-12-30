@@ -307,18 +307,23 @@ prior_summary.metabetafit <- function(object, all = TRUE, ...) {
   if (all) object$prior else object$prior[nzchar(object$prior$prior), ]
 }
 
-# The prior of every parameter, from Python's prior table (MetaBeta.prior_table), as brms lists
-# it: one row per class, group and coefficient, the user's statements marked as in brms.
-# Column `at` states where Python's prior applies at the predictors' means, not at 0.
+# The prior of every parameter, from Python's prior table (MetaBeta.prior_table).
 prior_table <- function(model, user_prior = NULL) {
   table <- tryCatch(
     python_prior_table(model$data, model$python_formula, model$priors, model$likelihood),
     error = explain_python_error
   )
+  brms_prior_table(table, model, user_prior)
+}
+
+# Python's prior table as brms lists it: one row per class, group and coefficient, the user's
+# statements marked as in brms. Column `at` states where Python's prior applies at the predictors'
+# means, not at 0.
+brms_prior_table <- function(table, model, user_prior) {
   g <- model$group
   n <- function(x) signif(x, 4)
   row <- function(prior, class, coef = "", group = "", lb = "", at = "") {
-    data.frame(prior = prior, class = class, coef = coef, group = group, lb = lb, ub = "", source = "default", at = at)
+    c(prior = prior, class = class, coef = coef, group = group, lb = lb, ub = "", source = "default", at = at)
   }
   rows <- list(row("", "sd", lb = "0"), row("", "sd", group = g, lb = "0"))
   for (i in seq_len(nrow(table))) {
@@ -340,13 +345,13 @@ prior_table <- function(model, user_prior = NULL) {
       list(row(prior, "sd", brms_coef(substring(p, 3), model$categorical), g, lb = "0", at = r$at))
     } else if (startsWith(p, "Corr(")) {
       # one LKJ prior on all correlations
-      if (!any(vapply(rows, function(x) x$class == "cor", TRUE))) list(row(prior, "cor", at = r$at), row(prior, "cor", group = g, at = r$at))
+      if (!any(vapply(rows, function(x) x[["class"]] == "cor", TRUE))) list(row(prior, "cor", at = r$at), row(prior, "cor", group = g, at = r$at))
     } else {
       list(row(prior, "b", brms_coef(p, model$categorical), at = r$at))
     })
   }
-  if (any(vapply(rows, function(x) x$class == "b", TRUE))) rows <- c(list(row("", "b")), rows)
-  out <- do.call(rbind, rows)
+  if (any(vapply(rows, function(x) x[["class"]] == "b", TRUE))) rows <- c(list(row("", "b")), rows)
+  out <- as.data.frame(do.call(rbind, rows))
   out <- out[order(tolower(out$class), nzchar(out$group), nzchar(out$coef), seq_len(nrow(out))), ]
   new_brmsprior(mark_user_priors(out, user_prior))
 }
