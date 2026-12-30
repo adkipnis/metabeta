@@ -3,9 +3,6 @@ import re
 import numpy as np
 from matplotlib import pyplot as plt
 from matplotlib import colors as mcolors
-from matplotlib.axes import Axes
-from matplotlib.collections import PathCollection
-from matplotlib.lines import Line2D
 
 DPI = 300
 
@@ -16,8 +13,8 @@ VECTOR_RASTER_DPI = 100
 
 # tab20's ordering kept verbatim, then extended: tab20 stops at 20 but the largest models label 27
 # series, so it used to wrap and repeat colours. Additions sit at tab20's pastel lightness (L* 78)
-# so none reads darker than its neighbours. Used by warmfit and as a fallback; parameter panels use
-# param_colors below.
+# so none reads darker than its neighbours. Used by the experiments' figures and as a fallback;
+# parameter panels use param_colors below.
 PALETTE = [
     '#1f77b4',
     '#ff7f0e',
@@ -184,135 +181,6 @@ def param_color(name: str, fallback: int = 0) -> str:
 def param_colors(names: list[str]) -> list[str]:
     """Colours for a list of parameter names, in order."""
     return [param_color(name, fallback=i) for i, name in enumerate(names)]
-
-
-# fallback marker size (points) when a handle carries no size of its own
-_PROXY_MS = 10.0
-
-
-def legend_proxy(handle, label: str):
-    """Opaque stand-in for a plotted artist, or the artist itself if not applicable.
-
-    Series are drawn translucent, and the legend inherits that alpha and washes the swatch out.
-    ``fill_between`` bands pass through untouched: their translucency is meaningful.
-    """
-    if not isinstance(handle, (PathCollection, Line2D)):
-        return handle
-
-    if isinstance(handle, PathCollection):
-        face = np.asarray(handle.get_facecolor())
-        color = tuple(face[0][:3]) if face.size else (0.0, 0.0, 0.0)
-        sizes = np.asarray(handle.get_sizes())
-        # scatter sizes are areas in pt^2; Line2D markersize is a diameter in pt
-        ms = float(np.sqrt(sizes[0])) if sizes.size else _PROXY_MS
-    else:
-        color = mcolors.to_rgb(handle.get_color())
-        ms = (
-            float(handle.get_markersize())
-            if handle.get_marker() not in (None, 'None')
-            else _PROXY_MS
-        )
-
-    return Line2D([], [], marker='o', linestyle='', markersize=ms, color=color, label=label)
-
-
-INFO = {
-    'show_title': True,
-    'title_fs': 33,
-    'title_pad': 15,
-    'ticks_ls': 20,
-    'xlabel_fs': 33,
-    'xlabel_pad': 10,
-    'show_y': True,
-    'ylabel_fs': 33,
-    'ylabel_pad': 10,
-    'despine': False,
-    'show_legend': True,
-    'legend_fs': 24,
-    'legend_ms': 2.5,
-    'legend_loc': 'upper left',
-    'stats': None,  # dict[str, float]
-    'stats_suffix': '',
-    'stats_fs': 22,
-    'stats_loc_x': 0.69,
-    'stats_loc_y': 0.05,
-    'grid_alpha': 0.8,
-}
-
-
-def niceify(ax: Axes, info: dict[str, float | str | int]) -> None:
-    info = INFO | info
-
-    # ticks
-    if ticks_ls := info['ticks_ls']:
-        ax.tick_params(axis='both', labelsize=ticks_ls)
-    else:
-        ax.tick_params(axis='x', labelcolor='w', size=1)
-        ax.tick_params(axis='y', labelcolor='w', size=1)
-
-    # grid
-    grid_alpha = info['grid_alpha']
-    if grid_alpha != 1.0:
-        ax.grid(True, alpha=grid_alpha)
-
-    # title
-    if info['show_title'] and info.get('title') is not None:
-        title = str(info['title'])
-        fs = int(info['title_fs'])
-        pad = int(info['title_pad'])
-        ax.set_title(title, fontsize=fs, pad=pad)
-
-    # x label
-    if info.get('xlabel') is not None:
-        label = str(info['xlabel'])
-        fs = int(info['xlabel_fs'])
-        pad = int(info['xlabel_pad'])
-        ax.set_xlabel(label, fontsize=fs, labelpad=pad)
-
-    # y label
-    if info['show_y'] and info.get('ylabel') is not None:
-        label = str(info['ylabel'])
-        fs = int(info['ylabel_fs'])
-        pad = int(info['ylabel_pad'])
-        ax.set_ylabel(label, fontsize=fs, labelpad=pad)
-
-    # despine
-    if info['despine']:
-        ax.spines['right'].set_visible(False)
-        ax.spines['top'].set_visible(False)
-
-    # legend
-    if info['show_legend']:
-        fs = info['legend_fs']
-        ms = info['legend_ms']
-        loc = info['legend_loc']
-        handles, labels = ax.get_legend_handles_labels()
-        proxies = [legend_proxy(handle, label) for handle, label in zip(handles, labels)]
-        ax.legend(proxies, labels, fontsize=fs, markerscale=ms, loc=loc)
-
-    # stats
-    if (stats := info['stats']) is not None:
-        suffix = info['stats_suffix']
-        txt = [f'{k} = {v:.3f}{suffix}' for k, v in stats.items()]  # type: ignore
-        fs = int(info['stats_fs'])
-        x_loc = float(info['stats_loc_x'])
-        y_loc = float(info['stats_loc_y'])
-        bbox = dict(
-            boxstyle='round',
-            facecolor=(1, 1, 1, 0.7),
-            edgecolor=(0, 0, 0, 0.15),
-        )
-        ax.text(
-            x_loc,
-            y_loc,
-            '\n'.join(txt),
-            transform=ax.transAxes,
-            ha='center',
-            ma='center',
-            va='bottom',
-            fontsize=fs,
-            bbox=bbox,
-        )
 
 
 def save_plot(
