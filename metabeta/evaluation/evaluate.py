@@ -351,16 +351,6 @@ class Evaluator:
         )
         return dl, data_path
 
-    def _ensure_dataloader(self, partition: str) -> None:
-        if partition == 'valid' and self.dl_valid is None:
-            self.dl_valid, self.data_path_valid = self._get_data_loader(
-                'valid', batch_size=self.cfg.batch_size
-            )
-        elif partition == 'test' and self.dl_test is None:
-            self.dl_test, self.data_path_test = self._get_data_loader(
-                'test', batch_size=self.cfg.batch_size
-            )
-
     def _set_dataloader(
         self,
         partition: str,

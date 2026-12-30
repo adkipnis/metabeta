@@ -23,14 +23,6 @@ def experiment_results_path(*parts: str) -> Path:
     return RESULTS_DIR.joinpath(*parts)
 
 
-def evaluation_config_path(name: str | Path) -> Path:
-    """Return an evaluation config path from either a name or explicit path."""
-    path = Path(name)
-    if path.suffix:
-        return path
-    return EVALUATION_CONFIG_DIR / f'{path.name}.yaml'
-
-
 def data_dir(data_id: str) -> Path:
     """Return the output directory for a generated dataset id."""
     return DATA_DIR / data_id

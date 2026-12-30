@@ -283,12 +283,6 @@ class WarmNuts:
 
         return iv
 
-    def _init_vals(self, proposal: Proposal, b_idx: int) -> list[dict]:
-        """Select n_chains diverse start points from proposal and back-transform."""
-        sg, sl, corr_b = self._prep(proposal, b_idx)
-        indices = self._select_indices(proposal, b_idx, sg)
-        return [self._iv_from_sample(sg, sl, corr_b, i) for i in indices]
-
     # ------------------------------------------------------------------
     # Mass-matrix warm start
     # ------------------------------------------------------------------
