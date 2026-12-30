@@ -103,7 +103,7 @@ lists the supported models, how they map onto brms and what to watch.
 
 ## How MetaBeta was built
 
-<img src="https://raw.githubusercontent.com/adkipnis/metabeta/main/assets/overview.svg" width="100%" alt="Top: training datasets are simulated from priors over the fixed effects, the random-effect SDs and their correlations. Bottom: summary networks condense each group, then all groups; flows map the summary and the prior to posterior draws.">
+<img src="https://raw.githubusercontent.com/adkipnis/metabeta/main/assets/overview.png" width="100%" alt="Top: training datasets are simulated from priors over the fixed effects, the random-effect SDs and their correlations. Bottom: summary networks condense each group, then all groups; flows map the summary and the prior to posterior draws.">
 
 **Simulation** (figure, top)
 
