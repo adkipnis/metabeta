@@ -35,7 +35,7 @@ Suggests:
     emmeans,
     lme4,
     testthat (>= 3.0.0)
-SystemRequirements: Python (>= 3.12) with the 'metabeta' package (>= 0.10.0);
+SystemRequirements: Python (>= 3.12) with the 'metabeta' package (>= 0.11.1);
     provisioned automatically by 'reticulate' on first use. The pretrained
     networks it downloads are licensed CC BY-NC-SA 4.0 (non-commercial use).
 Config/testthat/edition: 3
