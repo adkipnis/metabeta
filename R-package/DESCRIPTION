@@ -1,7 +1,7 @@
 Package: metabeta
 Type: Package
 Title: Amortized Bayesian Mixed Models with a 'brms' Interface
-Version: 0.10.1
+Version: 0.10.2
 Authors@R: c(
     person("Alex", "Kipnis", email = "adkipnis@mailbox.org", role = c("aut", "cre")),
     person("Marcel", "Binz", email = "marcel.binz@tuebingen.mpg.de", role = "aut"))

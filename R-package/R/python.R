@@ -100,11 +100,19 @@ import_api <- function() {
 import_installed <- function(module) {
   helper <- reticulate::py_run_string(local = TRUE, convert = FALSE, "
 def import_installed(name):
-    import importlib, importlib.metadata, os, sys
+    import importlib, importlib.metadata, importlib.util, os, sys
     here = os.path.normcase(os.path.abspath(os.getcwd()))
     saved = list(sys.path)
     sys.path[:] = [p for p in saved if os.path.normcase(os.path.abspath(p or '.')) != here]
     try:
+        # On Linux, R's BLAS sits in the global symbol scope, so torch's batched GEMM
+        # (cblas_sgemm_batch) would bind to it, which crashes with OpenBLAS (#100). Loaded
+        # with RTLD_DEEPBIND, libtorch_cpu binds its own MKL symbols first.
+        spec = importlib.util.find_spec('torch')
+        if sys.platform.startswith('linux') and 'torch' not in sys.modules and spec:
+            import ctypes
+            lib = os.path.join(os.path.dirname(spec.origin), 'lib', 'libtorch_cpu.so')
+            ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
         importlib.import_module(name)
         return importlib.metadata.version('metabeta')
     finally:
