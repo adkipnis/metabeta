@@ -13,7 +13,6 @@ RESULTS_DIR = EXPERIMENTS_DIR / 'results'
 OUTPUTS_DIR = METABETA_DIR / 'outputs'
 DATA_DIR = OUTPUTS_DIR / 'data'
 PREPROCESSED_DATA_DIR = METABETA_DIR / 'datasets' / 'preprocessed'
-EVALUATION_CONFIG_DIR = METABETA_DIR / 'evaluation' / 'configs'
 MODEL_CONFIG_DIR = METABETA_DIR / 'configs' / 'models'
 CHECKPOINT_DIR = OUTPUTS_DIR / 'checkpoints'
 
