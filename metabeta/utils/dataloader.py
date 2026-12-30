@@ -478,19 +478,24 @@ def chunk_rows(
     draws: int,
     max_rows: int,
     max_elements: int = CHUNK_ELEMENTS,
+    max_padding: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Consecutive chunks [start, end) over rows of ``m`` groups and ``n`` observations in the
     largest group (``row_sizes``), each of at most ``max_rows`` rows whose padded
-    rows × m × n × ``draws`` tensor, at the chunk's own padding, holds at most ``max_elements``.
+    rows × m × n × ``draws`` tensor, at the chunk's own padding, holds at most ``max_elements``,
+    of which at most the share ``max_padding`` pads rows to the chunk's largest m and n.
     A row alone over the budget is a chunk of its own."""
     chunks: list[tuple[int, int]] = []
-    start, m_pad, n_pad = 0, 0, 0
+    start, m_pad, n_pad, filled = 0, 0, 0, 0
     for row, (m_i, n_i) in enumerate(zip(m.tolist(), n.tolist())):
-        m_pad, n_pad = max(m_pad, m_i), max(n_pad, n_i)
+        m_pad, n_pad, filled = max(m_pad, m_i), max(n_pad, n_i), filled + m_i * n_i
         rows = row - start + 1
-        if row > start and (rows > max_rows or rows * m_pad * n_pad * draws > max_elements):
+        padded = rows * m_pad * n_pad
+        if row > start and (
+            rows > max_rows or padded * draws > max_elements or 1 - filled / padded > max_padding
+        ):
             chunks.append((start, row))
-            start, m_pad, n_pad = row, m_i, n_i
+            start, m_pad, n_pad, filled = row, m_i, n_i, m_i * n_i
     if len(m):
         chunks.append((start, len(m)))
     return chunks
