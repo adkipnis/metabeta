@@ -28,7 +28,9 @@ with \code{\link[=bayes_factor]{bayes_factor()}} and \code{\link[=post_prob]{pos
 A model fitted with \code{save_pars = save_pars(all = TRUE)} computed the estimate
 during the fit. Otherwise the fit is repeated with its seed, which reproduces
 its draws, and the estimate is computed on the way; this takes about as long as
-the fit. \code{add_criterion(fit, "marglik")} stores the result.
+the fit. \code{add_criterion(fit, "marglik")} stores the result. A fit of
+\code{\link[=brm_multiple]{brm_multiple()}} is then fitted alone, since its marginal likelihood does not
+depend on the rest of the list.
 
 The estimate is unreliable when a few draws carry most of the importance
 weight, in the evidence pass or among the network's proposals. The larger of

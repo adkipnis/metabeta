@@ -37,12 +37,20 @@
 #' With `algorithm = "sampling"` (the default), the network's posterior is the
 #' proposal of independence Metropolis-Hastings chains that target the exact
 #' posterior, so `Rhat` and the effective sample sizes are genuine MCMC
-#' diagnostics. A low acceptance rate is reported as a warning.
+#' diagnostics. A low acceptance rate is reported as a warning. Importance sampling
+#' is the alternative (`control = list(refine = "is")`).
+#'
+#' @section Many fits:
+#' [brm_multiple()] fits a list of datasets, priors or formulas. Lists of datasets
+#' and priors run in one batched call, which is several times faster than a loop on
+#' a GPU, and [flagged()] finds the fits to redo.
 #'
 #' @section Differences to brms:
 #' * Stan tuning arguments (`cores`, `backend`, `init`, entries of `control`
-#'   other than `random_walk`, ...) are ignored. Functions that need Stan, and brms functions for features metabeta
-#'   cannot fit, raise an error that says so.
+#'   other than `refine` and `random_walk`, ...) are ignored. Functions that need
+#'   Stan, and brms functions for features metabeta cannot fit, raise an error that
+#'   says so.
+#' * [brm_multiple()] returns a list of fits and does not pool them.
 #' * The draws contain neither `lprior` nor `lp__`, and `sample_prior = "only"`
 #'   raises an error.
 #' * Fitted models have class `c("metabetafit", "brmsfit")`, so packages that use
@@ -51,9 +59,12 @@
 #'   alongside it.
 #'
 #' @section Options:
-#' * `metabeta.device`: torch device of the network, `"cpu"` (default) or e.g. `"cuda"`.
+#' * `metabeta.device`: torch device of the network, `"cpu"` (default) or e.g.
+#'   `"cuda"`. It also picks the PyTorch build that \pkg{reticulate} installs, so
+#'   set it before the first fit of a session. A value of the environment variable
+#'   `UV_TORCH_BACKEND` set by you wins.
 #' * `metabeta.python_requirement`: Python requirement installed by reticulate
-#'   (default `"metabeta>=0.10.0"`); set it before `library(metabeta)`.
+#'   (default `"metabeta>=0.11.1"`); set it before `library(metabeta)`.
 #' * `metabeta.verbose`: show checkpoint download progress.
 #' * `metabeta.random_walk`: the default of `control = list(random_walk = ...)` in
 #'   [brm()] (default `FALSE`).

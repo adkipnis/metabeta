@@ -362,7 +362,9 @@ as.brmsprior <- function(x) new_brmsprior(x)
 #'
 #' `save_pars()`, `threading()` and `opencl()` create the settings objects of
 #' \pkg{brms}; metabeta stores all draws and does not run Stan, so they have no
-#' effect. Use `options(metabeta.device = "cuda")` to run the network on a GPU.
+#' effect, but `save_pars(all = TRUE)` computes the marginal likelihood during the
+#' fit (see [brm()]). Use `options(metabeta.device = "cuda")` to run the network on
+#' a GPU.
 #'
 #' @param group,latent,all,manual,threads,grainsize,static,force,ids See \pkg{brms}.
 #' @return A settings object.

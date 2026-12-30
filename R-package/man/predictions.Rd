@@ -186,5 +186,8 @@ As in \pkg{brms}: \code{posterior_predict()} draws new responses,
 predictor and \code{log_lik()} the pointwise log-likelihood, each as a draws x
 observations matrix. \code{predict()}, \code{fitted()} and \code{residuals()} summarize them
 per observation. metabeta's Python package computes them from the fit, so a
-fit read back by \code{\link[=readRDS]{readRDS()}} refits with its seed on its first prediction.
+fit read back by \code{\link[=readRDS]{readRDS()}} refits with its seed on its first prediction. This
+raises an error for a fit of a list of datasets or priors by \code{\link[=brm_multiple]{brm_multiple()}},
+whose seed only reproduces the whole list; refit it with
+\link[=update.metabetafit]{update()}.
 }

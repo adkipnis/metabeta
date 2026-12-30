@@ -21,5 +21,7 @@ A settings object.
 \description{
 \code{save_pars()}, \code{threading()} and \code{opencl()} create the settings objects of
 \pkg{brms}; metabeta stores all draws and does not run Stan, so they have no
-effect. Use \code{options(metabeta.device = "cuda")} to run the network on a GPU.
+effect, but \code{save_pars(all = TRUE)} computes the marginal likelihood during the
+fit (see \code{\link[=brm]{brm()}}). Use \code{options(metabeta.device = "cuda")} to run the network on
+a GPU.
 }

@@ -89,7 +89,10 @@ summarise_predictions <- function(draws, summary, probs, robust) {
 #' predictor and `log_lik()` the pointwise log-likelihood, each as a draws x
 #' observations matrix. `predict()`, `fitted()` and `residuals()` summarize them
 #' per observation. metabeta's Python package computes them from the fit, so a
-#' fit read back by [readRDS()] refits with its seed on its first prediction.
+#' fit read back by [readRDS()] refits with its seed on its first prediction. This
+#' raises an error for a fit of a list of datasets or priors by [brm_multiple()],
+#' whose seed only reproduces the whole list; refit it with
+#' [update()][update.metabetafit].
 #'
 #' @param object A fitted model.
 #' @param newdata Data to predict for; by default the data of the fit.
