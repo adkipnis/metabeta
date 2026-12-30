@@ -406,7 +406,7 @@ def compute_quality(
         'nrmse': _mean_active(summary.nrmse, active_d, active_q, has_eps),
         'eace': _mean_active(summary.eace, active_d, active_q, has_eps),
         'loo_nll': summary.mloonll if summary.loo_nll is not None else float('nan'),
-        'loo_k': summary.mloo_k if summary.loo_pareto_k is not None else float('nan'),
+        'loo_k': summary.mloo_k_share if summary.loo_k_share is not None else float('nan'),
     }
 
 
@@ -426,7 +426,7 @@ def print_quality_table(quality: dict[str, dict[str, float]], active_conds: list
                 f'{q["loo_k"]:.3f}' if np.isfinite(q['loo_k']) else '-',
             ]
         )
-    headers = ['Condition', 'r ↑', 'NRMSE ↓', 'EACE ↓', 'LOO-NLL ↓', 'LOO k']
+    headers = ['Condition', 'r ↑', 'NRMSE ↓', 'EACE ↓', 'LOO-NLL ↓', 'LOO k̂ > 0.7']
     print(tabulate(rows, headers=headers, tablefmt='simple'))
     return tabulate(rows, headers=headers, tablefmt='pipe')
 
@@ -551,22 +551,14 @@ def print_analysis(results: list[dict], active_conds: list[str]) -> str | None:
 
 
 def _import_cold_std(data_path: Path, fits_dir: Path, n: int, refit: bool = False) -> list[dict]:
-    """Load NUTS fits from test.nuts.npz, cache ALL datasets as cold_std, return first n.
-
-    All datasets are cached (free - no NUTS re-running) so plotting scripts see the
-    full distribution. Only the first n results are returned for quality comparison
-    against warm conditions.
-    """
+    """Load the first n NUTS fits from test.nuts.npz and cache them as cold_std."""
     with np.load(data_path, allow_pickle=True) as f:
         raw = dict(f)
     raw.update(load_fits(data_path, 'nuts'))
-    n_total = len(raw['d'])
 
     results = []
-    for i in range(n_total):
+    for i in range(n):
         path = cache_path(fits_dir, 'cold_std', i)
-        need_return = i < n
-
         if refit or not path.exists():
             d_i, q_i, m_i = int(raw['d'][i]), int(raw['q'][i]), int(raw['m'][i])
             samples: dict[str, np.ndarray] = {
@@ -585,11 +577,8 @@ def _import_cold_std(data_path: Path, fits_dir: Path, n: int, refit: bool = Fals
                 'wall_s': float(raw['nuts_duration'][i]),
             }
             save_fit(path, samples, diag)
-        elif need_return:
+        else:
             samples, diag = load_fit(path)
-
-        if not need_return:
-            continue
 
         diag['ess_s'] = diag['min_ess'] / max(diag['wall_s'], 1e-3)
         results.append({'cond': 'cold_std', 'idx': i, 'samples': samples, **diag})
@@ -600,8 +589,6 @@ def _import_cold_std(data_path: Path, fits_dir: Path, n: int, refit: bool = Fals
             f'wall={diag["wall_s"]:.1f}s',
         )
 
-    if n_total > n:
-        print(f'  (cached {n_total - n} additional cold_std fits for plotting)')
     return results
 
 

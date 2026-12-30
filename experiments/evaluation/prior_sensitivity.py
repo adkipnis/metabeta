@@ -111,7 +111,8 @@ from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
 from tabulate import tabulate
 
-from metabeta.evaluation.predictive import get_posterior_predictive, psis_loo_nll
+from metabeta.evaluation import scores
+from metabeta.evaluation.predictive import get_posterior_predictive
 from metabeta.models.api import IMH_ACCEPT_WARN, IMH_ESS_WARN, PSIS_K_THRESHOLD
 from metabeta.posthoc.evidence import T_N_INNER, t_evidence
 from metabeta.posthoc.metropolis import IS2_N_INNER
@@ -127,9 +128,6 @@ from metabeta.utils.posterior_eval import MOVES_RW
 from metabeta.utils.priors import bambi_default_priors
 from metabeta.utils.results import Proposal
 from metabeta.utils.sampling import set_seed
-
-# sibling experiment scripts (this directory is sys.path[0] at run time)
-from real_posterior import compute_corr, compute_rank_mad, compute_sigma_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -746,10 +744,14 @@ class PriorSensitivity:
         key_z = abs(np.median(a) - np.median(b)) / b.std()
         near0 = lambda x: float((np.abs(x) < NEAR_ZERO).mean())
         width_ratio = width(a) / width(b)
+        agreement = scores.agreement(p, nuts, batch1)['all']
+        split = scores.split_agreement(p, nuts, batch1)['all']
+        null = scores.chain_split_null(nuts, batch1)['all']
         return {
-            'r': compute_corr(p, nuts, batch1)[0],
-            'sigma_ratio': compute_sigma_ratio(p, nuts, batch1)[0],
-            'rank_mad': compute_rank_mad(p, nuts, batch1)[0],
+            **{metric: agreement[metric][0] for metric in scores.AGREEMENT_METRICS},
+            # against the reference halves of NUTS's chain-split null, and that null
+            **{f'split_{metric}': split[metric][0] for metric in scores.AGREEMENT_METRICS},
+            **{f'null_{metric}': null[metric][0] for metric in scores.AGREEMENT_METRICS},
             'delta_loo_nll': self.loo_nll(p, batch1, lf) - self.loo_nll(nuts, batch1, lf),
             'key_z': key_z,
             'key_width_ratio': width_ratio,
@@ -763,7 +765,8 @@ class PriorSensitivity:
     @staticmethod
     def loo_nll(p: Proposal, batch1: dict, lf: int) -> float:
         pp = get_posterior_predictive(p, batch1, likelihood_family=lf)
-        return float(psis_loo_nll(pp, batch1)[0][0])
+        log_p = pp.log_prob(batch1['y'].unsqueeze(-1))  # (1, m, n, s)
+        return float(scores.loo(log_p, batch1['mask_n'])[0][0])
 
     # --------------------------------------------------------------------------
     # reports
@@ -840,7 +843,7 @@ class PriorSensitivity:
         metric_cols = [
             'r',
             'sigma_ratio',
-            'rank_mad',
+            'pit_distance',
             'delta_loo_nll',
             'accept_rate',
             'key_z',
@@ -966,7 +969,7 @@ class PriorSensitivity:
         return f', the Bambi default {default:g} capped at the training maximum'
 
     def write_agreement_table(self, frames: dict[str, pd.DataFrame]) -> None:
-        cols = ['r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'accept_rate']
+        cols = ['r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'accept_rate']
         md_rows, tex_rows, reliable = [], [], []
         for name, df in frames.items():
             nuts = df[df.nuts_subgrid & (df.method == 'NUTS')]
@@ -989,7 +992,7 @@ class PriorSensitivity:
             'method',
             'r',
             'σ-ratio',
-            'rank-MAD',
+            'PIT dist.',
             'ΔLOO-NLL',
             'IMH acc.',
             'flagged (converged)',
@@ -1010,7 +1013,7 @@ class PriorSensitivity:
             '% entries: median ± MAD over converged NUTS sub-grid points (nuts_converged)',
             r'\begin{tabular}{ll|ccccccc}',
             r'    \toprule',
-            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & '
+            r'    dataset & model & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\ dist.}$ & '
             r'$\Delta\mathrm{LOO\text{-}NLL}$ & acc. & flagged (conv.) & flagged (all) \\',
             r'    \midrule',
             *tex_rows,
@@ -1218,7 +1221,8 @@ class PriorSensitivity:
                 g = df[(df.method == method) & df.point.isin(conv)]
                 flags = int(g.flagged.astype(bool).sum())
                 cells = [
-                    med_mad(g[c]) for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                    med_mad(g[c])
+                    for c in ('r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'key_z')
                 ]
                 cells = [c.replace(' ± ', r' \pm ') for c in cells]
                 if cells[3].startswith('-0.00 '):  # a median that rounds to zero carries no sign
@@ -1236,7 +1240,7 @@ class PriorSensitivity:
                     f'- {method}: '
                     + ', '.join(
                         f'{c} {med_mad(g[c], 3)}'
-                        for c in ('r', 'sigma_ratio', 'rank_mad', 'delta_loo_nll', 'key_z')
+                        for c in ('r', 'sigma_ratio', 'pit_distance', 'delta_loo_nll', 'key_z')
                     )
                     + f', flagged {flags}/{len(conv)}'
                     + (f', IMH acceptance {med_mad(g.accept_rate)}' if method == 'MB' else '')
@@ -1317,7 +1321,7 @@ class PriorSensitivity:
             'prior_grid': [
                 r'\begin{tabular}{ll|ccccc|c|c}',
                 r'    \toprule',
-                r'    dataset & model & $r$ & $\sigma$-ratio & rank-MAD & $\Delta\mathrm{LOO\text{-}NLL}$ & '
+                r'    dataset & model & $r$ & $\sigma$-ratio & $\mathrm{PIT\ dist.}$ & $\Delta\mathrm{LOO\text{-}NLL}$ & '
                 r'$|\Delta \mathrm{med}| / \mathrm{sd}$ & flagged & IMH acc. \\',
                 r'    \midrule',
                 *agree_rows[:-1],
@@ -1431,7 +1435,9 @@ class PriorSensitivity:
                 axes[1, c].set_ylabel(r'$\sigma_{\mathrm{Intercept}}$')
             label, family = PAPER_NAMES[name]
             sd_label = {'halfnormal': 'HN', 'exponential': 'Exp'}[sd_family]
-            sd_title = '' if rows == 1 else f', SD prior {sd_label}({sd_prior[1]:g})'  # _main: in the caption
+            sd_title = (
+                '' if rows == 1 else f', SD prior {sd_label}({sd_prior[1]:g})'
+            )  # _main: in the caption
             axes[0, c].set_title(f'{label} ({family}){sd_title}')
             axes[0, c].set_ylabel(DATASETS[name]['key_label'])
             for ax in axes[:, c]:
@@ -1533,13 +1539,14 @@ class PriorSensitivity:
                 ax.plot(sl.tau_beta, sl.logev_bridge - ref.logev_bridge.item(),
                         marker='o', color=C_NUTS, ls='', ms=4.5)  # fmt: skip
             ax.axhline(0.0, color='0.5', lw=0.8)
-            ax.plot(tb, 0.0, marker='*', mfc='white', mec='k', mew=0.9, ms=11, ls='', zorder=4)  # reference
+            ax.plot(
+                tb, 0.0, marker='*', mfc='white', mec='k', mew=0.9, ms=11, ls='', zorder=4
+            )  # reference
             self._axis(ax, ev.tau_beta, r'$\tau_\beta$')
             ax.set_ylabel(r'$\ln \mathrm{BF}$')
             ax.yaxis.set_label_coords(YLABEL_X, 0.5)
             label, family = PAPER_NAMES[name]
             ax.set_title(f'{label} ({family})')
-        # one legend for all panels: the half-Normal SD scale is each panel's reference scale
         fig.legend(
             [Line2D([], [], color=C_MB, lw=1.6), Line2D([], [], color=C_MB, ls=':', lw=1.6),
              Line2D([], [], color=C_NUTS, marker='o', ls='', ms=4.5),

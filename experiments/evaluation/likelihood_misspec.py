@@ -5,7 +5,7 @@ under contaminated likelihoods (Normal->Student-t, Poisson->NegBin, Bernoulli->l
 noise) with increasing severity, while both metabeta and NUTS fit the original - now
 misspecified - model with the stored priors.  This script produces the dose-response tables:
 
-  1. MB<->NUTS agreement per severity (r, σ-ratio, rank-MAD, ΔLOO-NLL; real_posterior.py
+  1. MB<->NUTS agreement per severity (r, σ-ratio, PIT distance, ΔLOO-NLL; real_posterior.py
      metrics, median ± MAD over the NUTS-converged subset).  If MB's agreement with NUTS is
      stable across severities, MB's extra error under misspecification is attributable to the
      model, not the amortization.
@@ -35,6 +35,7 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
 from metabeta.utils.evaluation import nuts_converged, simulator_clipped, subset_proposal
 from metabeta.utils.device import set_device
@@ -63,7 +64,7 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 
 # sibling experiment scripts (this directory is sys.path[0] at run time)
 from condition_number import LF_FROM_FAM, METHOD_LABELS, _fmt_ms
-from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
+from real_posterior import _median_mad
 from data_poverty import local_entries, global_entries, _eace, _nrmse, _nrmse_by_type
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ CONDITIONS: dict[str, list[tuple[str, str]]] = {
 AGREE_METRICS = [
     ('r', 'r ↑'),
     ('sigma_ratio', 'σ-ratio ->1'),
-    ('rank_mad', 'rank-MAD ↓'),
+    ('pit_distance', 'PIT dist. ↓'),
     ('delta_nll', 'ΔLOO-NLL ↓'),
 ]
 
@@ -229,6 +230,9 @@ def collect_condition(
             np.flatnonzero(failed).tolist(),
         )
         keep &= ~failed
+    # NaN in every draw marks a dataset as absent for BayesVet, which raises on a single one
+    scored = {m: _blank(p, failed) for m, p in proposals.items()}
+    scored_nuts = _blank(proposal_nuts, failed)
 
     out = {
         'size': np.array([size] * B, dtype=object),
@@ -236,6 +240,9 @@ def collect_condition(
         'nuts:loo': nuts_loo,
     }
     entries = {NUTS_LABEL: kept_entries(proposal_nuts)}
+    null = scores.chain_split_null(scored_nuts, batch)['all']
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'] = null[metric]
     for m in methods:
         proposal = proposals[m]
         # the summary rejects non-finite draws: compute it on the finite datasets only, under a
@@ -255,9 +262,11 @@ def collect_condition(
             seed=cfg.seed,
             summary_chunk_size=cfg.summary_chunk_size,
         )
-        out[f'{m}:r'] = compute_corr(proposal, proposal_nuts, batch)
-        out[f'{m}:sigma_ratio'] = compute_sigma_ratio(proposal, proposal_nuts, batch)
-        out[f'{m}:rank_mad'] = compute_rank_mad(proposal, proposal_nuts, batch)
+        agreement = scores.agreement(scored[m], scored_nuts, batch)['all']
+        split = scores.split_agreement(scored[m], scored_nuts, batch)['all']
+        for metric in scores.AGREEMENT_METRICS:
+            out[f'{m}:{metric}'] = agreement[metric]
+            out[f'{m}:split:{metric}'] = split[metric]
         out[f'{m}:loo'] = np.full(B, np.nan, dtype=np.float32)
         out[f'{m}:loo'][finite[m]] = summary.per_dataset.loo_nll.float().numpy()
         out[f'{m}:delta_nll'] = out[f'{m}:loo'] - nuts_loo
@@ -269,7 +278,7 @@ def collect_condition(
                 out[f'{m}:{k}'] = imh[k]
         entries[METHOD_LABELS.get(m, m)] = kept_entries(proposal)
     if extra is not None:
-        out.update(extra(proposals, proposal_nuts, batch))
+        out.update(extra(scored, scored_nuts, batch))
     return {'agree': {k: v[keep] for k, v in out.items()}, 'entries': entries}
 
 
@@ -278,6 +287,16 @@ def _finite_draws(proposal) -> np.ndarray:
     g = torch.isfinite(proposal.samples_g).flatten(1).all(1)
     l = torch.isfinite(proposal.samples_l).flatten(1).all(1)
     return (g & l).numpy()
+
+
+def _blank(proposal: Proposal, rows: np.ndarray) -> Proposal:
+    """The proposal with NaN in every draw of the datasets in the boolean mask ``rows`` (b,)."""
+    if not rows.any():
+        return proposal
+    blank = subset_proposal(proposal, np.ones(len(rows), dtype=bool))  # a copy
+    blank.samples_g[rows] = float('nan')
+    blank.samples_l[rows] = float('nan')
+    return blank
 
 
 def align_sizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
@@ -314,6 +333,23 @@ def align_sizes(per_cond: dict[str, list[dict]]) -> tuple[dict[str, list[dict]],
 
 def _pool_agree(per_size: list[dict]) -> dict[str, np.ndarray]:
     return {k: np.concatenate([r['agree'][k] for r in per_size]) for k in per_size[0]['agree']}
+
+
+def save_per_dataset(
+    pooled_agree: dict[str, dict[str, np.ndarray]], outdir: Path, stem: str
+) -> None:
+    """Every condition's per-dataset values as one npz, keyed ``<condition>/<key>``: each
+    method's agreement scores (``<method>:<metric>``), its scores against the reference halves of
+    NUTS's chain-split null (``<method>:split:<metric>``), the null (``nuts-null:<metric>``),
+    LOO-NLL and the IMH diagnostics; ``conv`` marks the NUTS-converged datasets."""
+    arrays = {
+        f'{tag}/{key}': values.astype(str) if values.dtype == object else values
+        for tag, agree in pooled_agree.items()
+        for key, values in agree.items()
+    }
+    path = outdir / f'{stem}_per_dataset.npz'
+    np.savez(path, **arrays)
+    logger.info('Saved per-dataset values to %s', path)
 
 
 def _pool_entries(per_size: list[dict], label: str, kind: str) -> dict[str, np.ndarray]:
@@ -371,7 +407,7 @@ def render_agreement_tex(rows: list[dict], dp: int = 3) -> str:
 
     header = (
         r'\mathrm{condition} & \mathrm{model} & $n$ & $n_{\mathrm{conv}}$ & \%\,\mathrm{NUTS} & '
-        r'$r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & $\Delta\mathrm{LOO\text{-}NLL}$'
+        r'$r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\ dist.}$ & $\Delta\mathrm{LOO\text{-}NLL}$'
     )
     lines = [
         r'\begin{tabular}{llrrr|cccc}',
@@ -421,9 +457,9 @@ def quality_rows(
                     'method': label,
                     'first': j == 0,
                     'nrmse_g': _nrmse_by_type(glo, sel_g),
-                    'eace_g': _eace(glo['inside'][sel_g]),
-                    'nrmse_l': _nrmse(loc['se'][sel_l], loc['gt'][sel_l]),
-                    'eace_l': _eace(loc['inside'][sel_l]),
+                    'eace_g': _eace(glo['rank'][sel_g]),
+                    'nrmse_l': _nrmse(loc['mean'][sel_l], loc['gt'][sel_l]),
+                    'eace_l': _eace(loc['rank'][sel_l]),
                     # median, not mean: the raw flow posterior occasionally produces draws with
                     # catastrophic predictive density (worst under the Poisson exp link, where a
                     # single dataset can reach ~10^2 nats), and a mean over datasets reports
@@ -597,6 +633,7 @@ def main() -> None:
             md += [f'## Agreement, {size} only\n', tbl, '']
 
     stem = f'likelihood_misspec_{family}'
+    save_per_dataset(pooled_agree, outdir, stem)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
         render_agreement_tex(rows_agree, dp=cfg.decimals)

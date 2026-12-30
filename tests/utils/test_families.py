@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy import stats
 import torch
 from torch import distributions as D
 
@@ -13,11 +14,13 @@ from metabeta.utils.constants import (
 )
 from metabeta.utils.families import (
     FamilyEncoder,
+    family_dist,
     log_likelihood,
     log_prob_ffx,
     log_prob_sigma,
     one_hot_family,
     posterior_predictive_dist,
+    sample_corr_torch,
     sample_ffx_np,
     sample_ffx_torch,
     sample_sigma_np,
@@ -301,6 +304,23 @@ def test_roundtrip_ffx_student():
     x = sample_ffx_torch(loc, scale, family, (20,)).permute(1, 0, 2)
     lp = log_prob_ffx(x, loc.unsqueeze(1), scale.unsqueeze(1), family)
     assert torch.all(torch.isfinite(lp))
+
+
+@pytest.mark.parametrize('eta', [1.0, 2.0])
+@pytest.mark.parametrize('q', [1, 2, 3, 5])
+def test_sample_corr_torch_has_the_lkj_marginals(q, eta):
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        corr = sample_corr_torch(eta, q, (50_000,)).numpy()
+
+    np.testing.assert_allclose(corr.diagonal(axis1=1, axis2=2), 1, atol=1e-5)
+    # every entry of LKJ(eta) is 2 Beta(a, a) - 1 with a = eta + (q - 2) / 2
+    a = eta + (q - 2) / 2
+    levels = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
+    for i, j in zip(*np.tril_indices(q, -1)):
+        quantiles = np.quantile(corr[:, i, j], levels)
+        found = stats.beta(a, a).cdf((quantiles + 1) / 2)
+        np.testing.assert_allclose(found, levels, atol=0.01, err_msg=f'{i}, {j}')
 
 
 def test_roundtrip_sigma_halfnormal():
@@ -705,6 +725,24 @@ def test_log_likelihood_poisson_with_mask():
     torch.testing.assert_close(ll, expected)
 
 
+def test_log_likelihood_poisson_is_finite_where_the_rate_underflows():
+    ffx = torch.tensor(
+        [[[-110.0], [1.0]]], requires_grad=True
+    )  # (1, 2, 1): exp(-110) = 0 in float32
+    y = torch.tensor([0.0, 2.0]).view(1, 1, 2, 1)
+    X = torch.ones(1, 1, 2, 1)
+
+    ll = log_likelihood(
+        ffx, torch.ones(1, 2), torch.zeros(1, 1, 2, 1), y, X, X, likelihood_family=2
+    )
+    ll.sum().backward()
+
+    # the sum of y η - exp(η) - log y! over y = 0 and y = 2, and its gradient in η
+    rate = torch.tensor([0.0, np.e])
+    torch.testing.assert_close(ll[0], torch.tensor([-220.0, 2.0]) - 2 * rate - np.log(2))
+    torch.testing.assert_close(ffx.grad[0, :, 0], 2.0 - 2 * rate)
+
+
 def test_posterior_predictive_dist_poisson():
     b, m, n, s, d, q = 2, 3, 5, 10, 2, 1
     ffx = torch.randn(b, s, d) * 0.3
@@ -733,3 +771,11 @@ def test_posterior_predictive_dist_poisson_log_prob():
     assert lp.shape == (b, m, n, s)
     assert torch.all(torch.isfinite(lp))
     assert torch.all(lp <= 0)
+
+
+def test_poisson_log_prob_stays_finite_where_the_rate_underflows():
+    # exp(-110) rounds to 0 in float32, where a Poisson of rate 0 gives -inf for counts >= 1
+    eta = torch.tensor([-110.0, -2.0, 3.0])
+    y = torch.tensor([1.0, 0.0, 4.0])
+    lp = family_dist(eta, None, likelihood_family=2).log_prob(y)
+    torch.testing.assert_close(lp, y * eta - eta.exp() - torch.lgamma(y + 1))

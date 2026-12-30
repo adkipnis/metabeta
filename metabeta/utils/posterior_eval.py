@@ -48,7 +48,7 @@ from metabeta.utils.dataloader import (
     trim_batch_padding,
 )
 from metabeta.utils.device import synchronize_device
-from metabeta.utils.evaluation import EvaluationSummary
+from metabeta.utils.evaluation import SUMMARY_SUFFIX, EvaluationSummary
 from metabeta.utils.results import Proposal, concat_proposals_batch
 from metabeta.utils.posterior_cache import (
     cache_ref_mtime,
@@ -576,11 +576,33 @@ def _summary_cache_path(
     if ckpt_dir is not None:
         name = (
             f'summary_test_{method}_{ckpt_dir.name}_{prefix}'
-            f'_s{n_samples}_seed{seed}_lf{lf}_rs{int(rescale)}{w_tag}_{tag}.pt'
+            f'_s{n_samples}_seed{seed}_lf{lf}_rs{int(rescale)}{w_tag}_{tag}{SUMMARY_SUFFIX}'
         )
     else:
-        name = f'summary_test_{method}_lf{lf}_rs{int(rescale)}_{tag}.pt'
+        name = f'summary_test_{method}_lf{lf}_rs{int(rescale)}_{tag}{SUMMARY_SUFFIX}'
     return data_path.parent / name
+
+
+def load_summary(
+    data_path: Path,
+    method: str,
+    mask: np.ndarray | None,
+    lf: int,
+    rescale: bool,
+    ckpt_dir: Path | None = None,
+    prefix: str | None = None,
+    n_samples: int | None = None,
+    seed: int | None = None,
+) -> EvaluationSummary:
+    """A summary that load_or_compute_summary stored under these keys, for a caller without the
+    draws: a missing or stale one raises."""
+    path = _summary_cache_path(
+        data_path, method, mask, lf, rescale, ckpt_dir, prefix, n_samples, seed
+    )
+    if not path.exists() or path.stat().st_mtime < cache_ref_mtime(data_path, ckpt_dir, prefix):
+        raise FileNotFoundError(f'no {method} summary newer than its data and checkpoint at {path}')
+    logger.info('Loaded cached %s summary from %s', method, path)
+    return EvaluationSummary.load(path)
 
 
 def load_or_compute_summary(

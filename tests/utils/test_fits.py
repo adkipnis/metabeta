@@ -5,7 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from metabeta.utils.fits import FIT_TAGS, available_fits, fit_path, load_fits, save_fits
+from metabeta.utils.fits import (
+    FIT_TAGS,
+    available_fits,
+    count_draws,
+    fit_path,
+    load_fits,
+    save_fits,
+)
 
 
 @pytest.fixture
@@ -78,3 +85,14 @@ def test_every_tag_has_a_distinct_prefix():
     # key prefixes must not shadow each other ('nuts_' vs 'nuts0_' are distinct by design)
     prefixes = [f'{tag}_' for tag in FIT_TAGS]
     assert not any(a != b and b.startswith(a) for a in prefixes for b in prefixes)
+
+
+def test_count_draws_reads_no_draw(data_path: Path, monkeypatch):
+    save_fits(data_path, 'nuts', _nuts())  # 5 draws per dataset
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('an array was read')
+
+    monkeypatch.setattr(np.lib.format, 'read_array', refuse)
+
+    assert count_draws(data_path, 'nuts') == 5

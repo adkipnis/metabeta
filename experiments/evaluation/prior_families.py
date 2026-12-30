@@ -33,7 +33,7 @@ scripts/build_ckpt.py).  Non-Normal likelihoods have no σ_ε, so that group is 
 
 Usage (from repo root):
     uv run python experiments/evaluation/prior_families.py --family n
-    uv run python experiments/evaluation/prior_families.py --family b --sizes small --plot
+    uv run python experiments/evaluation/prior_families.py --family b --sizes small
 """
 
 import argparse
@@ -63,7 +63,6 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir  # noqa: E402
 # sibling experiment scripts (this directory is sys.path[0] at run time)
 from condition_number import LF_FROM_FAM, _fmt_ms
 from real_posterior import _median_mad
-from data_poverty import _flat
 from likelihood_misspec import FAMILY_NAMES
 from prior_misspec import DEFAULT_SIZES
 
@@ -156,8 +155,8 @@ def _entries(
     proposal: Proposal,
     batch: dict[str, torch.Tensor],
     param_key: str,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Per active entry: posterior (sd, mean), the dataset's n and its info proxy, flattened.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per active entry: posterior (sd, mean) and the dataset's info proxy, flattened.
 
     Draws are equal-weight (raw flow posterior, no post-hoc reweighting), so plain moments
     over the sample axis are exact.
@@ -168,12 +167,10 @@ def _entries(
     else:
         samples = getattr(proposal, param_key)   # (B, s, d/q)
         mask = batch['mask_d' if param_key == 'ffx' else 'mask_q'].bool()
-    sd = _flat(samples.std(dim=-2), mask)
-    mean = _flat(samples.mean(dim=-2), mask)
-    width = mask.shape[-1]
-    n = _flat(batch['n'].unsqueeze(-1).expand(-1, width).float(), mask)
-    info = _flat(_info_proxy(batch, param_key).unsqueeze(-1).expand(-1, width), mask)
-    return sd, mean, n, info
+    sd = samples.std(dim=-2)[mask].numpy()
+    mean = samples.mean(dim=-2)[mask].numpy()
+    info = _info_proxy(batch, param_key).unsqueeze(-1).expand_as(mask)[mask].numpy()
+    return sd, mean, info
 
 
 def collect_size(
@@ -204,7 +201,7 @@ def collect_size(
     batch = collate_grouped([col[i] for i in range(B)])
     logger.info('%s: %d datasets', data_id, B)
 
-    out: dict[str, dict] = {'sd': {}, 'mean': {}, 'n': {}, 'info': {}}
+    out: dict[str, dict] = {'sd': {}, 'mean': {}, 'info': {}}
     for family_key, param_key, families in active_groups(lf):
         out['sd'][param_key] = {}
         out['mean'][param_key] = {}
@@ -224,13 +221,11 @@ def collect_size(
                 None,
                 variant=f'fam-{param_key}-{name}',
             )
-            sd, mean, n, info = _entries(proposal, batch_f, param_key)
+            sd, mean, info = _entries(proposal, batch_f, param_key)
             out['sd'][param_key][name] = sd
             out['mean'][param_key][name] = mean
-            out['n'][param_key] = n
             out['info'][param_key] = info
             del batch_f, proposal
-    out['n_raw'] = batch['n'].float().numpy()
     return out
 
 
@@ -241,16 +236,14 @@ def active_groups(lf: int) -> list[tuple[str, str, tuple[str, ...]]]:
 
 def pool_sizes(per_size: list[dict]) -> dict:
     """Concatenate per-entry arrays across sizes (param dims differ, so entries are flat)."""
-    pooled: dict[str, dict] = {'sd': {}, 'mean': {}, 'n': {}, 'info': {}}
+    pooled: dict[str, dict] = {'sd': {}, 'mean': {}, 'info': {}}
     for param_key in per_size[0]['sd']:
-        pooled['n'][param_key] = np.concatenate([r['n'][param_key] for r in per_size])
         pooled['info'][param_key] = np.concatenate([r['info'][param_key] for r in per_size])
         for stat in ('sd', 'mean'):
             pooled[stat][param_key] = {
                 name: np.concatenate([r[stat][param_key][name] for r in per_size])
                 for name in per_size[0][stat][param_key]
             }
-    pooled['n_raw'] = np.concatenate([r['n_raw'] for r in per_size])
     return pooled
 
 
@@ -490,187 +483,6 @@ def monotonicity_report(pooled: dict, lf: int) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Plot
-
-
-SIZE_RANGE = (15.0, 120.0)
-
-
-def _panels(lf: int) -> list[tuple[str, str, list[str]]]:
-    """(narrower family, wider family, overlaid parameter groups) - consecutive pairs."""
-    panels = [(a, b, ['ffx']) for a, b in zip(FFX_FAMILIES, FFX_FAMILIES[1:])]
-    keys = ['sigma_rfx'] + (['sigma_eps'] if has_sigma_eps(lf) else [])
-    panels += [(a, b, keys) for a, b in zip(SIGMA_FAMILIES, SIGMA_FAMILIES[1:])]
-    return panels
-
-
-def _point_sizes(n: np.ndarray) -> np.ndarray:
-    lo, hi = n.min(), n.max()
-    if hi > lo:
-        return np.interp(n, (lo, hi), SIZE_RANGE)
-    return np.full_like(n, float(np.mean(SIZE_RANGE)), dtype=float)
-
-
-def plot_binned(rows: list[dict], out_path: Path) -> None:
-    """SD-ratio against the info axis, one panel per parameter group.
-
-    The dashed line is the prior ratio - the no-data ceiling for that family pair.  Correct
-    Bayesian behaviour is a curve that starts near the ceiling and decays toward 1.0.
-    """
-    from matplotlib import pyplot as plt
-
-    from metabeta.utils.plot import PALETTE, niceify
-
-    groups: dict[str, list[dict]] = {}
-    for r in rows:
-        groups.setdefault(r['group'], []).append(r)
-
-    fig, axes = plt.subplots(1, len(groups), figsize=(6.7 * len(groups), 6), dpi=300, squeeze=False)
-    for ax, (group, group_rows) in zip(axes[0], groups.items()):
-        families: dict[str, list[dict]] = {}
-        for r in group_rows:
-            families.setdefault(r['family'], []).append(r)
-        for j, (family, fam_rows) in enumerate(families.items()):
-            fam_rows = sorted(fam_rows, key=lambda r: r['bin'])
-            x = [r['bin'] for r in fam_rows]
-            y = [r['ratio'][0] for r in fam_rows]
-            err = [r['ratio'][1] for r in fam_rows]
-            color = PALETTE[j * 2]
-            ax.errorbar(
-                x, y, yerr=err, marker='o', ms=10, lw=2, capsize=5, color=color, label=family
-            )
-            ax.axhline(fam_rows[0]['prior_ratio'], ls='--', lw=1.5, alpha=0.7, color=color)
-        ax.axhline(1.0, ls=':', color='grey', lw=1.5, alpha=0.8)
-        ax.set_xticks(sorted({r['bin'] for r in group_rows}))
-        ax.set_axisbelow(True)
-        ax.grid(True, alpha=0.3)
-        niceify(
-            ax,
-            {
-                'title': f'{group}',
-                'title_fs': 22,
-                'xlabel': f"{group_rows[0]['axis']} quantile bin (low -> high information)",
-                'xlabel_fs': 20,
-                'ylabel': 'SD-ratio vs narrowest prior',
-                'ylabel_fs': 20,
-                'legend_fs': 18,
-            },
-        )
-    fig.suptitle('Prior-family effect vs data information', fontsize=26, y=1.02)
-    fig.tight_layout()
-    fig.savefig(out_path, bbox_inches='tight', dpi=150)
-    plt.close(fig)
-    logger.info('Saved plot to %s', out_path)
-
-
-def plot_spread(pooled: dict, lf: int, out_path: Path, delta: bool = False) -> None:
-    """Posterior SD under the narrower vs the wider prior family, one panel per pair."""
-    from matplotlib import pyplot as plt
-
-    from metabeta.utils.plot import PALETTE, niceify
-
-    colors = {'ffx': PALETTE[0], 'sigma_rfx': PALETTE[2], 'sigma_eps': PALETTE[4]}
-    tex_labels = {
-        'ffx': r'$\beta$',
-        'sigma_rfx': r'$\sigma_\alpha$',
-        'sigma_eps': r'$\sigma_\epsilon$',
-    }
-    panels = _panels(lf)
-    fig, axes = plt.subplots(1, len(panels), figsize=(6.7 * len(panels), 6), dpi=300)
-    axes = np.atleast_1d(axes)
-
-    for ax, (light, heavy, param_keys) in zip(axes, panels):
-        xs, hs, ss, cs = [], [], [], []
-        for pk in param_keys:
-            xs.append(pooled['sd'][pk][light])
-            hs.append(pooled['sd'][pk][heavy])
-            ss.append(_point_sizes(pooled['n'][pk]))
-            cs.extend([colors[pk]] * len(xs[-1]))
-        x, sd_heavy, s = np.concatenate(xs), np.concatenate(hs), np.concatenate(ss)
-        y = sd_heavy - x if delta else sd_heavy
-
-        ax.scatter(x, y, s=s, c=cs, alpha=0.45, edgecolors='none')
-        if delta:
-            ax.axhline(0, ls='--', color='grey', lw=1, alpha=0.6)
-        else:
-            lo = float(min(x.min(), y.min())) * 0.95
-            hi = float(max(x.max(), y.max())) * 1.05
-            ax.plot([lo, hi], [lo, hi], '--', color='grey', lw=1, alpha=0.6)
-            ax.set_xlim(lo, hi)
-            ax.set_ylim(lo, hi)
-            ax.set_aspect('equal')
-        ax.set_axisbelow(True)
-        ax.grid(True, alpha=0.3)
-
-        light_lbl = FAMILY_LABELS.get(light, light)
-        heavy_lbl = FAMILY_LABELS.get(heavy, heavy)
-        sd_ratio = float(np.median(sd_heavy / np.maximum(x, 1e-12)))
-        # a fraction, not a percentage: niceify renders every stat with 3 decimals
-        wider = float((sd_heavy > x).mean())
-        niceify(
-            ax,
-            {
-                'title': f'{light_lbl} vs. {heavy_lbl}',
-                'title_fs': 22,
-                'xlabel': f'SD({light_lbl})',
-                'xlabel_fs': 20,
-                'ylabel': (rf'$\Delta$ SD({heavy_lbl})' if delta else f'SD({heavy_lbl})'),
-                'ylabel_fs': 20,
-                'show_legend': False,
-                'stats': {'SD-ratio': sd_ratio, 'frac. wider': wider},
-                'stats_suffix': '',
-                'stats_loc_x': 0.6,
-                'stats_loc_y': 0.05,
-            },
-        )
-
-    handles = [
-        plt.Line2D(
-            [0],
-            [0],
-            marker='o',
-            color='w',
-            markerfacecolor=colors[pk],
-            markersize=16,
-            label=tex_labels[pk],
-        )
-        for pk in pooled['sd']
-    ]
-    n_raw = pooled['n_raw']
-    levels = np.unique(np.round(np.quantile(n_raw, [0.0, 0.5, 1.0])).astype(int))
-    lo, hi = n_raw.min(), n_raw.max()
-    size_handles = [
-        plt.scatter(
-            [],
-            [],
-            s=float(np.interp(float(nl), (lo, hi), SIZE_RANGE)) if hi > lo else 60.0,
-            c='grey',
-            alpha=0.5,
-            label=f'{nl}',
-        )
-        for nl in levels
-    ]
-    leg = axes[-1].legend(
-        handles=handles, loc='center left', bbox_to_anchor=(1.02, 0.75), fontsize=20
-    )
-    axes[-1].add_artist(leg)
-    axes[-1].legend(
-        handles=size_handles,
-        loc='center left',
-        bbox_to_anchor=(1.02, 0.30),
-        fontsize=20,
-        title='n (total)',
-        title_fontsize=20,
-    )
-
-    fig.suptitle('Posterior spread under the prior family', fontsize=26, x=0.42, y=1.02)
-    fig.tight_layout(rect=(0, 0, 0.88, 1))
-    fig.savefig(out_path, bbox_inches='tight', dpi=150)
-    plt.close(fig)
-    logger.info('Saved plot to %s', out_path)
-
-
-# ---------------------------------------------------------------------------
 # CLI / main
 
 
@@ -686,8 +498,6 @@ def setup() -> argparse.Namespace:
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--n_bins', type=int, default=4,
                         help='quantile bins of the info axis (n/d, m/q, n); 0 disables the breakdown')
-    parser.add_argument('--plot', action='store_true', help='also write the scatter figure')
-    parser.add_argument('--delta', action='store_true', help='plot ΔSD instead of absolute SD')
     parser.add_argument('--outdir', type=str, default=str(OUT_DIR))
     parser.add_argument('--decimals', type=int, default=3)
     parser.add_argument('--verbosity', type=int, default=1)
@@ -767,11 +577,6 @@ def main() -> None:
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(tex)
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
-
-    if cfg.plot:
-        plot_spread(pooled, lf, outdir / f'{stem}.png', delta=cfg.delta)
-        if rows_binned:
-            plot_binned(rows_binned, outdir / f'{stem}_byinfo.png')
 
 
 if __name__ == '__main__':

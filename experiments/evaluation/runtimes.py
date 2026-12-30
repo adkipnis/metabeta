@@ -73,17 +73,20 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from matplotlib import pyplot as plt
+from matplotlib.axes import Axes
+from scipy.interpolate import PchipInterpolator
 from tabulate import tabulate
 from tqdm import tqdm
 
 from metabeta.models.approximator import Approximator
-from metabeta.plotting.runtimes import plot_runtime_records
 from metabeta.utils.dataloader import Collection, collate_grouped, to_device
 from metabeta.utils.device import set_device, synchronize_device
 from metabeta.utils.evaluation import reference_converged
 from metabeta.utils.experiments import DATA_DIR, RESULTS_DIR, REPO_ROOT
 from metabeta.utils.fits import fit_path, load_fits
 from metabeta.utils.logger import setup_logging
+from metabeta.utils.plot import DPI, PALETTE, save_plot
 from metabeta.utils.posterior_eval import (
     IMH_METHODS,
     load_model,
@@ -141,6 +144,17 @@ TEX_LABELS = {
 # fraction of the slowest runs summarised separately; 5% of 512 datasets is 26 datasets,
 # enough for a stable mean and small enough to still be a tail
 TAIL_FRAC = 0.05
+
+# label and color of each method in the figure, in legend order; the parts of MB and the
+# PyMC-default budget appear in the tables only
+FIGURE_STYLE = {
+    MB_FLOW: ('MB$^0$', PALETTE[0]),
+    MB_DEFAULT: ('MB', PALETTE[4]),
+    'LAPLACE': ('Laplace', PALETTE[2]),
+    'PATHFINDER': ('PF', PALETTE[5]),
+    'ADVI': ('ADVI', PALETTE[1]),
+    'NUTS': ('NUTS', PALETTE[3]),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -752,6 +766,67 @@ def render_reliability_tex(rows: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Figure
+
+
+def bin_durations(x: np.ndarray, durations: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The median x of each equal-count bin (b,), and the mean, 0.5% and 99.5% quantile of its
+    durations (b, 3).  Ties in x can merge bins, and a bin with a single dataset is left out."""
+    n_bins = max(2, min(8, len(x) // 4))
+    edges = np.unique(np.percentile(x, np.linspace(0, 100, n_bins + 1)))
+    bins = np.digitize(x, edges[1:-1])
+    centers, stats = [], []
+    for b in np.unique(bins):
+        inside = bins == b
+        if inside.sum() < 2:
+            continue
+        centers.append(np.median(x[inside]))
+        stats.append([durations[inside].mean(), *np.percentile(durations[inside], [0.5, 99.5])])
+    return np.array(centers), np.array(stats)
+
+
+def plot_panel(ax: Axes, records: list[dict], x_key: str, xlabel: str) -> None:
+    """Each method's mean duration over ``x_key`` with a band of 99% of its datasets."""
+    x_max = max(r[x_key] for r in records)
+    grid = np.linspace(0, x_max, 200)
+    for method, (label, color) in FIGURE_STYLE.items():
+        rows = [r for r in records if r['method'] == method]
+        if not rows:
+            continue
+        x, durations = np.array([(r[x_key], r['duration']) for r in rows]).T
+        centers, stats = bin_durations(x, durations)
+        if len(centers) < 2:
+            continue  # the few datasets of a smoke test can share one bin, which gives no curve
+        # the curves stay flat beyond the outer bin centers
+        curves = PchipInterpolator(centers, stats)(np.clip(grid, centers[0], centers[-1]))
+        mean, low, high = curves.T
+        ax.plot(grid, mean, color=color, lw=4, zorder=3, label=label)
+        ax.fill_between(grid, low, high, color=color, alpha=0.22, zorder=1)
+    ax.set_yscale('log')
+    ax.yaxis.set_major_formatter('{x:g}')
+    ax.set_xlim(0, x_max)
+    ax.set_xlabel(xlabel, fontsize=20, labelpad=10)
+    ax.tick_params(labelsize=16)
+    ax.spines[['right', 'top']].set_visible(False)
+
+
+def plot_runtimes(records: list[dict], outdir: Path, stem: str) -> None:
+    """Wall time against the number of parameters (left) and observations (right).  The size
+    regimes are disjoint in d and q, so only all of them together span the parameter axis."""
+    fig, axs = plt.subplots(1, 2, figsize=(12, 5), dpi=DPI)
+    plot_panel(axs[0], records, 'n_params', '# parameters')
+    plot_panel(axs[1], records, 'n', '# observations')
+    axs[0].set_ylabel('Wall time (s)', fontsize=20, labelpad=10)
+    handles, labels = axs[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='center left', bbox_to_anchor=(1.01, 0.5), fontsize=16)
+    fig.tight_layout()
+    save_plot(outdir, stem)
+    path = save_plot(outdir, stem, ending='pdf')
+    plt.close(fig)
+    logger.info('Saved figure to %s', path)
+
+
+# ---------------------------------------------------------------------------
 # CLI / main
 
 
@@ -861,8 +936,7 @@ def main() -> None:
     logger.info('Saved tables to %s', outdir / f'{stem}.md')
 
     if not cfg.no_plot:
-        fig_path = plot_runtime_records(records, out_dir=outdir, title=stem)
-        logger.info('Saved figure to %s', fig_path)
+        plot_runtimes(records, outdir, stem)
 
 
 if __name__ == '__main__':

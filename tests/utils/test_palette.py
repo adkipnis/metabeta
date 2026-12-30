@@ -1,0 +1,70 @@
+import numpy as np
+from matplotlib import colors as mcolors
+
+from metabeta.utils.plot import PALETTE
+
+# largest configuration currently trained: 16 ffx + 5 sigma_rfx + sigma_eps + 5 rfx
+MAX_SERIES = 27
+SCATTER_ALPHA = 0.35
+
+
+def _srgb2lab(rgb: np.ndarray) -> np.ndarray:
+    rgb = np.asarray(rgb, float)
+    lin = np.where(rgb > 0.04045, ((rgb + 0.055) / 1.055) ** 2.4, rgb / 12.92)
+    mat = np.array(
+        [
+            [0.4124, 0.3576, 0.1805],
+            [0.2126, 0.7152, 0.0722],
+            [0.0193, 0.1192, 0.9505],
+        ]
+    )
+    xyz = lin @ mat.T / np.array([0.95047, 1.0, 1.08883])
+    e, k = 216 / 24389, 24389 / 27
+    f = np.where(xyz > e, np.cbrt(xyz), (k * xyz + 16) / 116)
+    return np.stack(
+        [116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])],
+        axis=-1,
+    )
+
+
+def _min_delta_e(colors: list[str], alpha: float | None = None) -> float:
+    rgb = np.array([mcolors.to_rgb(c) for c in colors])
+    if alpha is not None:
+        rgb = alpha * rgb + (1 - alpha) * 1.0
+    lab = _srgb2lab(rgb)
+    d = np.linalg.norm(lab[:, None, :] - lab[None, :, :], axis=-1)
+    np.fill_diagonal(d, np.inf)
+    return float(d.min())
+
+
+def test_palette_covers_the_largest_model_without_repeating():
+    assert len(PALETTE) >= MAX_SERIES
+    assert len(set(PALETTE)) == len(PALETTE)
+
+
+def test_palette_stays_distinct_once_blended_at_the_scatter_alpha():
+    used = PALETTE[:MAX_SERIES]
+    # measured after alpha blending, the only form the palette is seen in
+    assert _min_delta_e(used, alpha=SCATTER_ALPHA) > 4.5
+
+
+def test_consecutive_colours_are_distinguishable():
+    """Panels colour contiguous slices, so neighbours are what actually sit side by side."""
+    used = PALETTE[:MAX_SERIES]
+    adjacent = [_min_delta_e([a, b], alpha=SCATTER_ALPHA) for a, b in zip(used, used[1:])]
+
+    # catches an extension that drops a near-twin next to an existing entry
+    assert min(adjacent) > 6.0
+
+
+def test_extended_entries_match_the_pastel_tier_lightness():
+    """Additions past tab20's 20 must not read as darker than the colours around them."""
+    lab = _srgb2lab(np.array([mcolors.to_rgb(c) for c in PALETTE]))
+    lightness = lab[..., 0]
+    tab20_pastel = lightness[10:20]
+    added = lightness[20:]
+
+    # tab20b/tab20c would land near L* 58, one as low as 28, standing out badly
+    assert abs(added.mean() - tab20_pastel.mean()) < 3.0
+    assert added.std() < 2.0
+    assert added.min() > 70.0

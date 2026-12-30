@@ -9,7 +9,7 @@ and the reason the perturbation happens at generation time rather than in memory
 Two dose-response tables, sharing their whole collection and table layer with
 experiments/evaluation/likelihood_misspec.py:
 
-  1. MB<->NUTS agreement per condition (r, σ-ratio, rank-MAD, ΔLOO-NLL; median ± MAD over the
+  1. MB<->NUTS agreement per condition (r, σ-ratio, PIT distance, ΔLOO-NLL; median ± MAD over the
      NUTS-converged subset).  Both sides now fit the *same* wrong prior, so stable agreement
      across conditions means MB's extra error is attributable to the misspecification rather
      than to the amortization.
@@ -67,6 +67,7 @@ from likelihood_misspec import (
     render_agreement_tex,
     render_quality_md,
     render_quality_tex,
+    save_per_dataset,
     _pool_agree,
     _pool_entries,
 )
@@ -270,6 +271,7 @@ def main() -> None:
             md += [f'## Agreement, {size} only\n', tbl, '']
 
     stem = f'prior_misspec_{family}'
+    save_per_dataset(pooled_agree, outdir, stem)
     (outdir / f'{stem}.md').write_text('\n'.join(md) + '\n')
     (outdir / f'{stem}.tex').write_text(
         render_agreement_tex(rows_agree, dp=cfg.decimals)

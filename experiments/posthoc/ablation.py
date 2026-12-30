@@ -110,7 +110,12 @@ from build_ckpt import BEST_SEEDS, _ckpt_dir                           # noqa: E
 
 from metabeta.evaluation.summary import get_summary, summary_table
 from metabeta.models.approximator import Approximator
-from metabeta.utils.evaluation import EvaluationSummary, simulator_clipped, subset_proposal
+from metabeta.utils.evaluation import (
+    SUMMARY_SUFFIX,
+    EvaluationSummary,
+    simulator_clipped,
+    subset_proposal,
+)
 from metabeta.posthoc.importance import ImportanceSampler, weights_tag
 from metabeta.posthoc.laplace_glmm import LaplaceImportanceSampler
 from metabeta.posthoc.metropolis import IS2_N_INNER, MetropolisSampler, suggest_pool_size
@@ -403,7 +408,7 @@ def load_abl_summary(base: Path, n_ds: int, refs: tuple, refresh: bool):
     """Return (summary, diag_text) from a fresh cache, or None."""
     if refresh:
         return None
-    pt = Path(f'{base}.pt')
+    pt = Path(f'{base}{SUMMARY_SUFFIX}')
     if not pt.exists():
         return None
     ref_mtime = max((r.stat().st_mtime for r in refs if r.exists()), default=0.0)
@@ -422,7 +427,7 @@ def load_abl_summary(base: Path, n_ds: int, refs: tuple, refresh: bool):
 
 
 def save_abl_summary(base: Path, summary: EvaluationSummary, diag: str) -> None:
-    summary.save(Path(f'{base}.pt'))
+    summary.save(Path(f'{base}{SUMMARY_SUFFIX}'))
     if diag:
         Path(f'{base}.diag.txt').write_text(diag)
 
@@ -761,7 +766,7 @@ def _nuts_summary_cache(npz_path: Path, n_ds: int) -> EvaluationSummary | None:
     stays comparable with the other conditions.
     """
     partition = npz_path.name.split('.')[0]
-    summary_path = npz_path.parent / f'summary_{partition}_nuts.pt'
+    summary_path = npz_path.parent / f'summary_{partition}_nuts{SUMMARY_SUFFIX}'
     fit_mtime = fit_path(npz_path, 'nuts').stat().st_mtime
     if not summary_path.exists() or summary_path.stat().st_mtime < fit_mtime:
         return None
@@ -791,7 +796,9 @@ def _mb_summary_cache(
     checkpoint/prefix/n_samples (seed, k, and pred-coverage flag are globbed since ablation
     does not fix them); only returned for the full uncapped split (n_ds match).
     """
-    pattern = f'summary_{split}_mb_{run_name}_{prefix}_s{n_samples}_seed*_k*_predcov*_all.pt'
+    pattern = (
+        f'summary_{split}_mb_{run_name}_{prefix}_s{n_samples}_seed*_k*_predcov*_all{SUMMARY_SUFFIX}'
+    )
     ref_mtime = ckpt.stat().st_mtime if ckpt.exists() else 0.0
     for summary_path in sorted(data_dir.glob(pattern)):
         if summary_path.stat().st_mtime < ref_mtime:
@@ -910,7 +917,7 @@ def run_nuts_from_npz(
     # data dir (evaluate.py's multi-model runs only write masked-subset caches)
     if full_split and n_ds == n_total:
         partition = npz_path.name.split('.')[0]
-        summary_path = npz_path.parent / f'summary_{partition}_nuts.pt'
+        summary_path = npz_path.parent / f'summary_{partition}_nuts{SUMMARY_SUFFIX}'
         summary.save(summary_path)
         print(f'  [cached summary] saved {summary_path.name}')
 

@@ -10,8 +10,10 @@ space and fails loudly on a mismatch.
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from collections.abc import Iterable
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 
@@ -103,3 +105,23 @@ def load_fits(
         if keys is not None:
             names = [k for k in keys if k in names]
         return {k: raw[k] for k in names}
+
+
+def count_draws(data_path: Path, tag: str) -> int:
+    """The number of posterior draws per dataset in the ``tag`` fit of ``data_path``, from the
+    header of its fixed effects (b, d, s), so that no draw is decompressed."""
+    with zipfile.ZipFile(fit_path(data_path, tag)) as archive:
+        with archive.open(f'{tag}_ffx.npy') as handle:
+            shape, _, _ = read_npy_header(handle)
+    return shape[-1]
+
+
+def read_npy_header(handle: BinaryIO) -> tuple[tuple[int, ...], bool, np.dtype]:
+    """Shape, Fortran order and dtype of the npy array at ``handle``, which then points at the
+    array's first byte."""
+    version = np.lib.format.read_magic(handle)
+    if version == (1, 0):
+        return np.lib.format.read_array_header_1_0(handle)
+    if version == (2, 0):
+        return np.lib.format.read_array_header_2_0(handle)
+    raise ValueError(f'unsupported npy version {version}')

@@ -3,7 +3,7 @@
 κ₂(X) = σ_max/σ_min of each dataset's stacked fixed-effects design (a property of the
 input) is the independent variable; datasets are binned by it. Within each bin we report
 per-dataset agreement to the NUTS reference, reusing real_posterior.py's metrics: r (mean
-correlation), σ-ratio (std_MB/std_NUTS -> 1), rank-MAD (marginal shape -> 0), and ΔLOO-NLL.
+correlation), σ-ratio (std_MB/std_NUTS -> 1), PIT distance (marginal shape -> 0), and ΔLOO-NLL.
 These are paired to NUTS on the same dataset, so the intrinsic posterior widening at high κ
 cancels; % NUTS-converged per bin marks the reference's own operating boundary.
 
@@ -25,6 +25,7 @@ import torch
 from scipy.stats import spearmanr
 from tabulate import tabulate
 
+from metabeta.evaluation import scores
 from metabeta.utils.dataloader import Collection, collate_grouped, subset_batch
 from metabeta.utils.evaluation import nuts_converged
 from metabeta.utils.device import set_device
@@ -44,7 +45,7 @@ from metabeta.utils.posterior_eval import (
 )
 
 # real_posterior.py sits in this directory (on sys.path[0] at run time).
-from real_posterior import compute_corr, compute_sigma_ratio, compute_rank_mad, _median_mad
+from real_posterior import _median_mad
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +90,16 @@ METHOD_LABELS = {
     'isLaplace': 'MB+SNIS',
 }
 
-METRIC_KEYS = ('r', 'sigma_ratio', 'rank_mad', 'delta_nll')
+# per method: the agreement scores, those against the chain-split null's reference halves, ΔLOO-NLL
+METRIC_KEYS = (
+    *scores.AGREEMENT_METRICS,
+    *(f'split:{metric}' for metric in scores.AGREEMENT_METRICS),
+    'delta_nll',
+)
 AGREE_METRICS = [
     ('r', 'r ↑'),
     ('sigma_ratio', 'σ-ratio ->1'),
-    ('rank_mad', 'rank-MAD ↓'),
+    ('pit_distance', 'PIT dist. ↓'),
     ('delta_nll', 'ΔLOO-NLL ↓'),
 ]
 
@@ -159,10 +165,11 @@ def _agreement_arrays(
         seed=seed,
         summary_chunk_size=summary_chunk_size,
     )
+    agreement = scores.agreement(proposal, proposal_nuts, batch_c)['all']
+    split = scores.split_agreement(proposal, proposal_nuts, batch_c)['all']
     return {
-        'r': compute_corr(proposal, proposal_nuts, batch_c),
-        'sigma_ratio': compute_sigma_ratio(proposal, proposal_nuts, batch_c),
-        'rank_mad': compute_rank_mad(proposal, proposal_nuts, batch_c),
+        **agreement,
+        **{f'split:{metric}': values for metric, values in split.items()},
         'delta_nll': (summary.per_dataset.loo_nll - nuts_loo).float().numpy(),
     }
 
@@ -181,8 +188,9 @@ def collect_size_records(
 ) -> dict[str, np.ndarray] | None:
     """Per-dataset arrays for one real size, aligned over the full test file.
 
-    Keys: kappa, converged, size, and ``{method}:{metric}`` for method in ('mb', *methods).
-    Agreement metrics are NaN for non-converged datasets (no trustworthy NUTS reference).
+    Keys: kappa, converged, size, ``{method}:{metric}`` for method in ('mb', *methods) and
+    ``nuts-null:{metric}``, NUTS's chain-split null. Agreement metrics are NaN for non-converged
+    datasets (no trustworthy NUTS reference).
     """
     data_id = f'{size}-{family}-real'
     ckpt_dir = CHECKPOINT_DIR / SIZE_MODELS[family][size]
@@ -215,6 +223,8 @@ def collect_size_records(
     for m in active_methods:
         for mk in METRIC_KEYS:
             out[f'{m}:{mk}'] = np.full(B_total, np.nan)
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'] = np.full(B_total, np.nan)
     if n_conv == 0:
         return out
 
@@ -238,6 +248,9 @@ def collect_size_records(
         summary_chunk_size=summary_chunk_size,
     ).per_dataset.loo_nll
     idx = np.flatnonzero(conv_mask)
+    null = scores.chain_split_null(proposal_nuts, batch_c)['all']
+    for metric in scores.AGREEMENT_METRICS:
+        out[f'nuts-null:{metric}'][idx] = null[metric]
 
     for m in active_methods:
         if m == 'mb':
@@ -378,7 +391,7 @@ def render_binned_tex(rows: list[dict], dp: int = 3) -> str:
 
     header = (
         r'$\kappa_2(X)$ & \mathrm{model} & $n$ & $n_{\mathrm{conv}}$ & \%\,\mathrm{NUTS} & '
-        r'$\tilde\kappa$ & $r$ & $\sigma\text{-ratio}$ & $\mathrm{rank\text{-}MAD}$ & '
+        r'$\tilde\kappa$ & $r$ & $\sigma\text{-ratio}$ & $\mathrm{PIT\ dist.}$ & '
         r'$\Delta\mathrm{LOO\text{-}NLL}$'
     )
     lines = [
@@ -413,7 +426,7 @@ def spearman_table(records: dict[str, np.ndarray], methods: list[str]) -> list[d
     """Rank correlation of κ with each agreement metric over all converged datasets (no bins).
 
     Sign gives the direction of degradation: for r (->1) negative ρ is degradation; for
-    σ-ratio, rank-MAD, ΔLOO-NLL, positive ρ is degradation (or, for σ-ratio, growing
+    σ-ratio, PIT distance, ΔLOO-NLL, positive ρ is degradation (or, for σ-ratio, growing
     over-dispersion). Rank-based, so the singular (κ=∞) datasets contribute as the top ranks.
     """
     kappa, conv = records['kappa'], records['converged']
@@ -576,7 +589,11 @@ def main() -> None:
         f'{spearman_md}\n'
     )
     (outdir / f'{stem}.tex').write_text(render_binned_tex(rows, dp=cfg.decimals))
-    logger.info('Saved tables to %s', outdir)
+    np.savez(
+        outdir / f'{stem}_per_dataset.npz',
+        **{k: v.astype(str) if v.dtype == object else v for k, v in records.items()},
+    )
+    logger.info('Saved tables and per-dataset values to %s', outdir)
 
 
 if __name__ == '__main__':

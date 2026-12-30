@@ -453,21 +453,40 @@ def test_proposal_resize_groups_round_trip():
     assert torch.equal(p.samples_l, samples_l)
 
 
-def test_chunk_rows_fills_each_chunk_up_to_the_row_cap_or_the_element_budget():
+def test_chunk_rows_ends_a_chunk_where_padding_passes_the_bound():
+    m, n = np.array([9, 10, 10, 20, 20]), np.full(5, 4)
+    kwargs = dict(draws=10, max_rows=64)
+
+    # padding is 1 of 30 groups in the first three rows, and 31 of 80 with the fourth
+    assert chunk_rows(m, n, max_padding=0.2, **kwargs) == [(0, 3), (3, 5)]
+    assert chunk_rows(m, n, max_padding=0.4, **kwargs) == [(0, 5)]
+    assert chunk_rows(m, n, **kwargs) == [(0, 5)]  # no bound by default
+
+
+@pytest.mark.parametrize('max_padding', [1.0, 0.2])
+def test_chunk_rows_fills_each_chunk_up_to_its_limits(max_padding: float):
     rng = np.random.default_rng(0)
     m, n = rng.integers(1, 60, 200), rng.integers(1, 40, 200)
     draws, max_rows, budget = 10, 16, 20_000  # some rows alone exceed the budget
 
-    chunks = chunk_rows(m, n, draws=draws, max_rows=max_rows, max_elements=budget)
+    chunks = chunk_rows(
+        m, n, draws=draws, max_rows=max_rows, max_elements=budget, max_padding=max_padding
+    )
 
     def elements(start: int, end: int) -> int:
         return (end - start) * m[start:end].max() * n[start:end].max() * draws
+
+    def padding(start: int, end: int) -> float:
+        return 1 - (m[start:end] * n[start:end]).sum() * draws / elements(start, end)
+
+    def within_limits(start: int, end: int) -> bool:
+        return elements(start, end) <= budget and padding(start, end) <= max_padding
 
     assert [start for start, _ in chunks] == [0] + [end for _, end in chunks[:-1]]
     assert chunks[-1][1] == len(m)
     assert any(end - start == 1 and elements(start, end) > budget for start, end in chunks)
     for start, end in chunks:
         assert end - start <= max_rows
-        assert end - start == 1 or elements(start, end) <= budget
+        assert end - start == 1 or within_limits(start, end)
         if end < len(m):  # the next row would pass a limit
-            assert end - start == max_rows or elements(start, end + 1) > budget
+            assert end - start == max_rows or not within_limits(start, end + 1)

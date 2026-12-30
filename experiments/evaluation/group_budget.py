@@ -118,7 +118,7 @@ def run(cfg: argparse.Namespace) -> None:
         out['oracle_rows'].write_text(json.dumps({'rows': rows, 'rows_conv': rows_conv}))
 
     set_seed(cfg.seed)
-    real_rows = real_posterior.evaluate_real(
+    real_rows, null = real_posterior.evaluate_real(
         model,
         data_path,
         mcfg.max_d,
@@ -134,7 +134,7 @@ def run(cfg: argparse.Namespace) -> None:
         methods=methods,
         latency=False,
     )
-    real_posterior.save_per_dataset(real_rows, OUT_DIR, f'{ckpt.name}_{PREFIX}', data_id)
+    real_posterior.save_per_dataset(real_rows, null, OUT_DIR, f'{ckpt.name}_{PREFIX}', data_id)
     real_posterior.save_tables({SIZE: real_rows}, OUT_DIR, stem, PREFIX)
 
     set_seed(cfg.seed)

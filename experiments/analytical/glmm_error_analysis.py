@@ -24,6 +24,7 @@ import numpy as np
 import torch
 from tabulate import tabulate
 
+from bayesvet import correctness
 from metabeta.analytical.fit import glmm
 from metabeta.utils.regularization import corr_to_lower
 from metabeta.utils.dataloader import Dataloader, to_device
@@ -37,9 +38,10 @@ from metabeta.utils.experiments import data_file_path
 
 
 def _nrmse(err: np.ndarray, truth: np.ndarray) -> float:
-    """sqrt(MSE(err)) / std(truth) - matches evaluation/point.py get_rmse."""
-    denom = float(np.std(truth))
-    return float(np.sqrt(np.mean(err**2))) / max(denom, 1e-8)
+    """BayesVet's NRMSE of the pooled entries, as the evaluation scores it (estimates as
+    posteriors of one draw)."""
+    estimates = (truth + err)[:, None, None]  # (E, 1, 1)
+    return float(correctness.nrmse(estimates, truth[:, None])[0])
 
 
 def _bias(arr: np.ndarray) -> float:

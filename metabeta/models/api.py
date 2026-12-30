@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, TypeVar, overload
+from typing import TYPE_CHECKING, Any, TypeVar, overload
 import contextlib
 import itertools
 import math
@@ -21,6 +21,7 @@ from tqdm import tqdm
 import metabeta
 from metabeta.datasets.preprocessor import DataPreprocessor, PreprocessReport
 from metabeta.evaluation import predictive as _predictive
+from metabeta.evaluation import scores as _scores
 from metabeta.models.approximator import Approximator
 from metabeta.posthoc.evidence import t_evidence
 from metabeta.posthoc.laplace_glmm import exact_importance_sampler
@@ -35,7 +36,12 @@ from metabeta.posthoc.metropolis import (
 )
 from metabeta.posthoc.warmnuts import nuts_rows
 from metabeta.utils.config import ApproximatorConfig
-from metabeta.utils.families import family_dist
+from metabeta.utils.families import (
+    family_dist,
+    sample_corr_torch,
+    sample_ffx_torch,
+    sample_sigma_torch,
+)
 from metabeta.utils.constants import (
     FFX_FAMILIES,
     LIKELIHOOD_FAMILIES,
@@ -78,6 +84,9 @@ from metabeta.utils.api import (
     routing_sort_key,
     return_prepared_stage,
 )
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 REQUIRED_BATCH_KEYS = (
     'X',
@@ -127,6 +136,9 @@ INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabe
 # rows (dataset × prior) per chunk of ``sample`` when ``batch_size`` is None, fewer where the
 # chunk would pass the element budget (``chunk_rows``); the CUDA value is measured in #42
 CHUNK_ROWS = {'cpu': 64, 'cuda': 256}
+# largest share of padding in a chunk of a list of datasets when ``batch_size`` is None: on a laptop
+# CPU, 50 datasets with 10-80 groups ran slower than a loop from 0.1 on at 4,000 draws (#119)
+CHUNK_PADDING = {'cpu': 0.05, 'cuda': 1.0}
 # warnings list at most this many datasets or rows, then the count
 LISTED_ROWS = 5
 # A submodel's limits on a dataset's dimensions: below a minimum or above a hard maximum it cannot
@@ -140,6 +152,12 @@ ROUTING_LIMITS = (
     ('random effects', 'q', 'q', 'min_q', 'max_q', True),
     ('rows', 'n', 'n', None, 'max_n_total', False),
 )
+
+# the prior draws behind a plot: enough for a smooth density, few enough for its KDE to stay fast
+PRIOR_DRAWS = 20_000
+# the posterior draws whose replicates plot_ppd shows, evenly spaced: their KDEs take 0.25 s for 500
+# outcomes, against 4 s for those of 1,000 draws
+PPD_REPLICATIONS = 64
 
 # what predict returns per row: the linear predictor, the expected response or a replicate
 PREDICTION_KINDS = ('linear', 'mean', 'response')
@@ -295,7 +313,9 @@ class MetaBeta:
             Rows (one dataset under one prior) ``sample`` runs at a time through every
             stage, from the network pass to the diagnostics; ``None`` takes 64 rows on CPU
             and 256 on CUDA.  Large datasets run fewer rows at a time, so that a chunk's largest
-            tensor stays within 1 GiB; lower it if they still run out of memory.
+            tensor stays within 1 GiB; lower it if they still run out of memory.  With ``None`` on
+            CPU, a list of datasets also runs fewer rows at a time where their sizes differ, so
+            that padding makes up at most 5% of a chunk and the call takes no longer than a loop.
         warmup:
             Build every submodel and run one discarded sampling pass on dummy data while
             loading, so the first ``sample`` call is as fast as later ones.  ``False`` loads
@@ -616,7 +636,7 @@ class MetaBeta:
         address a product by that name (``'f:b'`` for all levels of ``f``) and sit on the
         model's coefficients: a prior on ``a`` is one on its slope at the mean of ``b``.
         ``(x || g)`` makes the random effects uncorrelated at the mean of ``x``, not at
-        ``x = 0`` as in lme4, so the default summary shows their correlation at ``x = 0``.
+        ``x = 0`` as in lme4.
 
         ``priors`` are on the standardized scale by default: per SD of each predictor, and of
         the response for the normal family.  ``prior_scale='original'`` takes them in the data's
@@ -679,8 +699,9 @@ class MetaBeta:
 
         Every call also stores a fit metric (R², AUC or deviance) in
         ``RouterResult.diagnostics``; ``plot_ppd`` and ``posterior_predictive`` build the posterior
-        predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its Pareto k̂, which cost
-        about as much as the rest of the diagnostics together.
+        predictive when called.  ``loo=True`` adds the PSIS-LOO NLL and its share of outcomes with
+        a Pareto k̂ > 0.7, which cost about as much as the rest of the diagnostics together and
+        need at least 30 draws.
 
         ``evidence=True`` also returns each dataset's log marginal likelihood log p(y) on the raw
         response scale in ``RouterResult.evidence``; the log Bayes factor between two models of
@@ -691,7 +712,7 @@ class MetaBeta:
 
         ``seed`` seeds torch for this call only: two calls with one seed return the same draws,
         as after ``torch.manual_seed(seed)``, and the caller's CPU and CUDA random streams stay
-        as they were.  It reproduces the call as a whole, so a dataset's draws differ between a
+        as they were.  It reproduces the call as a whole, so a dataset's draws can differ between a
         batched and a separate call, and between containers that order or size datasets
         differently.
         """
@@ -724,8 +745,15 @@ class MetaBeta:
         # and within the element budget
         order = sorted(prepared, key=lambda label: self._size_key(prepared[label]))
         max_rows = self.batch_size or CHUNK_ROWS[preset]
+        # the rows of collated input are not sorted by size, so the bound would leave chunks of
+        # one or two
+        bounded = container and self.batch_size is None
         chunks = _cut_chunks(
-            prepared, order, draws=_pool_size(n_samples, method), max_rows=max_rows
+            prepared,
+            order,
+            draws=_pool_size(n_samples, method),
+            max_rows=max_rows,
+            max_padding=CHUNK_PADDING[preset] if bounded else 1.0,
         )
         pieces: dict[Hashable, list[dict[str, Any]]] = {label: [] for label in prepared}
         results: dict[Hashable, RouterResult] = {}
@@ -1359,22 +1387,15 @@ class MetaBeta:
         lf = int(batch['likelihood_family'].flatten()[0].item())
         pp = _predictive.get_posterior_predictive(proposal, batch, likelihood_family=lf)
 
-        if lf == 0:
-            vals = _predictive.posterior_predictive_r2(pp, batch, w=proposal.weights)
-        elif lf == 1:
-            vals = _predictive.posterior_predictive_auc(pp, batch, w=proposal.weights)
-        else:
-            vals = _predictive.posterior_predictive_deviance(pp, batch, w=proposal.weights)
+        vals = _scores.predictive_fit(pp, batch, proposal.weights, lf)
         diags = {'fit_vals': vals}
         if not loo:
             return diags
 
         # PSIS over every observation, the costly part, then the PPC NLL and parameter summaries
         log_p = pp.log_prob(batch['y'].unsqueeze(-1))  # (B, m, n, S)
-        ppc_nll = _predictive.posterior_predictive_nll(pp, batch, mode='mixture', log_p=log_p)
-        loo_nll_vals, pareto_k_vals = _predictive.psis_loo_nll(
-            pp, batch, w=proposal.weights, reff=proposal.reff, log_p=log_p
-        )
+        ppc_nll = _scores.nll(log_p, batch['mask_n'], proposal.weights)
+        loo_nll_vals, loo_k_share_vals = _scores.loo(log_p, batch['mask_n'], proposal.weights)
 
         def _summarize(samples: torch.Tensor, dim: int) -> dict[str, torch.Tensor]:
             s = samples.float()
@@ -1395,7 +1416,7 @@ class MetaBeta:
             'ppc_nll': ppc_nll,
             'param_summary': param_summary,
             'loo_nll_vals': loo_nll_vals,
-            'pareto_k_vals': pareto_k_vals,
+            'loo_k_share_vals': loo_k_share_vals,
         }
 
     @staticmethod
@@ -1412,7 +1433,10 @@ class MetaBeta:
             'fit_label': label if b == 1 else f'Mean {label}',
         }
         if 'loo_nll_vals' in diags:
-            out |= {'loo_nll': agg(diags['loo_nll_vals']), 'pareto_k': agg(diags['pareto_k_vals'])}
+            out |= {
+                'loo_nll': agg(diags['loo_nll_vals']),
+                'loo_k_share': agg(diags['loo_k_share_vals']),
+            }
         return diags | out
 
     def _validate_parameter_keys(self, batch: Mapping[str, Any]) -> None:
@@ -2247,89 +2271,88 @@ class MetaBeta:
         self,
         result: RouterResult,
         prior_ids: Sequence[int | str] | None = None,
-        plot_dir: Path | None = None,
         *,
         seed: int | None = None,
-    ) -> None:
-        """Plot posterior predictive densities for datasets in result.
+    ) -> 'Figure':
+        """Plot the observed outcomes over their posterior predictive, in the data's units.
 
-        y is shown on the standardized scale used internally by the model.  ``seed`` works as in
+        Each prior of ``result``, or each of ``prior_ids``, gets one cell with 64 replications,
+        one per posterior draw.  Binary outcomes show the share of each value, counts up to 30
+        the proportion of each count, and all others their density.  ``seed`` works as in
         ``sample``.
         """
-        from metabeta.plotting.predictive import plot_ppd as _plot_ppd
+        from metabeta.plotting import plot_ppd
 
-        pp, batch = _posterior_predictive(result)
-        b = int(batch['y'].shape[0])
-        rows = range(b) if prior_ids is None else [_prior_row(result, p) for p in prior_ids]
-        with _seeded(seed):
-            _plot_ppd(pp, batch, indices=list(rows), plot_dir=plot_dir)
+        labels = _prior_labels(result.validation)
+        rows = (
+            range(len(labels)) if prior_ids is None else [_prior_row(result, p) for p in prior_ids]
+        )
+        replications = []
+        for y_rep in _replicate(result, rows, seed):  # (n, S)
+            S = y_rep.shape[1]
+            draws = np.linspace(0, S - 1, min(PPD_REPLICATIONS, S), dtype=int)
+            replications.append(y_rep[:, draws].T)
+        outcomes = [_observed_y(result, row).cpu().numpy() for row in rows]
+        titles = [labels[row] if len(labels) > 1 else '' for row in rows]
+        return plot_ppd(outcomes, replications, titles)
+
+    def plot_agreement(
+        self, result: RouterResult, reference: RouterResult, prior_id: int | str = 0
+    ) -> 'Figure':
+        """Plot how closely the posterior of ``result`` follows that of ``reference``, e.g. its
+        refit with ``nuts``.
+
+        Each global parameter gets the cumulative distributions of both, in SDs of the
+        reference.  The box holds the distance between them: the Wasserstein-1 distance (the
+        shaded area) and the probability integral transform (PIT) distance, 0 for equal
+        posteriors.  ``prior_id`` picks the row in both results.
+        """
+        from metabeta.plotting import plot_agreement
+
+        draws = self._draws_in_data_units(result, prior_id)
+        reference_draws = self._draws_in_data_units(reference, prior_id)
+        if set(draws) != set(reference_draws):
+            raise ValueError(
+                'plot_agreement compares results with the same parameters; only result has '
+                f'{[name for name in draws if name not in reference_draws]} and only reference '
+                f'{[name for name in reference_draws if name not in draws]}'
+            )
+        return plot_agreement(draws, reference_draws[list(draws)])
 
     def plot_parameters(
         self,
         result: RouterResult,
         prior_id: int | str = 0,
         with_prior: bool = True,
-        **kwargs: Any,
-    ) -> Any:
-        """Pair-grid of posterior parameter samples in original-scale units.
+        pairs: bool = False,
+    ) -> 'Figure':
+        """Plot the posterior density of each global parameter over its prior, which
+        ``with_prior=False`` leaves out.
 
-        Builds the original-scale posterior proposal from result and delegates
-        to plot_parameters.  If with_prior=True and prior_params are available,
-        overlays prior marginal KDEs.
+        ``pairs=True`` plots each pair of parameters instead: the 50% and 95% regions of the
+        posterior below the diagonal, its draws above.  Both show the draws of
+        ``posterior_draws``, in the data's units.
         """
-        from metabeta.plotting.parameters import plot_parameters as _plot_parameters
-        from metabeta.utils.evaluation import make_prior_pdfs
-        from metabeta.utils.results import Proposal
+        from metabeta.plotting import plot_parameters
 
-        if result.proposal is None:
-            raise ValueError('RouterResult has no proposal; call sample() first')
+        draws = self._draws_in_data_units(result, prior_id)
+        prior = self._prior_draws(result, _prior_row(result, prior_id)) if with_prior else None
+        return plot_parameters(draws, prior, pairs=pairs)
+
+    def _draws_in_data_units(self, result: RouterResult, prior_id: int | str) -> pd.DataFrame:
+        """``posterior_draws`` for a plot, which cannot show the padding of a collated batch."""
         if result.scale_info is None:
-            raise ValueError('RouterResult has no scale_info')
-        index = _prior_row(result, prior_id)
+            raise ValueError('the plot needs a result of a DataFrame call or preprocessed data')
+        return self.posterior_draws(result, prior_id=prior_id)
 
-        prop = result.proposal
-        si = result.scale_info
-        has_eps = prop.has_sigma_eps
-
-        # (S, d), (S, q), (S, q, q)
-        ffx_orig, srfx, corr_rfx = _global_draws(prop, index, si, 'original')
-        parts = [ffx_orig, srfx]
-        if has_eps:
-            parts.append(prop.sigma_eps[index].unsqueeze(-1))  # (S, 1)
-        samples_g = torch.cat(parts, dim=-1).unsqueeze(0)      # (1, S, D)
-
-        post_orig = Proposal(
-            proposed={
-                'global': {'samples': samples_g, 'log_prob': prop.log_prob_g[index : index + 1]},
-                'local': {k: v[index : index + 1] for k, v in prop.data['local'].items()},
-            },
-            has_sigma_eps=has_eps,
-            corr_rfx=corr_rfx.unsqueeze(0) if corr_rfx is not None else None,
-        )
-
-        param_names = result.param_names or {}
-        n_ffx = len(param_names.get('ffx', []))
-        n_srfx = len(param_names.get('sigma_rfx', []))
-        names = (
-            param_names.get('ffx', [])
-            + [f'σ_{n}' for n in param_names.get('sigma_rfx', [])]
-            + (['σ_ε'] if has_eps else [])
-        )
-
-        prior_pdfs = (
-            make_prior_pdfs(result, batch_index=index)
-            if with_prior and result.prior_params is not None
-            else None
-        )
-
-        return _plot_parameters(
-            post_orig,
-            prior_pdfs=prior_pdfs,
-            names=names,
-            d_active=n_ffx,
-            q_active=n_srfx,
-            **kwargs,
-        )
+    def _prior_draws(self, result: RouterResult, row: int) -> pd.DataFrame:
+        """Draws from a row's priors with the columns of ``posterior_draws``, which maps them to
+        the data's units as it does the posterior's.  The seed is fixed, so that a figure of
+        ``result`` is reproducible."""
+        prior_params = {key: value[row : row + 1] for key, value in result.prior_params.items()}
+        with _seeded(0):
+            proposal = _sample_prior(result, prior_params)
+        return self.posterior_draws(replace(result, proposal=proposal, prior_params=prior_params))
 
     def posterior_summary(
         self,
@@ -2343,8 +2366,8 @@ class MetaBeta:
 
         ``prior_id`` picks the row: the name a prior had in ``sample(priors={name: ...})``,
         or its index.  The last line lists the safeguards, then the fit metric
-        (R²/AUC/Deviance), then LOO-NLL and its LOO k̂ when ``sample()`` was called with
-        ``loo=True``.  For per-group random effects use ``rfx_summary()``.
+        (R²/AUC/Deviance), then LOO-NLL and its share of k̂ > 0.7 when ``sample()`` was called
+        with ``loo=True``.  For per-group random effects use ``rfx_summary()``.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
@@ -2363,7 +2386,7 @@ class MetaBeta:
         fit_vals = d.get('fit_vals')
         fit = at(fit_vals, d.get('fit'))
         loo_nll = at(d.get('loo_nll_vals'), d.get('loo_nll'))
-        pareto_k = at(d.get('pareto_k_vals'), d.get('pareto_k'))
+        loo_k_share = at(d.get('loo_k_share_vals'), d.get('loo_k_share'))
         fit_label = d.get('fit_label', 'fit')
         if fit_vals is not None and fit_label.startswith('Mean '):
             fit_label = fit_label[5:]
@@ -2392,7 +2415,7 @@ class MetaBeta:
             fit=fit,
             fit_label=fit_label,
             loo_nll=loo_nll,
-            pareto_k=pareto_k,
+            loo_k_share=loo_k_share,
             accept_rate=accept,
             ess_min=ess_min,
             random_walk=random_walk,
@@ -2420,13 +2443,16 @@ class MetaBeta:
 
         The columns carry the summary's names, order and scale: the fixed effects, ``σ_<term>``
         per random effect, ``σ_Residual`` for the Gaussian family and ``Corr(<a>, <b>)`` per
-        pair of random effects.  Their means match ``posterior_summary`` with the same arguments.
+        pair of correlated random effects.  Their means match ``posterior_summary`` with the same
+        arguments.
         """
         if result.proposal is None:
             raise ValueError('RouterResult has no proposal; call sample() first')
         proposal, bi = result.proposal, _prior_row(result, prior_id)
         x_scale = _resolve_x_scale(x_scale, result.scale_info)
-        ffx, srfx, corr = _global_draws(proposal, bi, result.scale_info, x_scale)
+        ffx, srfx, corr = _global_draws(
+            proposal, bi, result.scale_info, x_scale, result.prior_params
+        )
         names = result.param_names or {}
         ffx_names = names.get('ffx') or [f'ffx_{i}' for i in range(ffx.shape[-1])]
         srfx_names = names.get('sigma_rfx') or [f'rfx_{i}' for i in range(srfx.shape[-1])]
@@ -2459,7 +2485,9 @@ class MetaBeta:
             raise ValueError('RouterResult has no proposal; call sample() first')
         bi = _prior_row(result, prior_id)
         x_scale = _resolve_x_scale(x_scale, result.scale_info)
-        ffx, _, _ = _global_draws(result.proposal, bi, result.scale_info, x_scale)  # (S, d)
+        ffx, _, _ = _global_draws(  # (S, d)
+            result.proposal, bi, result.scale_info, x_scale, result.prior_params
+        )
         rfx = result.proposal.rfx[bi].float()  # (m, S, q)
         if x_scale == 'original':
             rfx = result.scale_info.rfx_to_original(rfx)
@@ -2483,11 +2511,9 @@ class MetaBeta:
         Both are in the data's units, with the rows grouped as the model sees them rather than
         in the data's order.  ``seed`` works as in ``sample``.
         """
-        pp, batch = _posterior_predictive(result)
         bi = _prior_row(result, prior_id)
-        with _seeded(seed):
-            y_rep = pp.sample()[bi][batch['mask_n'][bi].bool()]  # (n, S)
-        return _observed_y(result, bi).cpu().numpy(), _to_data_units(result, y_rep).cpu().numpy()
+        (y_rep,) = _replicate(result, [bi], seed)
+        return _observed_y(result, bi).cpu().numpy(), y_rep
 
     def predict(
         self,
@@ -2605,7 +2631,9 @@ class MetaBeta:
 
         names = result.param_names or {}
         x_scale = _resolve_x_scale(x_scale, result.scale_info)
-        _, sigma_rfx, _ = _global_draws(result.proposal, batch_index, result.scale_info, x_scale)
+        _, sigma_rfx, _ = _global_draws(
+            result.proposal, batch_index, result.scale_info, x_scale, result.prior_params
+        )
         rfx = result.proposal.rfx[batch_index].float()  # (m, S, q)
         if x_scale == 'original':
             rfx = result.scale_info.rfx_to_original(rfx)
@@ -2764,7 +2792,12 @@ def _as_container(data: Any) -> list[Hashable] | None:
 
 
 def _cut_chunks(
-    items: dict[Hashable, _Prepared], order: list[Hashable], *, draws: int, max_rows: int
+    items: dict[Hashable, _Prepared],
+    order: list[Hashable],
+    *,
+    draws: int,
+    max_rows: int,
+    max_padding: float,
 ) -> list[list[tuple[Hashable, int, int]]]:
     """Chunks over the items' rows in ``order`` as (label, start, end) slices, cut by
     ``chunk_rows``: a chunk never mixes submodels, and a dataset's rows may span chunks."""
@@ -2775,7 +2808,7 @@ def _cut_chunks(
         sizes = [row_sizes(items[label].batch['mask_n']) for label in labels]
         m = np.concatenate([m_i for m_i, _ in sizes])
         n = np.concatenate([n_i for _, n_i in sizes])
-        for start, end in chunk_rows(m, n, draws=draws, max_rows=max_rows):
+        for start, end in chunk_rows(m, n, draws=draws, max_rows=max_rows, max_padding=max_padding):
             chunk = []
             for label, cells in itertools.groupby(rows[start:end], key=lambda row: row[0]):
                 index = [i for _, i in cells]
@@ -2804,6 +2837,16 @@ def _posterior_predictive(
     batch = to_device(dict(result.batch), draws.samples_g.device)
     lf = int(batch['likelihood_family'].flatten()[0].item())
     return _predictive.get_posterior_predictive(draws, batch, likelihood_family=lf), batch
+
+
+def _replicate(result: RouterResult, rows: Sequence[int], seed: int | None) -> list[np.ndarray]:
+    """Each batch row's replicates (n, S) in the data's units.  One pass samples every row of
+    the result, so under one seed a row's replicates don't depend on the others in ``rows``."""
+    pp, batch = _posterior_predictive(result)
+    with _seeded(seed):
+        y_rep = pp.sample()  # (B, m, n_i, S)
+    masks = batch['mask_n'].bool()
+    return [_to_data_units(result, y_rep[row][masks[row]]).cpu().numpy() for row in rows]
 
 
 @dataclass
@@ -3085,10 +3128,15 @@ def _bf_strength(log_bf: float) -> str:
 
 
 def _global_draws(
-    proposal: 'Proposal', batch_index: int, scale_info: 'ScaleInfo | None', x_scale: str
+    proposal: 'Proposal',
+    batch_index: int,
+    scale_info: 'ScaleInfo | None',
+    x_scale: str,
+    prior_params: Mapping[str, np.ndarray] | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """One dataset's fixed-effect, random-effect SD and correlation draws on the scale a summary
-    prints, still padded as in the proposal (#31)."""
+    prints, still padded as in the proposal (#31).  Uncorrelated random effects (η = 0) have no
+    correlations (None), since the one that the shift to x = 0 induces is no parameter."""
     ffx = proposal.ffx[batch_index].float()  # (S, d)
     srfx = proposal.sigma_rfx[batch_index].float()  # (S, q)
     corr = proposal.corr_rfx
@@ -3096,7 +3144,32 @@ def _global_draws(
     if x_scale == 'original':
         ffx = scale_info.to_original_scale(ffx)
         srfx, corr_b = scale_info.sd_corr_to_original(srfx, corr_b)
+    if prior_params is not None and prior_params['eta_rfx'][batch_index] == 0:
+        corr_b = None
     return ffx, srfx, corr_b
+
+
+def _sample_prior(result: RouterResult, prior_params: Mapping[str, np.ndarray]) -> Proposal:
+    """``PRIOR_DRAWS`` draws of the global parameters from one row's priors, in the units and the
+    order of ``result.proposal`` but without its padding: the prior of a correlation depends on
+    the number of random effects."""
+    d, q = len(result.param_names['ffx']), len(result.param_names['sigma_rfx'])
+    pp = {key: torch.from_numpy(value) for key, value in prior_params.items()}  # (1, ...) each
+    shape = (PRIOR_DRAWS,)
+    parts = [  # (S, 1, d), (S, 1, q) and (S, 1, 1)
+        sample_ffx_torch(pp['nu_ffx'][:, :d], pp['tau_ffx'][:, :d], pp['family_ffx'], shape),
+        sample_sigma_torch(pp['tau_rfx'][:, :q], pp['family_sigma_rfx'], shape),
+    ]
+    if result.proposal.has_sigma_eps:
+        parts.append(sample_sigma_torch(pp['tau_eps'][:, None], pp['family_sigma_eps'], shape))
+    samples = torch.cat(parts, dim=-1).movedim(0, 1) * result.scale_info.y_std  # (1, S, D)
+    eta = pp['eta_rfx'].item()  # 0 for uncorrelated random effects
+    corr = sample_corr_torch(eta, q, shape) if eta > 0 else torch.eye(q).expand(*shape, q, q)
+    return Proposal(
+        {'global': {'samples': samples}, 'local': {'samples': torch.empty(1, 0, *shape, q)}},
+        has_sigma_eps=result.proposal.has_sigma_eps,
+        corr_rfx=corr.unsqueeze(0),
+    )
 
 
 def _prior_str(priors: Any) -> str:
@@ -3232,7 +3305,7 @@ def posterior_table(
     fit: float | None = None,
     fit_label: str = 'fit',
     loo_nll: float | None = None,
-    pareto_k: float | None = None,
+    loo_k_share: float | None = None,
     accept_rate: float | None = None,
     ess_min: float | None = None,
     random_walk: bool = False,
@@ -3254,7 +3327,7 @@ def posterior_table(
     Deviations (sigma_rfx + residual), and Correlations (posterior mean, when
     q > 1).  For per-group random effects use ``MetaBeta.rfx_summary()``.
     Contraction requires ``prior_params`` (populated automatically by
-    ``MetaBeta.sample()``).  LOO-NLL and LOO k̂ require ``loo=True``.  ``nuts`` holds the max R-hat,
+    ``MetaBeta.sample()``).  LOO-NLL and its share of k̂ > 0.7 require ``loo=True``.  ``nuts`` holds the max R-hat,
     the min bulk and tail ESS and the divergences of a ``MetaBeta.nuts`` result.
     """
     fmt = 'github'
@@ -3263,7 +3336,7 @@ def posterior_table(
     hi_pct = f'{(1 - alpha) * 100:g}%'
 
     x_scale = _resolve_x_scale(x_scale, scale_info)
-    ffx, srfx, corr_b = _global_draws(proposal, batch_index, scale_info, x_scale)
+    ffx, srfx, corr_b = _global_draws(proposal, batch_index, scale_info, x_scale, prior_params)
     S = ffx.shape[0]
 
     names = param_names or {}
@@ -3437,8 +3510,8 @@ def posterior_table(
         footer_parts.append(f'{fit_label} = {fit:.3f}')
     if loo_nll is not None:
         footer_parts.append(f'LOO-NLL = {loo_nll:.3f}')
-    if pareto_k is not None:
-        footer_parts.append(f'LOO k̂ = {pareto_k:.3f}')
+    if loo_k_share is not None:
+        footer_parts.append(f'LOO k̂ > {_scores.LOO_K_MAX:g} = {loo_k_share:.1%}')
     parts += ['', '   '.join(footer_parts)]
 
     return '\n'.join(parts)

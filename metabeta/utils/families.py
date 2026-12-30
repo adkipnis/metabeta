@@ -264,6 +264,26 @@ def sample_sigma_torch(
     return out
 
 
+def sample_corr_torch(eta: float, q: int, shape: tuple[int, ...]) -> torch.Tensor:
+    """Sample correlation matrices from LKJ(eta). Returns (*shape, q, q).
+
+    The onion method (Lewandowski et al., 2009, sec. 3.2): row k of the Cholesky factor (from 0)
+    has a uniform direction and a squared norm from Beta(k / 2, eta + (q - 1 - k) / 2) left of
+    the diagonal. The sampler of torch's LKJCholesky takes Beta(k - 1 / 2, .) instead, which is
+    only right for q = 2 (https://github.com/pytorch/pytorch/issues/201656).
+    """
+    if q == 1:
+        return torch.ones(*shape, 1, 1)
+    k = torch.arange(1, q)
+    norm2 = D.Beta(k / 2, eta + (q - 1 - k) / 2).sample(shape)  # (*shape, q - 1)
+    rows = torch.randn(*shape, q - 1, q - 1).tril()
+    rows = rows / rows.norm(dim=-1, keepdim=True) * norm2.sqrt().unsqueeze(-1)
+    L = torch.nn.functional.pad(rows, (0, 1, 1, 0))  # (*shape, q, q)
+    diagonal = (1 - L.square().sum(-1)).clamp_min(0).sqrt()  # (*shape, q)
+    L = L + torch.diag_embed(diagonal)
+    return L @ L.mT
+
+
 # ---------------------------------------------------------------------------
 # NumPy likelihood simulation
 # ---------------------------------------------------------------------------
@@ -452,8 +472,7 @@ def _ll_poisson(
 ) -> torch.Tensor:
     frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
     _warn_if_frequent_clipping('poisson_eta_torch_ll', frac)
-    rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
-    return D.Poisson(rate=rate).log_prob(y)
+    return _LogRatePoisson(eta.clamp(max=POISSON_ETA_CLIP_MAX)).log_prob(y)
 
 
 _LIKELIHOOD_LL = (_ll_normal, _ll_bernoulli, _ll_poisson)
@@ -736,6 +755,22 @@ def posterior_predictive_dist(
     return family_dist(eta, sigma_eps.unsqueeze(1).unsqueeze(1), likelihood_family)
 
 
+class _LogRatePoisson(D.Poisson):
+    """A Poisson whose log-probability comes from its log-rate: y η - exp(η) - log y!. It stays
+    finite where exp(η) underflows to 0 (η below about -103 in float32), which makes torch's
+    Poisson give -inf for every count >= 1 although the model's rate is positive."""
+
+    def __init__(self, log_rate: torch.Tensor):
+        self.log_rate = log_rate
+        super().__init__(rate=log_rate.exp())
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        if self._validate_args:
+            self._validate_sample(value)
+        log_rate, rate, value = torch.broadcast_tensors(self.log_rate, self.rate, value)
+        return value * log_rate - rate - torch.lgamma(value + 1)
+
+
 def family_dist(
     eta: torch.Tensor, sigma_eps: torch.Tensor | None, likelihood_family: int = 0
 ) -> D.Distribution:
@@ -748,8 +783,7 @@ def family_dist(
     elif likelihood_family == 2:  # poisson
         frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
         _warn_if_frequent_clipping('poisson_eta_torch_ppd', frac)
-        rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
-        return D.Poisson(rate=rate)
+        return _LogRatePoisson(eta.clamp(max=POISSON_ETA_CLIP_MAX))
     raise ValueError(f'unknown likelihood family: {likelihood_family}')
 
 

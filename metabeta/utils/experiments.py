@@ -13,7 +13,6 @@ RESULTS_DIR = EXPERIMENTS_DIR / 'results'
 OUTPUTS_DIR = METABETA_DIR / 'outputs'
 DATA_DIR = OUTPUTS_DIR / 'data'
 PREPROCESSED_DATA_DIR = METABETA_DIR / 'datasets' / 'preprocessed'
-EVALUATION_CONFIG_DIR = METABETA_DIR / 'evaluation' / 'configs'
 MODEL_CONFIG_DIR = METABETA_DIR / 'configs' / 'models'
 CHECKPOINT_DIR = OUTPUTS_DIR / 'checkpoints'
 
@@ -21,14 +20,6 @@ CHECKPOINT_DIR = OUTPUTS_DIR / 'checkpoints'
 def experiment_results_path(*parts: str) -> Path:
     """Return a path under the shared experiments/results directory."""
     return RESULTS_DIR.joinpath(*parts)
-
-
-def evaluation_config_path(name: str | Path) -> Path:
-    """Return an evaluation config path from either a name or explicit path."""
-    path = Path(name)
-    if path.suffix:
-        return path
-    return EVALUATION_CONFIG_DIR / f'{path.name}.yaml'
 
 
 def data_dir(data_id: str) -> Path:

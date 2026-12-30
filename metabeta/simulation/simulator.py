@@ -18,7 +18,6 @@ from metabeta.utils.families import (
     POISSON_LP_SD_CAP_HIGH,
 )
 from metabeta.simulation import Prior, Synthesizer, Scammer, Emulator
-from metabeta.plotting import plot_dataset
 
 SCALE_PARAMS = {'ffx', 'sigma_rfx', 'sigma_eps', 'rfx'}
 SCALE_HYPERPARAMS = {'nu_ffx', 'tau_ffx', 'tau_rfx', 'tau_eps'}
@@ -63,7 +62,6 @@ class Simulator:
     prior: Prior
     design: Synthesizer | Scammer | Emulator
     ns: np.ndarray  # number of observations per group
-    plot: bool = False
 
     def __post_init__(self):
         self.d = self.prior.d  # number of ffx
@@ -271,12 +269,6 @@ class Simulator:
         else:
             sd = 1.0
 
-        # optional plot
-        if self.plot:
-            data = np.concatenate([y[:, None], obs['X'][:, 1:]], axis=-1)
-            names = ['y'] + [f'x{j}' for j in range(1, self.d)]
-            plot_dataset(data, names)
-
         # bundle
         out = {
             # parameters
@@ -328,10 +320,10 @@ if __name__ == '__main__':
     # --- test: simulator
     # simulator 1
     design = Synthesizer(rng)
-    simulator1 = Simulator(rng, prior, design, ns, plot=True)
+    simulator1 = Simulator(rng, prior, design, ns)
     dataset1 = simulator1.sample()
 
     # simulator 2
     design = Emulator(rng, 'math')
-    simulator2 = Simulator(rng, prior, design, ns, plot=True)
+    simulator2 = Simulator(rng, prior, design, ns)
     dataset2 = simulator2.sample()
