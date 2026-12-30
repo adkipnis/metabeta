@@ -472,8 +472,7 @@ def _ll_poisson(
 ) -> torch.Tensor:
     frac = float((eta > POISSON_ETA_CLIP_MAX).float().mean().item())
     _warn_if_frequent_clipping('poisson_eta_torch_ll', frac)
-    rate = torch.exp(eta.clamp(max=POISSON_ETA_CLIP_MAX))
-    return D.Poisson(rate=rate).log_prob(y)
+    return _LogRatePoisson(eta.clamp(max=POISSON_ETA_CLIP_MAX)).log_prob(y)
 
 
 _LIKELIHOOD_LL = (_ll_normal, _ll_bernoulli, _ll_poisson)

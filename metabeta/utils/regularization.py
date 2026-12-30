@@ -1,5 +1,3 @@
-from typing import Literal
-import math
 import torch
 from torch.nn import functional as F
 
@@ -13,11 +11,6 @@ def masked_exp(x: torch.Tensor) -> torch.Tensor:
 
 def masked_log(x: torch.Tensor) -> torch.Tensor:
     return torch.where(x > 0, torch.log(x), 0)
-
-
-def log_det_exp(x: torch.Tensor) -> torch.Tensor:
-    """log |d exp(x)/dx| = x, masked for padded dims."""
-    return torch.where(x != 0, x, torch.zeros_like(x))
 
 
 # softplus
@@ -44,11 +37,6 @@ def masked_inverse_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
     return inverse_softplus(x, beta=beta) * mask
 
 
-def log_det_softplus(x: torch.Tensor, beta: float = 1.0) -> torch.Tensor:
-    """log |d softplus(x;beta)/dx| = log sigmoid(beta*x), masked for padded dims."""
-    return torch.where(x != 0, F.logsigmoid(beta * x), torch.zeros_like(x))
-
-
 # constrainer
 
 
@@ -60,25 +48,6 @@ def masked_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
 def masked_inverse_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
     mask = x.ne(0).to(x.device)
     return inverse_softplus(x.square()) * mask
-
-
-def log_det_sqrt_softplus(x: torch.Tensor) -> torch.Tensor:
-    """log |d sqrt(softplus(x))/dx|, masked for padded dims."""
-    sp = softplus(x).clamp_min(EPS)
-    val = F.logsigmoid(x) - 0.5 * sp.log() - math.log(2)
-    return torch.where(x != 0, val, torch.zeros_like(x))
-
-
-def get_constrainers(
-    method: Literal['exp', 'softplus', 'softplus-sqrt'] = 'softplus',
-):
-    if method == 'exp':  # unbounded gradient; best when sigmas span orders of magnitude
-        return masked_exp, masked_log, log_det_exp
-    elif method == 'softplus':  # safe default; poor gradient for very small sigmas
-        return masked_softplus, masked_inverse_softplus, log_det_softplus
-    elif method == 'softplus-sqrt':  # compressed upper range; good for sigmas in [0.05, 3]
-        return masked_sqrt_softplus, masked_inverse_sqrt_softplus, log_det_sqrt_softplus
-    raise ValueError(f'unknown constrainer method: {method}')
 
 
 # correlation parameterization (LKJCholesky partial-correlation encoding)
