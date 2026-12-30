@@ -569,7 +569,8 @@ def coerce_priors(
 
     values = api_default_priors(d, q, likelihood_family=likelihood_family, y=y)
     if priors is not None:
-        values.update({str(key): np.asarray(value) for key, value in priors.items()})
+        # copies, since the term priors write into them and several priors may share one array
+        values.update({str(key): np.array(value) for key, value in priors.items()})
 
     required = ['nu_ffx', 'tau_ffx', 'tau_rfx', 'eta_rfx', 'family_ffx', 'family_sigma_rfx']
     if has_sigma_eps(likelihood_family):
