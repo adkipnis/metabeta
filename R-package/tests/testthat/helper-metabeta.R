@@ -47,6 +47,8 @@ mock_sample <- function(data, formula, priors, family, n_samples, refine, random
   set.seed(seed)
   S <- n_samples
   parts <- python_parts(formula)
+  m <- length(unique(data[[parts$group]]))
+  if (m < 5) stop("ValueError: dataset 0 is outside the checkpoint's limits: ", m, " groups (supported: 5 to 200)\nRun `reticulate::py_last_error()`")
   ffx <- python_fixed_names(parts, data)
   rfx <- parts$random
   draws <- list()
@@ -66,21 +68,47 @@ mock_sample <- function(data, formula, priors, family, n_samples, refine, random
   out <- list(
     draws = draws,
     groups = list(values = matrix(values, S), group = group, term = term),
-    method = if (refine && S >= 64) "imh" else "flow",
+    method = if (isFALSE(refine) || S < 64) "flow" else refine,
     burnin = 25L,
-    safeguards = list(accept_rate = 0.5, accept_flag = FALSE, suggested_n_samples = 1000,
-      ess_min = 500, ess_flag = FALSE, random_walk_ran = random_walk, map_z = 1,
-      map_z_flag = FALSE, prior_flag = FALSE, prior_outside = "", size_flag = FALSE,
-      size_outside = ""),
+    safeguards = c(
+      if (refine == "is") list(psis_k = 0.3, psis_fallback = FALSE),
+      if (refine == "imh") list(accept_rate = 0.5, accept_flag = FALSE, suggested_n_samples = 1000,
+        ess_min = 500, ess_flag = FALSE, random_walk_ran = random_walk),
+      list(map_z = 1, map_z_flag = FALSE, prior_flag = FALSE, prior_outside = "", size_flag = FALSE,
+        size_outside = "")
+    ),
     evidence = if (evidence) list(log_evidence = -100 - length(ffx) - length(rfx), psis_k = 0.3, pool_psis_k = 0.2),
     report = list(),
-    result = list(n_samples = S, n = nrow(data))
+    result = list(n_samples = S, n = nrow(data)),
+    row = 1L
   )
   mock_env$call <- list(data = data, formula = formula, priors = priors, family = family,
     n_samples = n_samples, refine = refine, random_walk = random_walk, evidence = evidence, seed = seed)
   mock_env$calls <- c(mock_env$calls, list(mock_env$call))
   mock_env$out <- out
   out
+}
+
+# One call for a list of data frames or of priors: the draws of each entry, NULL for a dataset with
+# too few groups, and an error if all have. An entry's draws depend on its place, as a seed
+# reproduces a batch as a whole.
+mock_sample_many <- function(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
+  mock_env$many <- list(data = data, formula = formula, priors = priors, family = family,
+    n_samples = n_samples, refine = refine, random_walk = random_walk, evidence = evidence, seed = seed)
+  one_dataset <- is.data.frame(data)
+  outs <- lapply(seq_along(if (one_dataset) priors else data), function(i) {
+    tryCatch({
+      out <- getOption("metabeta.sampler")$sample(if (one_dataset) data else data[[i]], formula,
+        if (one_dataset) priors[[i]] else priors, family, n_samples, refine, random_walk, evidence, seed + i)
+      if (one_dataset) out$row <- i
+      out
+    }, error = identity)
+  })
+  failed <- vapply(outs, inherits, TRUE, "error")
+  if (all(failed)) stop(outs[[1]])
+  outs[failed] <- list(NULL)
+  mock_env$outs <- outs
+  outs
 }
 
 # Python's prior table (prior_table): N(100, 25) on the intercept, N(0, 2.5) on the slopes,
@@ -117,24 +145,31 @@ mock_prior_table <- function(data, formula, priors, family) {
 
 # MetaBeta.predict and MetaBeta.log_lik: one value per draw and row (data = NULL: the fitted
 # rows), named by the rows' 0-based positions; log-likelihoods are negative.
-mock_predict <- function(result, data, kind, random, seed) {
+mock_predict <- function(result, data, kind, random, seed, row) {
   set.seed(seed)
   n <- if (is.null(data)) result$n else nrow(data)
   out <- matrix(rnorm(result$n_samples * n), result$n_samples, n, dimnames = list(NULL, seq_len(n) - 1))
-  mock_env$predict_call <- list(result = result, data = data, kind = kind, random = random, seed = seed)
+  mock_env$predict_call <- list(result = result, data = data, kind = kind, random = random, seed = seed, row = row)
   mock_env$predict_calls <- c(mock_env$predict_calls, list(mock_env$predict_call))
   mock_env$predicted <- out
   out
 }
 
-mock_log_lik <- function(result, data, random, seed) {
-  out <- -1 - abs(mock_predict(result, data, "loglik", random, seed))
+mock_log_lik <- function(result, data, random, seed, row) {
+  out <- -1 - abs(mock_predict(result, data, "loglik", random, seed, row))
   mock_env$predicted <- out
   out
 }
 
-mock_python <- list(sample = mock_sample, prior_table = mock_prior_table, predict = mock_predict,
-  log_lik = mock_log_lik)
+mock_python <- list(sample = mock_sample, sample_many = mock_sample_many, prior_table = mock_prior_table,
+  predict = mock_predict, log_lik = mock_log_lik)
+
+# what readRDS() makes of Python's result
+null_pointer <- function() {
+  null <- structure(new.env(), class = "python.builtin.object")
+  assign("pyobj", methods::new("externalptr"), null)
+  null
+}
 
 with_sampler <- function(sampler, code) {
   old <- options(metabeta.sampler = sampler)
@@ -178,9 +213,22 @@ python_available <- local({
   function() is.null(getOption("metabeta.sampler")) && isTRUE(available)
 })
 
+# the mock's draws under safeguards of the test's choice; `at` limits them to the calls whose data
+# have these numbers of rows
+mock_with <- function(..., at = NULL) {
+  changed <- list(...)
+  sampler <- mock_python
+  sampler$sample <- function(data, ...) {
+    out <- mock_sample(data, ...)
+    if (is.null(at) || nrow(data) %in% at) out$safeguards[names(changed)] <- changed
+    out
+  }
+  sampler
+}
+
 skip_if_no_python <- function() {
   testthat::skip_on_cran()
   if (!isTRUE(tryCatch(python_available(), error = function(e) FALSE))) {
-    testthat::skip("metabeta Python package (>= 0.10.0) is not available")
+    testthat::skip("metabeta Python package (>= 0.11.1) is not available")
   }
 }
