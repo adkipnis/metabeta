@@ -725,6 +725,24 @@ def test_log_likelihood_poisson_with_mask():
     torch.testing.assert_close(ll, expected)
 
 
+def test_log_likelihood_poisson_is_finite_where_the_rate_underflows():
+    ffx = torch.tensor(
+        [[[-110.0], [1.0]]], requires_grad=True
+    )  # (1, 2, 1): exp(-110) = 0 in float32
+    y = torch.tensor([0.0, 2.0]).view(1, 1, 2, 1)
+    X = torch.ones(1, 1, 2, 1)
+
+    ll = log_likelihood(
+        ffx, torch.ones(1, 2), torch.zeros(1, 1, 2, 1), y, X, X, likelihood_family=2
+    )
+    ll.sum().backward()
+
+    # the sum of y η - exp(η) - log y! over y = 0 and y = 2, and its gradient in η
+    rate = torch.tensor([0.0, np.e])
+    torch.testing.assert_close(ll[0], torch.tensor([-220.0, 2.0]) - 2 * rate - np.log(2))
+    torch.testing.assert_close(ffx.grad[0, :, 0], 2.0 - 2 * rate)
+
+
 def test_posterior_predictive_dist_poisson():
     b, m, n, s, d, q = 2, 3, 5, 10, 2, 1
     ffx = torch.randn(b, s, d) * 0.3
