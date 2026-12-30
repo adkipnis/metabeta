@@ -110,16 +110,6 @@ def posterior_predictive_nll(
         raise ValueError(f'unknown mode: {mode}')
 
 
-def posterior_predictive_sample(
-    pp: D.Distribution,
-    data: dict[str, torch.Tensor],
-) -> torch.Tensor:
-    mask = data['mask_n'].unsqueeze(-1)
-    y_rep = pp.sample((1,)).squeeze(0)
-    y_rep = y_rep * mask
-    return y_rep   # (b, m, n, s)
-
-
 def _pred_quantile(
     y_rep: torch.Tensor,
     levels: torch.Tensor,
