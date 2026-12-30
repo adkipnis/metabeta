@@ -136,6 +136,9 @@ INTERNAL_PREFIXES = tuple(str(Path(m.__file__).parent) + os.sep for m in (metabe
 # rows (dataset × prior) per chunk of ``sample`` when ``batch_size`` is None, fewer where the
 # chunk would pass the element budget (``chunk_rows``); the CUDA value is measured in #42
 CHUNK_ROWS = {'cpu': 64, 'cuda': 256}
+# largest share of padding in a chunk of a list of datasets when ``batch_size`` is None: on a laptop
+# CPU, 50 datasets with 10-80 groups ran slower than a loop from 0.1 on at 4,000 draws (#119)
+CHUNK_PADDING = {'cpu': 0.05, 'cuda': 1.0}
 # warnings list at most this many datasets or rows, then the count
 LISTED_ROWS = 5
 # A submodel's limits on a dataset's dimensions: below a minimum or above a hard maximum it cannot
@@ -310,7 +313,9 @@ class MetaBeta:
             Rows (one dataset under one prior) ``sample`` runs at a time through every
             stage, from the network pass to the diagnostics; ``None`` takes 64 rows on CPU
             and 256 on CUDA.  Large datasets run fewer rows at a time, so that a chunk's largest
-            tensor stays within 1 GiB; lower it if they still run out of memory.
+            tensor stays within 1 GiB; lower it if they still run out of memory.  With ``None`` on
+            CPU, a list of datasets also runs fewer rows at a time where their sizes differ, so
+            that padding makes up at most 5% of a chunk and the call takes no longer than a loop.
         warmup:
             Build every submodel and run one discarded sampling pass on dummy data while
             loading, so the first ``sample`` call is as fast as later ones.  ``False`` loads
@@ -707,7 +712,7 @@ class MetaBeta:
 
         ``seed`` seeds torch for this call only: two calls with one seed return the same draws,
         as after ``torch.manual_seed(seed)``, and the caller's CPU and CUDA random streams stay
-        as they were.  It reproduces the call as a whole, so a dataset's draws differ between a
+        as they were.  It reproduces the call as a whole, so a dataset's draws can differ between a
         batched and a separate call, and between containers that order or size datasets
         differently.
         """
@@ -740,8 +745,15 @@ class MetaBeta:
         # and within the element budget
         order = sorted(prepared, key=lambda label: self._size_key(prepared[label]))
         max_rows = self.batch_size or CHUNK_ROWS[preset]
+        # the rows of collated input are not sorted by size, so the bound would leave chunks of
+        # one or two
+        bounded = container and self.batch_size is None
         chunks = _cut_chunks(
-            prepared, order, draws=_pool_size(n_samples, method), max_rows=max_rows
+            prepared,
+            order,
+            draws=_pool_size(n_samples, method),
+            max_rows=max_rows,
+            max_padding=CHUNK_PADDING[preset] if bounded else 1.0,
         )
         pieces: dict[Hashable, list[dict[str, Any]]] = {label: [] for label in prepared}
         results: dict[Hashable, RouterResult] = {}
@@ -2780,7 +2792,12 @@ def _as_container(data: Any) -> list[Hashable] | None:
 
 
 def _cut_chunks(
-    items: dict[Hashable, _Prepared], order: list[Hashable], *, draws: int, max_rows: int
+    items: dict[Hashable, _Prepared],
+    order: list[Hashable],
+    *,
+    draws: int,
+    max_rows: int,
+    max_padding: float,
 ) -> list[list[tuple[Hashable, int, int]]]:
     """Chunks over the items' rows in ``order`` as (label, start, end) slices, cut by
     ``chunk_rows``: a chunk never mixes submodels, and a dataset's rows may span chunks."""
@@ -2791,7 +2808,7 @@ def _cut_chunks(
         sizes = [row_sizes(items[label].batch['mask_n']) for label in labels]
         m = np.concatenate([m_i for m_i, _ in sizes])
         n = np.concatenate([n_i for _, n_i in sizes])
-        for start, end in chunk_rows(m, n, draws=draws, max_rows=max_rows):
+        for start, end in chunk_rows(m, n, draws=draws, max_rows=max_rows, max_padding=max_padding):
             chunk = []
             for label, cells in itertools.groupby(rows[start:end], key=lambda row: row[0]):
                 index = [i for _, i in cells]

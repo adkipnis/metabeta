@@ -31,7 +31,7 @@ import torch
 from metabeta.datasets.preprocessor import DataPreprocessor
 from metabeta.models.api import MetaBeta
 from metabeta.posthoc.metropolis import LocalMoves
-from metabeta.utils.dataloader import chunk_rows
+from metabeta.utils.dataloader import chunk_rows, concat_batches
 from test_router import _write_tiny_approximator_checkpoint, _write_two_submodel_checkpoint
 
 
@@ -1538,20 +1538,28 @@ def test_progress_bar_shows_only_for_more_than_one_chunk(
     assert '/5 [' in err and 'dataset/s' in err
 
 
-def test_chunks_stay_within_the_element_budget(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
+@pytest.fixture
+def passes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, ...]]:
+    """The shape of each chunk's network pass: rows, groups, observations, draws."""
+    shapes = []
+    run = MetaBeta._run_routed
+
+    def recording(self, batch, routes, *, n_samples, **kwargs):
+        shapes.append((*batch['mask_n'].shape, n_samples))
+        return run(self, batch, routes, n_samples=n_samples, **kwargs)
+
+    monkeypatch.setattr(MetaBeta, '_run_routed', recording)
+    return shapes
+
+
+def test_chunks_stay_within_the_element_budget(
+    api: MetaBeta, passes: list[tuple[int, ...]], monkeypatch: pytest.MonkeyPatch
+):
     # the largest dataset's rows (12 groups of 10) fit two to a chunk, at the IMH pool of 164
     budget = 2 * 12 * 10 * 164
     monkeypatch.setattr(
         'metabeta.models.api.chunk_rows', functools.partial(chunk_rows, max_elements=budget)
     )
-    passes = []
-    run = MetaBeta._run_routed
-
-    def recording(self, batch, routes, *, n_samples, **kwargs):
-        passes.append((*batch['mask_n'].shape, n_samples))
-        return run(self, batch, routes, n_samples=n_samples, **kwargs)
-
-    monkeypatch.setattr(MetaBeta, '_run_routed', recording)
     dfs = [_sleepstudy(m=12), _sleepstudy(m=8, n_i=6, seed=2), _sleepstudy(m=6, seed=3)]
 
     results = api.sample(dfs, formula=_FORMULA, priors=_prior_grid(3), n_samples=64)
@@ -1575,11 +1583,38 @@ def test_default_chunk_is_64_rows(api: MetaBeta, capsys: pytest.CaptureFixture):
     assert '/65 [' in capsys.readouterr().err
 
 
+def test_a_list_of_mixed_sizes_splits_into_chunks_of_similar_sizes(
+    api: MetaBeta, passes: list[tuple[int, ...]]
+):
+    kwargs = dict(formula=_FORMULA, n_samples=8)
+    mixed = [_sleepstudy(m=m) for m in (40, 5, 12, 40, 11, 5, 12)]
+
+    api.sample(mixed, **kwargs)
+    assert [(b, m) for b, m, _, _ in passes] == [(2, 5), (3, 12), (2, 40)]
+
+    passes.clear()
+    MetaBeta(api.joint_checkpoint, warmup=False, batch_size=64).sample(mixed, **kwargs)
+    assert [(b, m) for b, m, _, _ in passes] == [(7, 40)]
+
+
+def test_priors_and_collated_input_keep_their_chunks(api: MetaBeta, passes: list[tuple[int, ...]]):
+    api.sample(_sleepstudy(), formula=_FORMULA, priors=_prior_grid(5), n_samples=8)
+    assert [(b, m) for b, m, _, _ in passes] == [(5, 12)]
+
+    passes.clear()
+    batches = [
+        api.prepare_data(_sleepstudy(m=m), formula=_FORMULA, stage='batch') for m in (40, 5, 40)
+    ]
+    api.sample(concat_batches(batches), n_samples=8)
+    assert [(b, m) for b, m, _, _ in passes] == [(3, 40)]
+
+
 def test_from_pretrained_says_batch_size_counts_rows():
     doc = inspect.getdoc(MetaBeta.from_pretrained)
     section = doc.split('batch_size:')[1].split('warmup:')[0]
 
     assert 'rows' in section and '64' in section and 'CUDA' in section
+    assert 'padding' in section and '5%' in section
 
 
 def _two_studies() -> list[pd.DataFrame]:
@@ -1906,12 +1941,12 @@ def test_seed_reproduces_a_container_call(api: MetaBeta):
     torch.manual_seed(1)
     first = api.sample(dfs, **kwargs)
     again = api.sample(dfs, **kwargs)
-    alone = api.sample(dfs['b'], **kwargs)
+    alone = api.sample(dfs['a'], **kwargs)  # the larger dataset, so its chunk runs second
 
     assert torch.equal(torch.rand(3), expected)
     for key in dfs:
         assert torch.equal(first[key].proposal.samples_g, again[key].proposal.samples_g)
-    assert not torch.equal(first['b'].proposal.samples_g, alone.proposal.samples_g)
+    assert not torch.equal(first['a'].proposal.samples_g, alone.proposal.samples_g)
 
 
 def test_validation_entries_carry_their_dataset_label(api: MetaBeta):
