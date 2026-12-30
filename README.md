@@ -79,8 +79,9 @@ draws = 1000   acceptance = 0.78   min ESS = 456   PSIS k̂ = 0.240   MAP z = 0.
 - **Units**: ms, and ms per day for `Days` (lme4: 251.4 and 10.47).
 - **Last line**: the diagnostics are explained in the [FAQ](#faq).
 - **More**: `mb.rfx_summary(result)` prints each subject's random effects, and
-  `mb.plot_parameters(result)` visualizes posterior draws. The [tutorials](#tutorials) cover
-  `posterior_draws`, `group_draws`, `posterior_predictive` and `bayes_factor`.
+  `mb.plot_parameters(result)` plots each parameter's posterior over its prior. The
+  [tutorials](#tutorials) cover `plot_ppd`, `plot_agreement`, `posterior_draws`, `group_draws`,
+  `posterior_predictive` and `bayes_factor`.
 
 ## If you prefer working in R
 

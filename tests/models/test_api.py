@@ -20,9 +20,11 @@ import matplotlib
 
 matplotlib.use('Agg', force=True)
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
 import pytest
+from bayesvet import plotting
 from scipy import special, stats
 import torch
 
@@ -87,11 +89,6 @@ def test_column_names_keep_the_dataframe_spelling(api: MetaBeta):
     assert 'days' not in summary and 'treatment' not in summary
     rfx = api.rfx_summary(result)
     assert '\nDays:\n' in rfx and 'days' not in rfx
-    grid = api.plot_parameters(result)
-    labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
-    plt.close(grid.figure)
-    assert 'Days' in labels and any('Treatment' in label for label in labels)
-    assert not any('days' in label or 'treatment' in label for label in labels)
 
 
 def test_formula_without_fixed_terms_fits_the_intercept_only(api: MetaBeta):
@@ -189,10 +186,6 @@ def test_fixed_term_order_does_not_change_the_fit(api: MetaBeta):
     later_rows = _table_rows(api.posterior_summary(later), 'Fixed Effects:')
     assert list(later_rows) == ['Intercept', 'Noise', 'Days']
     assert later_rows == first_rows
-    grid = api.plot_parameters(later)
-    labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
-    plt.close(grid.figure)
-    assert labels.index('Noise') < labels.index('Days')
 
 
 def test_prior_assigned_by_name_follows_the_term_in_both_orderings(api: MetaBeta):
@@ -451,109 +444,171 @@ def test_a_group_without_responses_takes_no_label(api: MetaBeta):
     assert api.group_draws(result).columns.get_level_values('group').unique().tolist() == labels
 
 
-def _grid_draws(grid) -> np.ndarray:
-    """The draws a plot_parameters grid shows, (S, D), read from its upper scatter cells."""
-    n = grid.axes.shape[0]
-    first = grid.axes[0, 1].collections[0].get_offsets()[:, 1]
-    rest = [grid.axes[0, j].collections[0].get_offsets()[:, 0] for j in range(1, n)]
-    return np.column_stack([first, *rest]).astype(float)
+@pytest.fixture
+def plotted(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple]]:
+    """The arguments after the Axes that each BayesVet plot receives, call by call."""
+    calls = {
+        name: []
+        for name in ('posterior_density', 'posterior_pairs', 'marginal', 'predictive_density')
+    }
+
+    def record(name: str, plot):
+        def call(axes, *args, **kwargs):
+            calls[name].append(args)
+            plot(axes, *args, **kwargs)
+
+        return call
+
+    for name in calls:
+        monkeypatch.setattr(plotting, name, record(name, getattr(plotting, name)))
+    yield calls
+    plt.close('all')
 
 
-def _prior_curve(grid, i: int) -> tuple[np.ndarray, np.ndarray]:
-    """The prior overlay (x, density) drawn on the grid's i-th diagonal cell."""
-    ax = grid.axes[i, i]
-    twins = [a for a in grid.figure.axes if a is not ax and a.bbox.bounds == ax.bbox.bounds]
-    (line,) = [line for a in twins for line in a.get_lines()]
-    return np.asarray(line.get_xdata(), float), np.asarray(line.get_ydata(), float)
+def _titles(figure) -> list[str]:
+    """The cells' titles on a drawn figure (matplotlib parses mathtext on drawing)."""
+    figure.canvas.draw()
+    return [ax.get_title() for ax in figure.axes]
 
 
-def test_parameter_plot_draws_random_effects_and_slope_prior_at_days_zero(api: MetaBeta):
-    df = _sleepstudy()
+def test_parameter_plots_show_the_posterior_draws(api: MetaBeta, plotted):
+    drug = np.where(np.random.default_rng(1).random(120) < 0.4, 'yes', 'no')
     result = api.sample(
-        df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
+        _sleepstudy(Drug=drug),
+        formula='Reaction ~ Drug + (Drug | Subject)',
+        priors={'wide': None, 'narrow': {'fixed': {'Drug': {'tau': 0.5}}}},
+        n_samples=64,
+        fit_preprocessor=True,
     )
-    s = df['Days'].std(ddof=0)
-    sd0, sd1, rho = _random_slope_draws(result)
-    sd0_orig, rho_orig = _intercept_at_days_zero(sd0, sd1, rho, df)
 
-    grid = api.plot_parameters(result)
-    draws = _grid_draws(grid)  # Intercept, Days, σ_Intercept, σ_Days, σ_ε, ρ
-    x, density = _prior_curve(grid, 3)
-    plt.close(grid.figure)
+    densities = api.plot_parameters(result, prior_id='narrow')
+    pairs = api.plot_parameters(result, prior_id='narrow', pairs=True)
 
-    assert draws.shape[1] == 6
-    np.testing.assert_allclose(draws[:, 2], sd0_orig, rtol=1e-4)
-    np.testing.assert_allclose(draws[:, 3], sd1 / s, rtol=1e-4)
-    np.testing.assert_allclose(draws[:, 5], rho_orig, rtol=1e-4, atol=1e-5)
-    tau = result.prior_params['tau_rfx'][0, 1] * df['Reaction'].std(ddof=0) / s
-    np.testing.assert_allclose(density, stats.halfnorm.pdf(x, scale=tau), rtol=1e-5)
+    draws = api.posterior_draws(result, prior_id='narrow').to_numpy()
+    np.testing.assert_array_equal(plotted['posterior_density'][0][0], draws)
+    np.testing.assert_array_equal(plotted['posterior_pairs'][0][0], draws)
+    assert isinstance(densities, Figure) and isinstance(pairs, Figure)
+    titles = _titles(densities)
+    assert len(titles) == 6
+    pairs.canvas.draw()
+    assert [ax.get_ylabel() for ax in pairs.axes[:36:6]] == titles  # the first of each row
+    assert (pairs.get_size_inches() * pairs.dpi).max() < 1500  # moderate in a notebook
 
 
-def test_exponential_sd_prior_is_drawn_as_an_exponential(api: MetaBeta):
+def test_parameter_plot_labels_render_the_summary_names(wide_api: MetaBeta):
+    df = _interaction_study().rename(columns={'Dose': 'Dose$'})
+    df['Drug'] = np.where(df['Drug'] == 1, r'5\day {$}', 'none')
+    result = wide_api.sample(
+        df,
+        formula='Reaction ~ Dose$ + Days*Drug + (Days*Drug | Subject)',
+        n_samples=64,
+        fit_preprocessor=True,
+    )
+
+    titles = _titles(wide_api.plot_parameters(result, with_prior=False))
+
+    drug = r'\text{Drug}_{\text{5\\day \{\$\}}}'
+    assert titles == [
+        'Intercept',
+        r'Dose\$',
+        'Days',
+        f'${drug}$',
+        rf'$\text{{Days}}\text{{:}}{drug}$',
+        r'$\sigma_{\text{Intercept}}$',
+        r'$\sigma_{\text{Days}}$',
+        rf'$\sigma_{{{drug}}}$',
+        rf'$\sigma_{{\text{{Days}}\text{{:}}{drug}}}$',
+        r'$\sigma_{\text{Residual}}$',
+        'Corr(Intercept, Days)',
+        rf'$\text{{Corr(}}\text{{Intercept}}\text{{, }}{drug}\text{{)}}$',
+        rf'$\text{{Corr(}}\text{{Intercept}}\text{{, }}\text{{Days}}\text{{:}}{drug}\text{{)}}$',
+        rf'$\text{{Corr(}}\text{{Days}}\text{{, }}{drug}\text{{)}}$',
+        rf'$\text{{Corr(}}\text{{Days}}\text{{, }}\text{{Days}}\text{{:}}{drug}\text{{)}}$',
+        rf'$\text{{Corr(}}{drug}\text{{, }}\text{{Days}}\text{{:}}{drug}\text{{)}}$',
+    ]
+
+
+def _assert_follows(draws: np.ndarray, cdf, name: str) -> None:
+    """The draws' quantiles sit at their levels under `cdf`, a function or draws of the same
+    distribution."""
+    levels = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
+    quantiles = np.quantile(draws, levels)
+    if isinstance(cdf, np.ndarray):
+        found = np.searchsorted(np.sort(cdf), quantiles) / len(cdf)
+    else:
+        found = cdf(quantiles)
+    np.testing.assert_allclose(found, levels, atol=0.015, err_msg=name)
+
+
+@pytest.mark.parametrize('fixed', ['normal', 'student'])
+@pytest.mark.parametrize('sd', ['halfnormal', 'halfstudent', 'exponential'])
+def test_parameter_plot_draws_each_prior_family_at_days_zero(
+    api: MetaBeta, plotted, fixed: str, sd: str
+):
     df = _sleepstudy()
     result = api.sample(
         df,
         formula='Reaction ~ Days + (1 + Days | Subject)',
+        priors={
+            'fixed': {'family': fixed, 'Days': {'nu': 0.3, 'tau': 0.5}},
+            'random_sd': {'family': sd, 'Days': {'tau': 0.7}},
+            'sigma_eps': {'family': sd, 'tau': 0.4},
+        },
         n_samples=64,
         fit_preprocessor=True,
-        priors={'random_sd': {'family': 'exponential', 'Days': {'tau': 0.7}}},
     )
+    sd_y, mu, s = df['Reaction'].std(ddof=0), df['Days'].mean(), df['Days'].std(ddof=0)
 
-    grid = api.plot_parameters(result)
-    x, density = _prior_curve(grid, 3)  # σ_Days
-    plt.close(grid.figure)
+    api.plot_parameters(result)
 
-    scale = 0.7 * df['Reaction'].std(ddof=0) / df['Days'].std(ddof=0)
-    np.testing.assert_allclose(density, stats.expon.pdf(x, scale=scale), rtol=1e-5)
-
-
-def _cdf_at(curve: tuple[np.ndarray, np.ndarray], points: np.ndarray) -> np.ndarray:
-    """The CDF of a density drawn on a grid, at the given points."""
-    x, density = curve
-    cdf = np.concatenate([[0.0], np.cumsum((density[1:] + density[:-1]) / 2 * np.diff(x))])
-    return np.interp(points, x, cdf / cdf[-1])
-
-
-def test_prior_overlays_without_closed_form_match_the_pushforward(api: MetaBeta):
-    df = _sleepstudy()
-    result = api.sample(
-        df, formula='Reaction ~ Days + (1 + Days | Subject)', n_samples=64, fit_preprocessor=True
-    )
-
-    grid = api.plot_parameters(result)
-    curves = {'sd0': _prior_curve(grid, 2), 'rho': _prior_curve(grid, 5)}
-    plt.close(grid.figure)
-
-    # the prior pushed through A by hand: half-normal SDs and, for q = 2, an LKJ(eta)
-    # correlation 2 Beta(eta, eta) - 1
+    prior = dict(zip(api.posterior_draws(result), plotted['posterior_density'][0][1].T))
+    assert {len(draws) for draws in prior.values()} == {20_000}
+    # a slope, its SD and σ_Residual keep their family, rescaled
+    family = stats.norm() if fixed == 'normal' else stats.t(5)
+    sd_cdf = {
+        'halfnormal': stats.halfnorm.cdf,
+        'halfstudent': lambda x: 2 * stats.t(5).cdf(x) - 1,
+        'exponential': stats.expon.cdf,
+    }[sd]
+    _assert_follows(prior['Days'], lambda x: family.cdf((x * s / sd_y - 0.3) / 0.5), 'Days')
+    _assert_follows(prior['σ_Days'], lambda x: sd_cdf(x * s / sd_y / 0.7), 'σ_Days')
+    _assert_follows(prior['σ_Residual'], lambda x: sd_cdf(x / sd_y / 0.4), 'σ_Residual')
+    # the rest have no closed form for every family: push the priors to Days = 0 by hand, with
+    # an LKJ(eta) correlation of 2 Beta(eta, eta) - 1 for q = 2
     rng = np.random.default_rng(1)
     n = 200_000
-    tau = result.prior_params['tau_rfx'][0, :2] * df['Reaction'].std(ddof=0)
-    eta = float(result.prior_params['eta_rfx'][0])
-    sd0, sd1 = np.abs(rng.normal(size=(2, n))) * tau[:, None]
-    rho = 2 * rng.beta(eta, eta, n) - 1
+    pp = {key: value[0] for key, value in result.prior_params.items()}
+    b0, b1 = pp['nu_ffx'][:2, None] + pp['tau_ffx'][:2, None] * family.rvs((2, n), rng)
+    sd_draws = {
+        'halfnormal': lambda: np.abs(rng.normal(size=(2, n))),
+        'halfstudent': lambda: np.abs(rng.standard_t(5, size=(2, n))),
+        'exponential': lambda: rng.exponential(size=(2, n)),
+    }[sd]()
+    sd0, sd1 = sd_y * pp['tau_rfx'][:2, None] * sd_draws
+    rho = 2 * rng.beta(pp['eta_rfx'], pp['eta_rfx'], n) - 1
     sd0_orig, rho_orig = _intercept_at_days_zero(sd0, sd1, rho, df)
+    intercept = df['Reaction'].mean() + sd_y * (b0 - b1 * mu / s)
+    _assert_follows(prior['Intercept'], intercept, 'Intercept')
+    _assert_follows(prior['σ_Intercept'], sd0_orig, 'σ_Intercept')
+    _assert_follows(prior['Corr(Intercept, Days)'], rho_orig, 'Corr(Intercept, Days)')
 
-    levels = np.array([0.1, 0.25, 0.5, 0.75, 0.9])
-    for key, draws in [('sd0', sd0_orig), ('rho', rho_orig)]:
-        cdf = _cdf_at(curves[key], np.quantile(draws, levels))
-        np.testing.assert_allclose(cdf, levels, atol=0.015, err_msg=key)
 
-
-def test_prior_overlay_of_a_mixed_sd_has_one_peak(api: MetaBeta):
-    result = api.sample(
-        _sleepstudy(),
-        formula='Reaction ~ Days + (1 + Days | Subject)',
+def test_correlation_prior_takes_the_number_of_random_effects(wide_api: MetaBeta, plotted):
+    result = wide_api.sample(
+        _interaction_study(),
+        formula='Reaction ~ Days + Dose + (Days + Dose | Subject)',
+        priors={'corr_rfx': {'eta': 1.0}},
         n_samples=64,
         fit_preprocessor=True,
     )
 
-    grid = api.plot_parameters(result)
-    _, density = _prior_curve(grid, 2)  # σ_Intercept at Days = 0
-    plt.close(grid.figure)
+    wide_api.plot_parameters(result)
 
-    rising = np.diff(density) > 0
-    assert np.count_nonzero(rising[:-1] & ~rising[1:]) == 1
+    # one correlation of q = 3 effects under LKJ(1) is 2 Beta(1.5, 1.5) - 1, although the model
+    # pads to q = 4; that of two slopes stays so in the data's units
+    names = list(wide_api.posterior_draws(result))
+    draws = plotted['posterior_density'][0][1][:, names.index('Corr(Days, Dose)')]
+    _assert_follows(draws, lambda x: stats.beta(1.5, 1.5).cdf((x + 1) / 2), 'Corr(Days, Dose)')
 
 
 def _warnings_of(call) -> tuple[object, list[warnings.WarningMessage]]:
@@ -866,8 +921,6 @@ def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api
     assert double.prior_params['eta_rfx'][0] == 0
     for key in ('ffx', 'sigma_rfx', 'rfx'):
         assert torch.equal(getattr(double.proposal, key), getattr(single.proposal, key))
-    corr = api.posterior_draws(double, x_scale='standardized')['Corr(Intercept, Days)']
-    assert (corr == 0).all()
     with pytest.raises(ValueError, match=r'\|\|'):
         api.sample(
             df,
@@ -876,6 +929,27 @@ def test_double_bar_fits_random_effects_uncorrelated_at_the_predictors_means(api
             n_samples=8,
             fit_preprocessor=True,
         )
+
+
+@pytest.mark.parametrize('x_scale', ['original', 'standardized'])
+@pytest.mark.parametrize(('slope', 'name'), [('Days', 'Days'), ('Drug', 'Drug_yes')])
+def test_uncorrelated_random_effects_report_no_correlation(
+    api: MetaBeta, slope: str, name: str, x_scale: str
+):
+    drug = np.where(np.random.default_rng(1).random(120) < 0.4, 'yes', 'no')
+    result = api.sample(
+        _sleepstudy(Drug=drug),
+        formula=f'Reaction ~ {slope} + ({slope} || Subject)',
+        n_samples=64,
+        fit_preprocessor=True,
+    )
+
+    draws = api.posterior_draws(result, x_scale=x_scale)
+    assert list(draws) == ['Intercept', name, 'σ_Intercept', f'σ_{name}', 'σ_Residual']
+    assert 'Corr' not in api.posterior_summary(result, x_scale=x_scale)
+    titles = _titles(api.plot_parameters(result))
+    assert len(titles) == 5 and not any('Corr' in title for title in titles)
+    plt.close('all')
 
 
 @pytest.mark.parametrize('partner', ['a_b', 'c'])
@@ -969,37 +1043,93 @@ def test_a_fit_with_an_infinite_draw_leaves_the_other_fits(
     assert torch.isnan(result.diagnostics['fit_vals']).tolist() == [False, True]
 
 
-def test_plot_ppd_renders_at_notebook_size(api: MetaBeta, monkeypatch: pytest.MonkeyPatch):
-    shown = []
-    monkeypatch.setattr(
-        plt, 'show', lambda: shown.append(plt.gcf().get_size_inches() * plt.gcf().dpi)
-    )
+def test_plot_ppd_shows_the_posterior_predictive_of_each_prior(api: MetaBeta, plotted):
     result = api.sample(
         _sleepstudy(),
         formula='Reaction ~ Days + (1 | Subject)',
+        priors={'wide_1': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}},
+        n_samples=128,
+        fit_preprocessor=True,
+    )
+
+    both = api.plot_ppd(result, seed=0)
+    one = api.plot_ppd(result, ['narrow'], seed=0)
+
+    cells = plotted['predictive_density']
+    draws = np.linspace(0, 127, 64, dtype=int)  # 64 of the 128, evenly spaced
+    for cell, prior in zip(cells, ['wide_1', 'narrow', 'narrow'], strict=True):
+        y, y_rep = api.posterior_predictive(result, prior_id=prior, seed=0)
+        np.testing.assert_array_equal(cell[0], y_rep[:, draws].T)
+        np.testing.assert_array_equal(cell[1], y)
+    assert _titles(both) == ['wide_1', 'narrow']
+    assert _titles(one) == ['narrow']
+    assert (both.get_size_inches() * both.dpi).max() < 1000  # moderate in a notebook
+
+
+def test_plot_ppd_of_one_prior_needs_no_title(api: MetaBeta):
+    result = api.sample(_sleepstudy(), formula=_FORMULA, n_samples=8, fit_preprocessor=True)
+
+    figure = api.plot_ppd(result)  # fewer draws than replications
+
+    assert _titles(figure) == ['']
+    plt.close(figure)
+
+
+@pytest.mark.parametrize('family', [1, 2], ids=['bernoulli', 'poisson'])
+def test_plots_of_a_discrete_outcome_return_figures(tmp_path: Path, plotted, family: int):
+    path = tmp_path / 'joint.pt'
+    _write_tiny_approximator_checkpoint(
+        path, max_d=4, max_q=2, likelihood_family=family, analytical_refinement='light'
+    )
+    api = MetaBeta(path, warmup=False)
+    y = np.random.default_rng(0).poisson(2.0, 120)
+    df = _sleepstudy().assign(y=np.minimum(y, 1) if family == 1 else y)
+    result = api.sample(
+        df,
+        formula='y ~ Days + (Days | Subject)',
+        likelihood_family=family,
         n_samples=64,
         fit_preprocessor=True,
     )
 
-    api.plot_ppd(result)
+    assert isinstance(api.plot_ppd(result), Figure)
+    assert isinstance(api.plot_parameters(result), Figure)
 
-    (pixels,) = shown
-    assert pixels.max() < 1000  # the default dpi; saved files keep the plotting DPI
+    ((y_rep, y_obs),) = plotted['predictive_density']
+    assert set(np.unique(y_obs)) == set(np.unique(df['y']))
+    assert (y_rep % 1 == 0).all() and (family == 2 or y_rep.max() <= 1)
+    assert plotted['posterior_density'][0][1].shape == (20_000, 5)  # no σ_Residual
 
 
-def test_plot_ppd_seed_reproduces_the_figure_and_keeps_the_callers_stream(
-    api: MetaBeta, monkeypatch: pytest.MonkeyPatch
-):
-    figures = []
+def test_agreement_plot_shows_the_draws_of_both_results(api: MetaBeta, plotted):
+    priors = {'wide': None, 'narrow': {'fixed': {'Days': {'tau': 0.5}}}}
+    kwargs = dict(priors=priors, fit_preprocessor=True, formula='Reaction ~ Days + (1 | Subject)')
+    result = api.sample(_sleepstudy(), n_samples=64, **kwargs)
+    reference = api.sample(_sleepstudy(), n_samples=128, **kwargs)
 
-    def show():
-        plt.gcf().canvas.draw()
-        figures.append(np.asarray(plt.gcf().canvas.buffer_rgba()).copy())
+    figure = api.plot_agreement(result, reference, prior_id='narrow')
 
-    monkeypatch.setattr(plt, 'show', show)
+    ((candidate, baseline),) = plotted['marginal']
+    expected = api.posterior_draws(result, prior_id='narrow')
+    np.testing.assert_array_equal(candidate, expected)
+    np.testing.assert_array_equal(baseline, api.posterior_draws(reference, prior_id='narrow'))
+    assert len(_titles(figure)) == len(expected.columns)
+
+
+def test_agreement_plot_refuses_results_with_different_parameters(api: MetaBeta):
+    df = _sleepstudy(Noise=np.random.default_rng(1).normal(size=120))
+    kwargs = dict(n_samples=8, fit_preprocessor=True)
+    result = api.sample(df, formula='Reaction ~ Days + (1 | Subject)', **kwargs)
+    other = api.sample(df, formula='Reaction ~ Noise + (1 | Subject)', **kwargs)
+
+    with pytest.raises(ValueError, match='Days.*Noise'):
+        api.plot_agreement(result, other)
+
+
+def test_no_plot_moves_the_callers_random_stream(api: MetaBeta):
     result = api.sample(
         _sleepstudy(),
-        formula='Reaction ~ Days + (1 | Subject)',
+        formula='Reaction ~ Days + (1 + Days | Subject)',
         n_samples=64,
         fit_preprocessor=True,
     )
@@ -1007,11 +1137,13 @@ def test_plot_ppd_seed_reproduces_the_figure_and_keeps_the_callers_stream(
     expected = torch.rand(3)
 
     torch.manual_seed(1)
-    api.plot_ppd(result, seed=0)
+    api.plot_parameters(result)
+    api.plot_parameters(result, pairs=True)
+    api.plot_agreement(result, result)
     api.plot_ppd(result, seed=0)
 
     assert torch.equal(torch.rand(3), expected)
-    assert np.array_equal(figures[0], figures[1])
+    plt.close('all')
 
 
 def test_posterior_draws_match_the_summary(api: MetaBeta):
@@ -2009,11 +2141,8 @@ def test_nuts_leaves_the_input_unchanged(api: MetaBeta, nuts_fit):
         np.testing.assert_array_equal(result.safeguards[key], value, err_msg=key)
 
 
-def test_nuts_footer_prints_the_nuts_diagnostics_and_every_report_runs(
-    api: MetaBeta, nuts_fit, monkeypatch: pytest.MonkeyPatch
-):
-    _, nuts, _ = nuts_fit
-    monkeypatch.setattr(plt, 'show', lambda: None)
+def test_nuts_footer_prints_the_nuts_diagnostics_and_every_report_runs(api: MetaBeta, nuts_fit):
+    result, nuts, _ = nuts_fit
 
     footer = _footer(api.posterior_summary(nuts, prior_id='noise'))
     assert list(footer) == ['draws', 'max R-hat', 'min ESS', 'divergences', 'R²']
@@ -2026,9 +2155,13 @@ def test_nuts_footer_prints_the_nuts_diagnostics_and_every_report_runs(
     assert footer['divergences'] == str(sg['divergences'][1])
     assert api.group_draws(nuts).shape == (100, 12 * 2)
     assert 'Days' in api.rfx_summary(nuts)
-    plt.close(api.plot_parameters(nuts).figure)
-    api.plot_ppd(nuts)
-    plt.close('all')
+    for figure in (
+        api.plot_parameters(nuts),
+        api.plot_ppd(nuts),
+        api.plot_agreement(result, nuts, prior_id='noise'),
+    ):
+        assert isinstance(figure, Figure)
+        plt.close(figure)
     y, y_rep = api.posterior_predictive(nuts, prior_id='noise')
     assert y_rep.shape == (len(y), 100)
 
@@ -2372,10 +2505,7 @@ def test_prior_lines_without_closed_form_hold_at_mean_of_the_partner(wide_api: M
 _RANDOM_PRODUCT = 'Reaction ~ Days*Dose + (1 + Days*Dose | Subject)'
 
 
-def test_every_report_runs_on_an_interaction_fit(
-    wide_api: MetaBeta, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(plt, 'show', lambda: None)
+def test_every_report_runs_on_an_interaction_fit(wide_api: MetaBeta):
     df = _interaction_study()
     priors = {'wide': None, 'narrow': {'fixed': {'Days:Dose': {'tau': 0.5}}}}
     kwargs = dict(n_samples=64, fit_preprocessor=True, evidence=True)
@@ -2386,12 +2516,10 @@ def test_every_report_runs_on_an_interaction_fit(
     y, y_rep = wide_api.posterior_predictive(result, prior_id='narrow')
     assert y_rep.shape == (len(df), 64)
     assert '\nDays:Dose:\n' in wide_api.rfx_summary(result)
-    grid = wide_api.plot_parameters(result)
-    grid.figure.canvas.draw()  # mathtext parses the labels on drawing
-    labels = [ax.get_ylabel() for ax in grid.axes[:, 0]]
-    plt.close(grid.figure)
-    assert 'Days:Dose' in labels and r'$\sigma_{\mathrm{Days:Dose}}$' in labels
-    wide_api.plot_ppd(result)
+    titles = _titles(wide_api.plot_parameters(result))
+    assert 'Days:Dose' in titles
+    assert r'$\sigma_{\text{Days}\text{:}\text{Dose}}$' in titles
+    assert _titles(wide_api.plot_ppd(result)) == ['wide', 'narrow']
     plt.close('all')
 
 

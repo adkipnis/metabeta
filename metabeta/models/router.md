@@ -310,7 +310,7 @@ dimensions before reassembly or padded to a common result shape with masks.
 
 - Posterior predictive checks using existing `metabeta.evaluation.predictive` and
   `metabeta.evaluation.summary` utilities.
-- Posterior sample plots via `metabeta.plotting.parameters`.
+- Posterior sample plots via `metabeta.plotting.result`.
 - Parameter summary table with marginal means, medians, and 95% credible intervals.
 
 Diagnostics should run after routing and sampling, and should respect original

@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy import stats
 import torch
 from torch import distributions as D
 
@@ -19,6 +20,7 @@ from metabeta.utils.families import (
     log_prob_sigma,
     one_hot_family,
     posterior_predictive_dist,
+    sample_corr_torch,
     sample_ffx_np,
     sample_ffx_torch,
     sample_sigma_np,
@@ -302,6 +304,23 @@ def test_roundtrip_ffx_student():
     x = sample_ffx_torch(loc, scale, family, (20,)).permute(1, 0, 2)
     lp = log_prob_ffx(x, loc.unsqueeze(1), scale.unsqueeze(1), family)
     assert torch.all(torch.isfinite(lp))
+
+
+@pytest.mark.parametrize('eta', [1.0, 2.0])
+@pytest.mark.parametrize('q', [1, 2, 3, 5])
+def test_sample_corr_torch_has_the_lkj_marginals(q, eta):
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        corr = sample_corr_torch(eta, q, (50_000,)).numpy()
+
+    np.testing.assert_allclose(corr.diagonal(axis1=1, axis2=2), 1, atol=1e-5)
+    # every entry of LKJ(eta) is 2 Beta(a, a) - 1 with a = eta + (q - 2) / 2
+    a = eta + (q - 2) / 2
+    levels = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
+    for i, j in zip(*np.tril_indices(q, -1)):
+        quantiles = np.quantile(corr[:, i, j], levels)
+        found = stats.beta(a, a).cdf((quantiles + 1) / 2)
+        np.testing.assert_allclose(found, levels, atol=0.01, err_msg=f'{i}, {j}')
 
 
 def test_roundtrip_sigma_halfnormal():

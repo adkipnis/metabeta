@@ -84,13 +84,13 @@ NUTS_FLOORS = {
 DROPPED_RESEARCH_DEPS = {'bambi', 'datasets', 'rpy2'}
 
 # floors that Colab's preinstalled versions (Python 3.13) meet, since pip replaces a package below
-# its floor, except scikit-learn, whose floor is BayesVet's; arviz 1.x breaks Colab's pymc, which
-# needs arviz<1
+# its floor, except scikit-learn and matplotlib, whose floors are BayesVet's; arviz 1.x breaks
+# Colab's pymc, which needs arviz<1
 COLAB_FLOORS = {
     'numpy': '>=2.3',
     'pandas': '>=2.2.3',
     'scikit-learn': '>=1.8',
-    'matplotlib': '>=3.10.0',
+    'matplotlib': '>=3.11',
     'arviz-stats': '>=1.3.0',
 }
 

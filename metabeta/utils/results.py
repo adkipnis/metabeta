@@ -44,14 +44,6 @@ def get_corr_rfx_names(q: int) -> list[str]:
     return [rf'$\rho_{{{j}{i}}}$' for i in range(q) for j in range(i)]
 
 
-def get_all_names(d: int, q: int, has_sigma_eps: bool = True) -> dict[str, list[str]]:
-    return {
-        'ffx': get_names('ffx', d),
-        'sigmas': get_names('sigmas', q, has_sigma_eps),
-        'rfx': get_names('rfx', q),
-    }
-
-
 def join_globals(data: dict[str, torch.Tensor]) -> torch.Tensor:
     parts = [data['ffx'], data['sigma_rfx']]
     if 'sigma_eps' in data:

@@ -1,15 +1,7 @@
-import matplotlib
-
-matplotlib.use('Agg', force=True)
-
 import numpy as np
-import pytest
 from matplotlib import colors as mcolors
-from matplotlib import pyplot as plt
-from matplotlib.collections import PolyCollection
-from matplotlib.lines import Line2D
 
-from metabeta.utils.plot import PALETTE, legend_proxy
+from metabeta.utils.plot import PALETTE
 
 # largest configuration currently trained: 16 ffx + 5 sigma_rfx + sigma_eps + 5 rfx
 MAX_SERIES = 27
@@ -63,55 +55,6 @@ def test_consecutive_colours_are_distinguishable():
 
     # catches an extension that drops a near-twin next to an existing entry
     assert min(adjacent) > 6.0
-
-
-def test_scatter_proxy_is_opaque_and_keeps_colour_and_size():
-    fig, ax = plt.subplots()
-    handle = ax.scatter([0, 1], [0, 1], color='#b924f2', s=70, alpha=SCATTER_ALPHA, label='b0')
-
-    proxy = legend_proxy(handle, 'b0')
-
-    assert isinstance(proxy, Line2D)
-    assert proxy.get_alpha() in (None, 1.0)
-    assert mcolors.to_hex(proxy.get_color()) == '#b924f2'
-    # scatter carries area in pt^2; the proxy needs the diameter
-    assert proxy.get_markersize() == pytest.approx(np.sqrt(70))
-    plt.close(fig)
-
-
-def test_proxy_does_not_disturb_the_plotted_transparency():
-    fig, ax = plt.subplots()
-    handle = ax.scatter([0, 1], [0, 1], color='#30e22e', s=70, alpha=SCATTER_ALPHA, label='b1')
-
-    legend_proxy(handle, 'b1')
-
-    # opaque legend, untouched points
-    assert float(np.asarray(handle.get_facecolor())[0][3]) == pytest.approx(SCATTER_ALPHA)
-    plt.close(fig)
-
-
-def test_line_proxy_keeps_colour():
-    fig, ax = plt.subplots()
-    (handle,) = ax.plot([0, 1], [0, 1], color='#e61a41', alpha=0.75, label='cov')
-
-    proxy = legend_proxy(handle, 'cov')
-
-    assert isinstance(proxy, Line2D)
-    assert mcolors.to_hex(proxy.get_color()) == '#e61a41'
-    assert proxy.get_alpha() in (None, 1.0)
-    plt.close(fig)
-
-
-def test_band_handles_pass_through_untouched():
-    fig, ax = plt.subplots()
-    handle = ax.fill_between([0, 1], [0, 0], [1, 1], color='grey', alpha=0.15, label='95% CB')
-
-    proxy = legend_proxy(handle, '95% CB')
-
-    # bands must stay translucent areas, not opaque markers
-    assert proxy is handle
-    assert isinstance(proxy, PolyCollection)
-    plt.close(fig)
 
 
 def test_extended_entries_match_the_pastel_tier_lightness():
