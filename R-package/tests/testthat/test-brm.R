@@ -14,7 +14,7 @@ test_that("brm() hands Python the data frame, the formula and the number of draw
   expect_identical(call$family, "gaussian")
   expect_equal(call$n_samples, 80)
   expect_identical(call$seed, 3)
-  expect_true(call$refine)
+  expect_identical(call$refine, "imh")
   expect_null(call$priors)
 
   # 4 chain-major chains of 20 draws, every second kept
@@ -216,9 +216,65 @@ test_that("one warning lists the columns Python's preprocessing changed", {
 })
 
 test_that("sampling runs 4 chains and ignores other values of 'chains' with a warning", {
-  expect_warning(fit <- fit_mock(y ~ x + (1 | g), chains = 2), "runs 4 Metropolis-Hastings chains")
+  expect_warning(fit <- fit_mock(y ~ x + (1 | g), chains = 2), "layout of 4 chains")
   expect_identical(nchains(fit), 4L)
   expect_equal(mock_env$call$n_samples, 80)
+})
+
+test_that("control = list(refine = 'is') corrects the draws by importance sampling", {
+  fit <- fit_mock(y ~ x + (1 | g), control = list(refine = "is"))
+  expect_identical(mock_env$call$refine, "is")
+  expect_false(mock_env$call$random_walk)
+  # the layout of 4 chains, without a burn-in
+  expect_identical(nchains(fit), 4L)
+  expect_equal(as.matrix(fit, variable = "b_x")[, 1], mock_env$out$draws$x)
+  text <- paste(capture.output(print(fit)), collapse = "\n")
+  expect_match(text, "iter = 20; warmup = 0;", fixed = TRUE)
+  expect_match(text, "importance sampling")
+  expect_match(text, "Pareto k of the weights: 0.30", fixed = TRUE)
+  expect_match(text, "Rhat does not diagnose")
+  expect_no_match(text, "acceptance rate")
+})
+
+test_that("random_walk = TRUE implies Metropolis-Hastings and contradicts an explicit 'is'", {
+  fit_mock(y ~ x + (1 | g), control = list(random_walk = TRUE))
+  expect_identical(mock_env$call[c("refine", "random_walk")], list(refine = "imh", random_walk = TRUE))
+  expect_error(fit_mock(y ~ x + (1 | g), control = list(refine = "is", random_walk = TRUE)), "refine = 'imh'")
+  expect_error(fit_mock(y ~ x + (1 | g), control = list(refine = "nuts")), "'imh'.*'is'")
+
+  # the option counts as the argument, which overrides it
+  old <- options(metabeta.random_walk = TRUE)
+  on.exit(options(old))
+  expect_error(fit_mock(y ~ x + (1 | g), control = list(refine = "is")), "refine = 'imh'")
+  fit_mock(y ~ x + (1 | g), control = list(refine = "is", random_walk = FALSE))
+  expect_identical(mock_env$call$refine, "is")
+})
+
+test_that("an algorithm that returns the network posterior ignores refine", {
+  fit <- fit_mock(y ~ x + (1 | g), algorithm = "meanfield", control = list(refine = "is"))
+  expect_false(mock_env$call$refine)
+  expect_match(paste(capture.output(suppressWarnings(print(fit))), collapse = " "), "without Metropolis-Hastings refinement")
+})
+
+test_that("a failed Pareto k check warns, and the summary names the network posterior", {
+  failed <- mock_with(psis_k = 0.93, psis_fallback = TRUE)
+  expect_warning(
+    fit <- with_sampler(failed, brm(y ~ x + (1 | g), data = sim_data(), iter = 40, warmup = 20, seed = 1,
+      control = list(refine = "is"))),
+    "Pareto k.*0\\.93.*control = list\\(random_walk = TRUE\\)"
+  )
+  expect_match(
+    paste(capture.output(suppressWarnings(print(fit))), collapse = " "),
+    "Pareto k of the importance weights was 0\\.93 > 0\\.7, so the draws are the uncorrected network posterior"
+  )
+})
+
+test_that("update() keeps the correction, and random_walk = TRUE switches it", {
+  fit <- fit_mock(y ~ x + (1 | g), control = list(refine = "is"))
+  with_mock(update(fit, seed = 5))
+  expect_identical(mock_env$call$refine, "is")
+  with_mock(update(fit, seed = 5, control = list(random_walk = TRUE)))
+  expect_identical(mock_env$call[c("refine", "random_walk")], list(refine = "imh", random_walk = TRUE))
 })
 
 test_that("priors and data outside the trained range warn once in brms' terms", {
