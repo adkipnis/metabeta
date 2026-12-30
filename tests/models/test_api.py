@@ -2674,6 +2674,23 @@ def test_original_priors_on_the_intercept_and_a_main_effect_apply_at_the_means(w
     assert tau == pytest.approx([50.0 / sd_y, 5.0 * s_days / sd_y])
 
 
+def test_each_of_several_original_priors_keeps_its_own_values(api: MetaBeta):
+    df = _sleepstudy()
+    priors = {
+        'tight': {'fixed': {'Days': {'tau': 1.0}}, 'random_sd': {'Days': {'tau': 2.0}}},
+        'default': None,
+        'wide': {'fixed': {'Days': {'nu': 5.0, 'tau': 20.0}}, 'sigma_eps': {'tau': 40.0}},
+    }
+    formula = 'Reaction ~ Days + (Days | Subject)'
+    call = dict(formula=formula, prior_scale='original', n_samples=8)
+    together = api.sample(df, priors=priors, **call)
+
+    for row, prior in enumerate(priors.values()):
+        alone = api.sample(df, priors=prior, **call)
+        for key, values in alone.prior_params.items():
+            assert together.prior_params[key][row] == pytest.approx(values[0]), key
+
+
 @pytest.mark.parametrize('stage', ['dataset', 'batch'])
 def test_original_priors_need_data_with_its_units(api: MetaBeta, stage: str):
     prepared = api.prepare_data(_sleepstudy(), formula=_FORMULA, stage=stage)
