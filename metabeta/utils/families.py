@@ -264,6 +264,26 @@ def sample_sigma_torch(
     return out
 
 
+def sample_corr_torch(eta: float, q: int, shape: tuple[int, ...]) -> torch.Tensor:
+    """Sample correlation matrices from LKJ(eta). Returns (*shape, q, q).
+
+    The onion method (Lewandowski et al., 2009, sec. 3.2): row k of the Cholesky factor (from 0)
+    has a uniform direction and a squared norm from Beta(k / 2, eta + (q - 1 - k) / 2) left of
+    the diagonal. The sampler of torch's LKJCholesky takes Beta(k - 1 / 2, .) instead, which is
+    only right for q = 2 (https://github.com/pytorch/pytorch/issues/201656).
+    """
+    if q == 1:
+        return torch.ones(*shape, 1, 1)
+    k = torch.arange(1, q)
+    norm2 = D.Beta(k / 2, eta + (q - 1 - k) / 2).sample(shape)  # (*shape, q - 1)
+    rows = torch.randn(*shape, q - 1, q - 1).tril()
+    rows = rows / rows.norm(dim=-1, keepdim=True) * norm2.sqrt().unsqueeze(-1)
+    L = torch.nn.functional.pad(rows, (0, 1, 1, 0))  # (*shape, q, q)
+    diagonal = (1 - L.square().sum(-1)).clamp_min(0).sqrt()  # (*shape, q)
+    L = L + torch.diag_embed(diagonal)
+    return L @ L.mT
+
+
 # ---------------------------------------------------------------------------
 # NumPy likelihood simulation
 # ---------------------------------------------------------------------------
