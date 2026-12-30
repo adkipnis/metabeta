@@ -40,7 +40,7 @@ summary.metabetafit <- function(object, priors = FALSE, prob = 0.95, robust = FA
   table <- as.data.frame(do.call(posterior::summarise_draws, c(list(draws), measures)))
   rownames(table) <- table$variable
   table$variable <- NULL
-  if (any(table$Rhat > 1.05, na.rm = TRUE)) {
+  if (mb$method != "is" && any(table$Rhat > 1.05, na.rm = TRUE)) {
     warning2("Parts of the model have not converged (some Rhats are > 1.05). Be careful when analysing the results! We recommend running more iterations and/or setting stronger priors.")
   }
 
@@ -64,6 +64,7 @@ summary.metabetafit <- function(object, priors = FALSE, prob = 0.95, robust = FA
   out$sampler <- paste0("metabeta(", mb$method, ")")
   out$method <- mb$method
   out$accept_rate <- mb$safeguards$accept_rate
+  out[c("pareto_k", "uncorrected")] <- mb$safeguards[c("psis_k", "psis_fallback")]
   out$chains <- nchains(object)
   out$iter <- mb$iter
   out$warmup <- mb$warmup
@@ -113,6 +114,11 @@ print.metabetasummary <- function(x, digits = 2, short = getOption("brms.short_s
     if (x$method == "imh") {
       cat("For each parameter, Bulk_ESS\nand Tail_ESS are effective sample size measures, and Rhat is the potential\nscale reduction factor on split chains (at convergence, Rhat = 1).\n")
       cat(sprintf("The Metropolis-Hastings acceptance rate of the network proposal was %.2f.\n", x$accept_rate))
+    } else if (x$method == "is" && x$uncorrected) {
+      cat(sprintf("The Pareto k of the\nimportance weights was %.2f > 0.7, so the draws are the uncorrected network posterior.\n", x$pareto_k))
+    } else if (x$method == "is") {
+      cat("The draws come from\nimportance sampling: draws of the network posterior, weighted by the exact posterior\nand resampled to equal weights ")
+      cat(sprintf("(Pareto k of the weights: %.2f).\nRhat does not diagnose these draws.\n", x$pareto_k))
     } else if (x$method == "flow") {
       cat("The draws are independent draws from\nmetabeta's network posterior, without Metropolis-Hastings refinement.\n")
     } else {
@@ -252,7 +258,8 @@ get_y <- function(x, resp = NULL, sort = FALSE, warn = FALSE, ...) x$metabeta$mo
 #' Update a fitted model
 #'
 #' Refit a model with a changed formula, data or other arguments of [brm()];
-#' everything else is reused (as in \pkg{brms}).
+#' everything else is reused (as in \pkg{brms}), the correction of the network's
+#' posterior included.
 #'
 #' @param object A fitted model.
 #' @param formula. Changes to the formula, e.g. `~ . + x`.
@@ -274,7 +281,7 @@ update.metabetafit <- function(object, formula., newdata = NULL, recompile = NUL
     formula = formula, data = newdata %||% object$data, family = object$family,
     prior = object$metabeta$user_prior, sample_prior = object$metabeta$sample_prior,
     algorithm = object$algorithm, empty = is.null(object$fit),
-    control = list(random_walk = isTRUE(object$metabeta$random_walk))
+    control = list(refine = object$metabeta$refine, random_walk = isTRUE(object$metabeta$random_walk))
   )
   sampling <- intersect(c("chains", "iter", "warmup", "thin"), names(object$stan_args))
   args <- c(args, object$stan_args[sampling])

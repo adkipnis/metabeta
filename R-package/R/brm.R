@@ -14,6 +14,13 @@
 #' variational algorithms (`"meanfield"`, `"fullrank"`, `"pathfinder"`) and
 #' `"laplace"` return the network's posterior without this correction.
 #'
+#' `control = list(refine = "is")` corrects the draws by importance sampling
+#' instead: it weights them by the exact posterior and resamples them to equal
+#' weights. The result keeps the layout of 4 chains, but `Rhat` does not diagnose
+#' it. The Pareto k of the weights does, and above 0.7 metabeta returns the
+#' network's posterior without correction and warns. [brm_multiple()] uses it by
+#' default for a list of datasets.
+#'
 #' Where the network's proposal fits the posterior poorly, the chains repeat few
 #' draws and a warning says so. `control = list(random_walk = TRUE)` then
 #' continues those chains with random-walk Metropolis-Hastings moves on the same
@@ -31,8 +38,8 @@
 #' @param fit A previous fit whose formula, data, family and priors are reused.
 #' @param chains,iter,warmup,thin The model yields
 #'   `chains * ceiling((iter - warmup) / thin)` draws. With
-#'   `algorithm = "sampling"`, `chains` is always 4, the number of chains
-#'   metabeta runs; any other value is ignored with a warning.
+#'   `algorithm = "sampling"`, `chains` is always 4; any other value is ignored
+#'   with a warning.
 #' @param algorithm `"sampling"`, or `"meanfield"`, `"fullrank"`,
 #'   `"pathfinder"`, `"laplace"` for the network's posterior without correction.
 #' @param seed Seed; `NA` takes one from R's random numbers, so `set.seed()`
@@ -43,10 +50,12 @@
 #' @param file_refit `"never"`, `"always"` or `"on_change"` (refit when data,
 #'   formula, family or priors changed).
 #' @param empty If `TRUE`, return the model without fitting it.
-#' @param control A list. `random_walk = TRUE` continues the Metropolis-Hastings
-#'   chains with random-walk moves where their effective sample size is low (see
-#'   Details); the default is the option `metabeta.random_walk` (`FALSE`). Other
-#'   entries, which tune Stan, are ignored.
+#' @param control A list. `refine` is the correction of the network's posterior:
+#'   `"imh"` (Metropolis-Hastings, the default) or `"is"` (importance sampling).
+#'   `random_walk = TRUE` continues the Metropolis-Hastings chains with
+#'   random-walk moves where their effective sample size is low (see Details), so
+#'   it implies `"imh"`; the default is the option `metabeta.random_walk`
+#'   (`FALSE`). Other entries, which tune Stan, are ignored.
 #' @param save_pars With `save_pars(all = TRUE)` (as brms requires for
 #'   [bridge_sampler()]), the marginal likelihood is computed during the fit, so
 #'   that [bridge_sampler()] returns at once instead of repeating the fit.
@@ -56,6 +65,7 @@
 #'   Ignored.
 #' @param ... Ignored.
 #' @return An object of class `c("metabetafit", "brmsfit")`.
+#' @seealso [brm_multiple()] for many datasets, priors or formulas in one call.
 #' @examples
 #' \dontrun{
 #' data("sleepstudy", package = "lme4")
@@ -102,7 +112,7 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
     stop2("metabeta cannot draw from the prior alone (sample_prior = 'only'). Use brms::brm() for prior predictive checks.")
   }
   if (algorithm == "sampling" && chains != IMH_CHAINS) {
-    warning2("metabeta runs ", IMH_CHAINS, " Metropolis-Hastings chains, so 'chains = ", chains, "' is ignored.")
+    warning2("metabeta returns its draws in the layout of ", IMH_CHAINS, " chains, so 'chains = ", chains, "' is ignored.")
     chains <- IMH_CHAINS
   }
   if (is.brmsfit(fit)) {
@@ -122,11 +132,15 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
   out <- new_metabetafit(model, prior, data_name, algorithm, file)
   out$prior <- prior_table(model, prior)
   out$metabeta$sample_prior <- sample_prior
-  out$metabeta$random_walk <- isTRUE(control$random_walk %||% getOption("metabeta.random_walk", FALSE))
+  out$metabeta[c("refine", "random_walk")] <- correction(control, default = "imh")
   out$metabeta$compute_evidence <- isTRUE(save_pars$all) || isTRUE(save_all_pars)
+  out$stan_args <- list(chains = chains, iter = iter, warmup = warmup, thin = thin)
   if (empty) return(out)
   out$metabeta$seed <- if (is.na(seed)) sample.int(.Machine$integer.max, 1) else seed
-  out <- add_draws(out, chains, iter, warmup, thin)
+  sampled <- sample_fit(out)
+  report_data_changes(list(sampled), list(names(model$data)))
+  report_safeguards(list(sampled), n_samples(out))
+  out <- add_draws(out, sampled)
   if (!is.null(file)) saveRDS(out, file = file, compress = file_compress)
   out
 }
@@ -134,6 +148,20 @@ brm <- function(formula, data, family = gaussian(), prior = NULL, autocor = NULL
 #' @rdname brm
 #' @export
 mb <- brm
+
+# How the network's posterior is corrected: refine, "imh" (Metropolis-Hastings) or "is" (importance
+# sampling), and whether random-walk moves continue the chains, which implies "imh".
+correction <- function(control, default) {
+  random_walk <- isTRUE(control$random_walk %||% getOption("metabeta.random_walk", FALSE))
+  refine <- control$refine %||% if (random_walk) "imh" else default
+  if (!isTRUE(refine %in% c("imh", "is"))) {
+    stop2("Entry 'refine' of 'control' must be 'imh' (Metropolis-Hastings) or 'is' (importance sampling).")
+  }
+  if (random_walk && refine == "is") {
+    stop2("random_walk = TRUE continues Metropolis-Hastings chains, so it needs refine = 'imh' in 'control'.")
+  }
+  list(refine = refine, random_walk = random_walk)
+}
 
 needs_refit <- function(cached, model, prior) {
   !identical(deparse1(cached$formula$formula), deparse1(model$formula$formula)) ||
@@ -159,17 +187,15 @@ new_metabetafit <- function(model, user_prior, data_name, algorithm, file) {
   )
 }
 
-# Sample with Python and store the draws, under brms' names, in x$fit.
-add_draws <- function(x, chains, iter, warmup, thin) {
+# Store the draws Python sampled for the model (python_sample()'s output), under brms' names, in
+# x$fit.
+add_draws <- function(x, out) {
   mb <- x$metabeta
   model <- mb$model
-  n_iter <- iter - warmup
-  n_samples <- chains * n_iter
-  out <- sample_fit(x, n_samples, evidence = isTRUE(mb$compute_evidence) && n_samples >= 64)
-  report_data_changes(out$report, names(model$data))
-  report_safeguards(out, n_samples)
+  args <- x$stan_args
+  n_iter <- args$iter - args$warmup
   variables <- brms_variables(model, out)
-  if (mb$sample_prior == "yes") variables <- c(variables, prior_variables(model, x$prior, n_samples))
+  if (mb$sample_prior == "yes") variables <- c(variables, prior_variables(model, x$prior, n_samples(x)))
 
   # the group-level effects, described as in brms
   prefix <- paste0("sd_", model$group, "__")
@@ -182,25 +208,51 @@ add_draws <- function(x, chains, iter, warmup, thin) {
 
   # The draws are chain-major: chain c holds draws (c - 1) * n_iter + 1:n_iter.
   M <- do.call(cbind, variables)
-  draws_array <- array(M, dim = c(n_iter, chains, ncol(M)), dimnames = list(NULL, NULL, colnames(M)))
-  x$fit <- posterior::as_draws_array(draws_array[seq(1, n_iter, by = thin), , , drop = FALSE])
+  draws_array <- array(M, dim = c(n_iter, args$chains, ncol(M)), dimnames = list(NULL, NULL, colnames(M)))
+  x$fit <- posterior::as_draws_array(draws_array[seq(1, n_iter, by = args$thin), , , drop = FALSE])
 
   burnin <- if (out$method == "imh") out$burnin else 0
-  x$metabeta[c("method", "safeguards", "iter", "warmup", "thin")] <- list(out$method, out$safeguards, n_iter + burnin, burnin, thin)
+  x$metabeta[c("method", "safeguards", "iter", "warmup", "thin")] <- list(out$method, out$safeguards, n_iter + burnin, burnin, args$thin)
   x$metabeta$evidence <- out$evidence
   # Python's result, for predictions; copies of the fit share it, and saveRDS() keeps a null pointer
-  x$metabeta$python <- list2env(list(result = out$result))
-  x$stan_args <- list(chains = chains, iter = iter, warmup = warmup, thin = thin, seed = mb$seed)
+  x$metabeta$python <- list2env(out[c("result", "row")])
+  x$stan_args$seed <- mb$seed
   x
 }
 
-# MetaBeta.sample on the fit's model, as brm() called it; the same seed gives the same draws.
-sample_fit <- function(x, n_samples, evidence) {
+# The number of draws Python returns, before thinning.
+n_samples <- function(x) x$stan_args$chains * (x$stan_args$iter - x$stan_args$warmup)
+
+# MetaBeta.sample on the fit's model; the same seed gives the same draws. By default, the evidence
+# is computed if the fit was to save all parameters.
+sample_fit <- function(x, evidence = needs_evidence(x)) {
+  model <- x$metabeta$model
+  sample_with(python_sample, x, model$data, model$priors, evidence)
+}
+
+needs_evidence <- function(x) isTRUE(x$metabeta$compute_evidence) && n_samples(x) >= 64
+
+# One MetaBeta.sample call for fits that differ in their data or their priors (`by`) only.
+sample_batch <- function(fits, by) {
+  models <- lapply(fits, function(x) x$metabeta$model)
+  first <- models[[1]]
+  shared <- c("python_formula", if (by == "data") "priors")
+  if (!all(vapply(models, function(m) identical(m[shared], first[shared]), TRUE))) {
+    stop2("The formula or the priors stand for other columns in some of the datasets, so one call cannot fit them all. Fit them one by one with brm().")
+  }
+  data <- if (by == "data") lapply(models, `[[`, "data") else first$data
+  priors <- if (by == "prior") lapply(models, `[[`, "priors") else first$priors
+  sample_with(python_sample_many, fits[[1]], data, priors, needs_evidence(fits[[1]]))
+}
+
+# python_sample() or python_sample_many() under the settings of the fit `x`.
+sample_with <- function(python, x, data, priors, evidence) {
   mb <- x$metabeta
-  model <- mb$model
+  # a fit saved by version 0.10 has no 'refine'
+  refine <- if (x$algorithm == "sampling") mb$refine %||% "imh" else FALSE
   tryCatch(
-    python_sample(model$data, model$python_formula, model$priors, model$likelihood, n_samples,
-      refine = x$algorithm == "sampling", random_walk = isTRUE(mb$random_walk),
+    python(data, mb$model$python_formula, priors, mb$model$likelihood, n_samples(x),
+      refine = refine, random_walk = identical(refine, "imh") && isTRUE(mb$random_walk),
       evidence = evidence, seed = mb$seed),
     error = explain_python_error
   )
@@ -215,8 +267,13 @@ python_result <- function(x) {
   if (!inherits(holder$result, "python.builtin.object") || !reticulate::py_is_null_xptr(holder$result)) {
     return(holder$result)
   }
-  args <- x$stan_args
-  out <- sample_fit(x, args$chains * (args$iter - args$warmup), evidence = FALSE)
+  if (isTRUE(x$metabeta$batch)) {
+    stop2(
+      "This saved fit comes from a list of fits by brm_multiple(), whose seed reproduces the whole ",
+      "list only, so it cannot predict. Refit it with update()."
+    )
+  }
+  out <- sample_fit(x, evidence = FALSE)
   refit <- do.call(cbind, brms_variables(x$metabeta$model, out))[kept_draws(x), , drop = FALSE]
   if (!isTRUE(all.equal(unname(refit), unname(as.matrix(x, variable = colnames(refit)))))) {
     stop2(
@@ -224,6 +281,7 @@ python_result <- function(x) {
       "metabeta), so it cannot predict. Refit it with update()."
     )
   }
+  holder$row <- out$row
   holder$result <- out$result
 }
 

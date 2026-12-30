@@ -125,13 +125,15 @@ that \code{\link[=bridge_sampler]{bridge_sampler()}} returns at once instead of 
 
 \item{chains, iter, warmup, thin}{The model yields
 \code{chains * ceiling((iter - warmup) / thin)} draws. With
-\code{algorithm = "sampling"}, \code{chains} is always 4, the number of chains
-metabeta runs; any other value is ignored with a warning.}
+\code{algorithm = "sampling"}, \code{chains} is always 4; any other value is ignored
+with a warning.}
 
-\item{control}{A list. \code{random_walk = TRUE} continues the Metropolis-Hastings
-chains with random-walk moves where their effective sample size is low (see
-Details); the default is the option \code{metabeta.random_walk} (\code{FALSE}). Other
-entries, which tune Stan, are ignored.}
+\item{control}{A list. \code{refine} is the correction of the network's posterior:
+\code{"imh"} (Metropolis-Hastings, the default) or \code{"is"} (importance sampling).
+\code{random_walk = TRUE} continues the Metropolis-Hastings chains with
+random-walk moves where their effective sample size is low (see Details), so
+it implies \code{"imh"}; the default is the option \code{metabeta.random_walk}
+(\code{FALSE}). Other entries, which tune Stan, are ignored.}
 
 \item{algorithm}{\code{"sampling"}, or \code{"meanfield"}, \code{"fullrank"},
 \code{"pathfinder"}, \code{"laplace"} for the network's posterior without correction.}
@@ -168,6 +170,13 @@ each after a short burn-in, and every \code{thin}-th draw is kept. The
 variational algorithms (\code{"meanfield"}, \code{"fullrank"}, \code{"pathfinder"}) and
 \code{"laplace"} return the network's posterior without this correction.
 
+\code{control = list(refine = "is")} corrects the draws by importance sampling
+instead: it weights them by the exact posterior and resamples them to equal
+weights. The result keeps the layout of 4 chains, but \code{Rhat} does not diagnose
+it. The Pareto k of the weights does, and above 0.7 metabeta returns the
+network's posterior without correction and warns. \code{\link[=brm_multiple]{brm_multiple()}} uses it by
+default for a list of datasets.
+
 Where the network's proposal fits the posterior poorly, the chains repeat few
 draws and a warning says so. \code{control = list(random_walk = TRUE)} then
 continues those chains with random-walk Metropolis-Hastings moves on the same
@@ -179,4 +188,7 @@ data("sleepstudy", package = "lme4")
 fit <- brm(Reaction ~ Days + (Days | Subject), data = sleepstudy)
 summary(fit)
 }
+}
+\seealso{
+\code{\link[=brm_multiple]{brm_multiple()}} for many datasets, priors or formulas in one call.
 }

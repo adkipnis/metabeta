@@ -22,5 +22,6 @@ A fitted model.
 }
 \description{
 Refit a model with a changed formula, data or other arguments of \code{\link[=brm]{brm()}};
-everything else is reused (as in \pkg{brms}).
+everything else is reused (as in \pkg{brms}), the correction of the network's
+posterior included.
 }

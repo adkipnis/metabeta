@@ -7,11 +7,14 @@
 
 .metabeta <- new.env(parent = emptyenv())
 
+# The oldest Python package that fits several priors in the data's units correctly (#115).
+PYTHON_VERSION <- "0.11.1"
+
 .onLoad <- function(libname, pkgname) {
   # Declare the Python dependency, so that reticulate installs Python and metabeta by
   # itself the first time they are needed. This has no effect when the user chose an
   # interpreter (RETICULATE_PYTHON, use_python(), ...).
-  requirement <- getOption("metabeta.python_requirement", "metabeta>=0.10.0")
+  requirement <- getOption("metabeta.python_requirement", paste0("metabeta>=", PYTHON_VERSION))
   try(reticulate::py_require(requirement, python_version = ">=3.12"), silent = TRUE)
 }
 
@@ -64,7 +67,23 @@ network <- function(likelihood) {
   .metabeta[[likelihood]]
 }
 
+# Ask uv, with which reticulate installs Python, for the PyTorch build of metabeta.device: PyPI's
+# build for Linux brings CUDA (at least 2.8 GB) and the one for Windows does not. A value set by
+# the user wins. Python packages that come later in the session need the same build, so the
+# variable stays.
+set_torch_build <- function(platform = Sys.info()[["sysname"]]) {
+  device <- getOption("metabeta.device", "cpu")
+  build <- if (startsWith(device, "cuda") && platform %in% c("Linux", "Windows")) {
+    "auto"
+  } else if (device == "cpu" && platform == "Linux") {
+    "cpu"
+  }
+  if (!is.null(build) && !nzchar(Sys.getenv("UV_TORCH_BACKEND"))) Sys.setenv(UV_TORCH_BACKEND = build)
+}
+
 import_api <- function() {
+  # reticulate installs the environment on the first import
+  if (!reticulate::py_available()) set_torch_build()
   imported <- tryCatch(import_installed("metabeta.models.api"), error = function(e) {
     if (grepl("No module named 'metabeta'|PackageNotFoundError", conditionMessage(e))) {
       stop2(
@@ -84,10 +103,10 @@ import_api <- function() {
   })
   api <- imported$module
   version <- imported$version
-  if (utils::compareVersion(version, "0.10.0") < 0) {
+  if (utils::compareVersion(version, PYTHON_VERSION) < 0) {
     stop2(
       "The 'metabeta' Python package in ", reticulate::py_config()$python, " is version ",
-      version, "; the R interface needs version 0.10.0 or later: pip install -U metabeta"
+      version, "; the R interface needs version ", PYTHON_VERSION, " or later: pip install -U metabeta"
     )
   }
   api
@@ -100,11 +119,19 @@ import_api <- function() {
 import_installed <- function(module) {
   helper <- reticulate::py_run_string(local = TRUE, convert = FALSE, "
 def import_installed(name):
-    import importlib, importlib.metadata, os, sys
+    import importlib, importlib.metadata, importlib.util, os, sys
     here = os.path.normcase(os.path.abspath(os.getcwd()))
     saved = list(sys.path)
     sys.path[:] = [p for p in saved if os.path.normcase(os.path.abspath(p or '.')) != here]
     try:
+        # On Linux, R's BLAS sits in the global symbol scope, so torch's batched GEMM
+        # (cblas_sgemm_batch) would bind to it, which crashes with OpenBLAS (#100). Loaded
+        # with RTLD_DEEPBIND, libtorch_cpu binds its own MKL symbols first.
+        spec = importlib.util.find_spec('torch')
+        if sys.platform.startswith('linux') and 'torch' not in sys.modules and spec:
+            import ctypes
+            lib = os.path.join(os.path.dirname(spec.origin), 'lib', 'libtorch_cpu.so')
+            ctypes.CDLL(lib, mode=os.RTLD_NOW | os.RTLD_DEEPBIND)
         importlib.import_module(name)
         return importlib.metadata.version('metabeta')
     finally:
@@ -125,40 +152,81 @@ LIKELIHOOD_CODES <- c(gaussian = 0L, bernoulli = 1L, poisson = 2L)
 #
 # Returns Python's output: draws (posterior_draws, one column per global parameter under
 # Python's name), groups (group_draws as values, S x (m q), with the group and term of each
-# column), method ("imh" or "flow"), burnin, safeguards, evidence (with `evidence = TRUE`) and
-# report (the dry-run audit of the preprocessing). The option `metabeta.sampler` can hold R
-# functions that stand in for Python (`sample`, with these arguments), for tests.
+# column), method ("imh", "is" or "flow"), burnin, safeguards, evidence (with `evidence = TRUE`),
+# report (the dry-run audit of the preprocessing), and result and row, Python's result and the
+# fit's place in it. `refine` is "imh", "is" or FALSE (the network's posterior). The option
+# `metabeta.sampler` can hold R functions that stand in for Python (`sample`, with these
+# arguments), for tests.
 python_sample <- function(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
   mock <- getOption("metabeta.sampler")
   if (!is.null(mock)) {
     return(mock$sample(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed))
   }
   api <- network(family)
-  code <- LIKELIHOOD_CODES[[family]]
   without_python_warnings({
-    report <- api$prepare_data(data, formula = formula, likelihood_family = code, dry_run = TRUE)
-    result <- api$sample(
-      data, formula = formula, priors = priors, prior_scale = "original",
-      likelihood_family = code, n_samples = as.integer(n_samples), refine = refine,
-      random_walk = random_walk && refine, evidence = evidence, seed = as.integer(seed)
-    )
+    report <- python_report(api, data, formula, family)
+    result <- call_sample(api, data, formula, priors, family, n_samples, refine, random_walk, evidence, seed)
   })
-  groups <- reticulate::py_call(reticulate::py_get_attr(api, "group_draws"), result)
+  read_fit(api, result, 1L, report)
+}
+
+# The fits of one MetaBeta.sample call: `data` is a list of data frames under one `priors`, or one
+# data frame under a list of `priors`. Returns a list of python_sample()'s outputs, with NULL for
+# a dataset that Python skipped; `mock$sample_many` stands in for it in tests.
+python_sample_many <- function(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
+  mock <- getOption("metabeta.sampler")
+  if (!is.null(mock)) {
+    return(mock$sample_many(data, formula, priors, family, n_samples, refine, random_walk, evidence, seed))
+  }
+  api <- network(family)
+  one_dataset <- is.data.frame(data)
+  if (one_dataset) priors <- prior_list(priors)
+  without_python_warnings({
+    result <- call_sample(api, data, formula, priors, family, n_samples, refine, random_walk, evidence, seed)
+    if (one_dataset) {
+      report <- python_report(api, data, formula, family)
+      lapply(seq_along(priors), function(row) read_fit(api, result, row, report))
+    } else {
+      Map(function(d, r) if (!is.null(r)) read_fit(api, r, 1L, python_report(api, d, formula, family)), data, result)
+    }
+  })
+}
+
+# A list of priors as Python takes it: an empty prior for the defaults, since it refuses None.
+prior_list <- function(priors) lapply(priors, function(p) p %||% stats::setNames(list(), character()))
+
+call_sample <- function(api, data, formula, priors, family, n_samples, refine, random_walk, evidence, seed) {
+  api$sample(
+    data, formula = formula, priors = priors, prior_scale = "original",
+    likelihood_family = LIKELIHOOD_CODES[[family]], n_samples = as.integer(n_samples), refine = refine,
+    random_walk = random_walk, evidence = evidence, seed = as.integer(seed)
+  )
+}
+
+python_report <- function(api, data, formula, family) {
+  api$prepare_data(data, formula = formula, likelihood_family = LIKELIHOOD_CODES[[family]], dry_run = TRUE)
+}
+
+# One fit of Python's result, whose rows are its priors.
+read_fit <- function(api, result, row, report) {
+  prior_id <- row - 1L
+  groups <- reticulate::py_call(reticulate::py_get_attr(api, "group_draws"), result, prior_id = prior_id)
   columns <- groups$columns
   sg <- result$safeguards
   list(
-    draws = api$posterior_draws(result),
+    draws = api$posterior_draws(result, prior_id = prior_id),
     groups = list(
       values = reticulate::py_to_r(groups$to_numpy()),
       group = unlist(reticulate::py_to_r(columns$get_level_values("group")$tolist())),
       term = unlist(reticulate::py_to_r(columns$get_level_values("term")$tolist()))
     ),
-    method = if (!is.null(sg$accept_rate)) "imh" else "flow",
+    method = if (!is.null(sg$accept_rate)) "imh" else if (!is.null(sg$psis_fallback)) "is" else "flow",
     burnin = reticulate::import("metabeta.posthoc.metropolis")$IMH_BURNIN,
-    safeguards = first_values(sg[setdiff(names(sg), "ess")]),
-    evidence = if (evidence) first_values(result$evidence),
+    safeguards = row_values(sg[setdiff(names(sg), "ess")], row),
+    evidence = if (!is.null(result$evidence)) row_values(result$evidence, row),
     report = report,
-    result = result
+    result = result,
+    row = row
   )
 }
 
@@ -168,16 +236,17 @@ python_sample <- function(data, formula, priors, family, n_samples, refine, rand
 # from R's random numbers, so set.seed() makes predictions reproducible.
 python_predict <- function(x, data, kind, random) {
   result <- python_result(x)
+  row <- x$metabeta$python$row
   seed <- sample.int(.Machine$integer.max, 1)
   mock <- getOption("metabeta.sampler")
   values <- if (!is.null(mock)) {
-    if (kind == "loglik") mock$log_lik(result, data, random, seed) else mock$predict(result, data, kind, random, seed)
+    if (kind == "loglik") mock$log_lik(result, data, random, seed, row) else mock$predict(result, data, kind, random, seed, row)
   } else {
     api <- network(x$metabeta$model$likelihood)
     without_python_warnings(if (kind == "loglik") {
-      api$log_lik(result, data, random = random, seed = seed)
+      api$log_lik(result, data, random = random, prior_id = row - 1L, seed = seed)
     } else {
-      api$predict(result, data, kind = kind, random = random, seed = seed)
+      api$predict(result, data, kind = kind, random = random, prior_id = row - 1L, seed = seed)
     })
   }
   unname(as.matrix(values))
@@ -195,20 +264,55 @@ python_prior_table <- function(data, formula, priors, family) {
   ))
 }
 
-# The single dataset's value of each per-dataset entry (scalars stay as they are).
-first_values <- function(x) {
-  lapply(Filter(Negate(is.null), x), function(v) if (is.character(v)) v else as.vector(v)[1])
+# The prior tables of the model under each prior of a list, in one call of Python.
+python_prior_tables <- function(data, formula, priors, family) {
+  if (!is.null(getOption("metabeta.sampler"))) {
+    return(lapply(priors, function(p) python_prior_table(data, formula, p, family)))
+  }
+  table <- python_prior_table(data, formula, prior_list(priors), family)
+  unname(split(table, table$prior))
 }
 
-# One warning listing how Python's preprocessing changed the data (its dry-run audit, which
-# names the columns in lower case), since brms fits the data as given.
-report_data_changes <- function(report, columns) {
+# The value of `row` in each entry with one value per row (scalars stay as they are).
+row_values <- function(x, row) {
+  lapply(Filter(Negate(is.null), x), function(v) as.vector(v)[min(row, length(v))])
+}
+
+# One warning for all fits of a call that failed a check, with the `value` of each. `outs` is a list
+# of python_sample()'s outputs under the names a warning lists them by. A call with one fit gets
+# its value in the header, in the format `single`.
+warn_failed <- function(outs, failed, value, header, advice, single = " (%s)") {
+  bad <- outs[vapply(outs, failed, TRUE)]
+  if (!length(bad)) return(invisible())
+  if (length(outs) == 1) return(warning2(header, sprintf(single, value(bad[[1]])), advice))
+  warning2(header, " for ", length(bad), " of ", length(outs), " fits", advice, listed(names(bad), function(k) value(bad[[k]])))
+}
+
+# The lines of a warning that lists the first five of `labels`, each with its `value(k)`.
+listed <- function(labels, value) {
+  shown <- seq_len(min(length(labels), 5))
+  lines <- paste0(labels[shown], ": ", vapply(shown, value, ""))
+  if (length(labels) > 5) lines <- c(lines, paste("... and", length(labels) - 5, "more"))
+  paste0("\n  ", lines, collapse = "")
+}
+
+# One warning listing how Python's preprocessing changed the data (its dry-run audit), since brms
+# fits the data as given. `columns` holds the column names of each fit's data.
+report_data_changes <- function(outs, columns) {
+  outs <- Map(function(out, columns) list(changes = data_changes(out$report, columns)), outs, columns)
+  warn_failed(outs, function(out) length(out$changes) > 0, function(out) paste(out$changes, collapse = "; "),
+    "metabeta's preprocessing changed the data", single = ", which brms fits as given: %s.",
+    advice = if (length(outs) > 1) ", which brms fits as given:")
+}
+
+# The changes in Python's audit, which names the columns in lower case.
+data_changes <- function(report, columns) {
   name <- function(x) {
     x <- unlist(x)
     collapse_comma(vapply(x, function(v) c(columns[tolower(columns) == tolower(v)], v)[1], ""))
   }
   rows <- function(n, why) if (isTRUE(n > 0)) sprintf("dropped %d rows %s", as.integer(n), why)
-  changes <- c(
+  c(
     if (length(report$dropped_heavy_missing)) paste("dropped the mostly missing columns", name(report$dropped_heavy_missing)),
     if (length(report$dropped_near_constant)) paste("dropped the near-constant columns", name(report$dropped_near_constant)),
     if (length(report$dropped_correlated)) paste("dropped the collinear columns", name(report$dropped_correlated)),
@@ -220,62 +324,55 @@ report_data_changes <- function(report, columns) {
     rows(report$dropped_nonfinite_y_rows, "without a finite response"),
     rows(report$dropped_missing_group_rows, "without a group")
   )
-  if (length(changes)) {
-    warning2("metabeta's preprocessing changed the data, which brms fits as given: ", paste(changes, collapse = "; "), ".")
-  }
 }
 
-# Turn the safeguards Python computed (and whose warnings were silenced) into R warnings.
-report_safeguards <- function(out, n_samples) {
-  sg <- out$safeguards
-  moved <- isTRUE(sg$random_walk_ran)
-  if (out$method == "imh" && isTRUE(sg$accept_flag) && !moved) {
-    warning2(
-      sprintf("The Metropolis-Hastings acceptance rate is low (%.2f): ", sg$accept_rate),
-      "the network's proposal fits this posterior poorly and the draws may be under-dispersed. ",
-      sprintf("Consider at least %d post-warmup draws ", as.integer(sg$suggested_n_samples)),
+# Turn the safeguards Python computed (and whose warnings were silenced) into R warnings, one per
+# check for all fits of a call.
+report_safeguards <- function(outs, n_samples) {
+  flag <- function(name) function(out) isTRUE(out$safeguards[[name]])
+  chains_flag <- function(name) function(out) flag(name)(out) && !flag("random_walk_ran")(out)
+  number <- function(format, name) function(out) sprintf(format, out$safeguards[[name]])
+  suggested <- vapply(outs, function(out) if (chains_flag("accept_flag")(out)) as.numeric(out$safeguards$suggested_n_samples) else 0, 0)
+  warn_failed(outs, chains_flag("accept_flag"), number("%.2f", "accept_rate"),
+    "The Metropolis-Hastings acceptance rate is low", paste0(
+      ": the network's proposal fits this posterior poorly and the draws may be under-dispersed. ",
+      sprintf("Consider at least %.0f post-warmup draws ", max(suggested)),
       "(increase 'iter'), or fit the model with brms instead."
-    )
-  }
-  if (out$method == "imh" && isTRUE(sg$ess_flag) && !moved) {
-    warning2(
-      sprintf("The Metropolis-Hastings chains repeat few draws (lowest ESS %.0f), ", sg$ess_min),
-      "so the intervals may be too narrow. Consider more draws (increase 'iter'), ",
+    ))
+  warn_failed(outs, chains_flag("ess_flag"), number("lowest ESS %.0f", "ess_min"),
+    "The Metropolis-Hastings chains repeat few draws", paste0(
+      ", so the intervals may be too narrow. Consider more draws (increase 'iter'), ",
       "control = list(random_walk = TRUE), or fitting the model with brms instead."
-    )
-  }
-  if (moved && isTRUE(sg$ess_min < 10)) {
-    warning2(
-      sprintf("The Metropolis-Hastings chains had very few distinct draws (lowest ESS %.0f) ", sg$ess_min),
-      "before the random-walk moves, which may not have closed the gap; the intervals may still ",
+    ))
+  warn_failed(outs, function(out) flag("random_walk_ran")(out) && isTRUE(out$safeguards$ess_min < 10), number("lowest ESS %.0f", "ess_min"),
+    "The Metropolis-Hastings chains had very few distinct draws", paste0(
+      " before the random-walk moves, which may not have closed the gap; the intervals may still ",
       "be too narrow. Check the results with brms."
-    )
-  }
-  if (isTRUE(sg$map_z_flag)) {
-    warning2(
-      sprintf("The posterior mean is far from the analytical point estimates (z = %.1f). ", sg$map_z),
-      "The data may lie outside the range metabeta was trained on; treat the results with ",
+    ))
+  warn_failed(outs, flag("psis_fallback"), number("%.2f", "psis_k"),
+    "The Pareto k of the importance weights is high", paste0(
+      ", above 0.7, so metabeta returned the network posterior without correction. Consider ",
+      "control = list(random_walk = TRUE), or fit the model with brms instead."
+    ))
+  warn_failed(outs, flag("map_z_flag"), number("z = %.1f", "map_z"),
+    "The posterior mean is far from the analytical point estimates", paste0(
+      ". The data may lie outside the range metabeta was trained on; treat the results with ",
       "caution or fit the model with brms instead."
-    )
-  }
-  if (isTRUE(sg$prior_flag)) {
-    warning2(
-      "Priors outside the range metabeta's networks were trained on (on the standardized ",
-      "scale): ", prior_terms(sg$prior_outside), ". The network extrapolates there, so the ",
+    ))
+  warn_failed(outs, flag("prior_flag"), function(out) prior_terms(out$safeguards$prior_outside), single = ": %s",
+    "Priors outside the range metabeta's networks were trained on (on the standardized scale)", paste0(
+      ". The network extrapolates there, so the ",
       "posterior can be off. Check the results with brms, or choose priors inside that range."
-    )
-  }
-  if (isTRUE(sg$size_flag)) {
-    warning2(
-      "The data are larger than metabeta's networks were trained on: ", sg$size_outside,
+    ))
+  warn_failed(outs, flag("size_flag"), function(out) out$safeguards$size_outside, single = ": %s",
+    "The data are larger than metabeta's networks were trained on", paste0(
       " (m: groups, n_i: observations per group, n: observations). The network extrapolates ",
       "there, so the posterior can be off. Check the results with brms."
-    )
-  }
-  if (out$method == "flow" && n_samples < 64) {
+    ))
+  if (outs[[1]]$method == "flow" && n_samples < 64) {
     message(
       "Fewer than 64 draws were requested, so the network posterior was returned without ",
-      "Metropolis-Hastings refinement."
+      "correction."
     )
   }
 }

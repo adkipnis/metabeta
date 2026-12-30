@@ -40,7 +40,74 @@ pak::pak("adkipnis/metabeta/R-package")
   loads.
 - **Offline use:** `install_metabeta()` does all of this upfront.
 - **Own Python:** `Sys.setenv(RETICULATE_PYTHON = "path/to/python")` before loading the package,
-  and `pip install "metabeta>=0.10.0"` in that environment.
+  and `pip install "metabeta>=0.11.1"` in that environment.
+
+The option `metabeta.device` picks the PyTorch build that reticulate installs:
+
+- **CPU (default):** the CPU build, also on Linux, where PyTorch otherwise brings several GB of
+  CUDA libraries.
+- **NVIDIA GPU:** `options(metabeta.device = "cuda")` before the first fit of a session installs the
+  build for your driver (Linux and Windows).
+- **Own choice:** a value of `UV_TORCH_BACKEND` wins, e.g. `Sys.setenv(UV_TORCH_BACKEND = "cu128")`.
+- **Shared environment:** all R packages of a session share one Python environment, so another
+  package that needs PyTorch gets the same build.
+- **Old uv:** a [uv](https://docs.astral.sh/uv/) before 0.9.20 ignores the variable and installs the
+  default build.
+
+## Many fits in one call
+
+`brm_multiple()` takes a list of datasets, priors or formulas and returns a list of fits.
+Lists of datasets and priors run in one batched call, which pays off on a GPU: on an H100, 132 priors
+took 3-4 s instead of 39 s in a loop, and 500 trials 37-40 s instead of 163 s.
+
+**Power analysis:** a list of simulated trials.
+
+```r
+simulate <- function(schools, students = 20) {
+  school <- rep(seq_len(schools), each = students)
+  program <- sample(rep(0:1, length.out = schools))[school]
+  logit <- log(1.8) * program + rnorm(schools, 0, 0.5)[school]
+  data.frame(passed = rbinom(schools * students, 1, plogis(logit)), program, school)
+}
+trials <- replicate(100, simulate(40), simplify = FALSE)
+weak <- prior(normal(0, 1), class = b) + prior(normal(0, 1), class = sd)
+fits <- brm_multiple(passed ~ program + (1 | school), data = trials, family = bernoulli(),
+                     prior = weak)
+
+# refit the trials that failed a check
+bad <- flagged(fits)
+fits[bad] <- brm_multiple(passed ~ program + (1 | school), data = trials[bad],
+                          family = bernoulli(), prior = weak, control = list(random_walk = TRUE))
+
+# power: how often the 95% interval lies above 0
+mean(sapply(fits, function(fit) fixef(fit)["program", "Q2.5"] > 0))
+```
+
+**Prior sensitivity:** a list of priors, where `NULL` stands for the default ones.
+
+```r
+priors <- list(default = NULL, tight = prior(normal(0, 2), class = b))
+fits <- brm_multiple(Reaction ~ Days + (Days | Subject), data = sleepstudy, prior = priors)
+lapply(fits, fixef)
+```
+
+**Model comparison:** a list of formulas, which run one after another.
+
+```r
+fits <- brm_multiple(list(Reaction ~ 1 + (1 | Subject), Reaction ~ Days + (1 | Subject)),
+                     data = sleepstudy, save_pars = save_pars(all = TRUE))
+post_prob(fits[[1]], fits[[2]])
+```
+
+- **Correction:** importance sampling for a list of datasets, IMH otherwise.
+  `control = list(refine = "imh")` or `"is"` sets it, in `mb()` too.
+- **Skipped datasets:** `NULL` in their place, and one warning with the reasons.
+- **Treatments:** best coded as 0 and 1, since the reference level of a factor is its most frequent
+  level, which can differ between trials.
+- **Seed:** reproduces the whole list, not one of its fits.
+- **Large studies:** best split into several calls, since 50 fits with 4,000 draws hold about 80 MB
+  in R and 110 MB in Python.
+- **Pooling:** none, so `combine = TRUE` raises an error.
 
 ## What can be fitted
 
@@ -87,6 +154,8 @@ the coding, the model or a method differently.
   Python.
 - **Chains:** 4 IMH chains refine the network posterior, so `Rhat` and the effective sample sizes
   are genuine.
+- **Importance sampling:** `control = list(refine = "is")` replaces the chains. The draws keep the
+  layout of 4 chains, but `Rhat` does not diagnose them.
 - **Network posterior:** `algorithm = "meanfield"` (or `"fullrank"`, `"pathfinder"`, `"laplace"`)
   returns it without refinement.
 
@@ -96,14 +165,15 @@ the coding, the model or a method differently.
   (`sample_new_levels = "gaussian"`).
 - **`re_formula`:** all group-level terms or none.
 - **Saved fits:** need Python to predict, and the first prediction refits them by seed (an error if
-  the draws differ, e.g. after an update).
+  the draws differ, e.g. after an update). Fits of a list of datasets or priors need `update()` first.
+- **`brm_multiple()`:** a list of fits, without pooling.
 - **`bridge_sampler()`:** importance sampling, with a warning when the Pareto k of the weights
   exceeds 0.7 (`save_pars = save_pars(all = TRUE)` computes it during the fit).
 - **Errors:** `sample_prior = "only"`, `standata()` and the Stan-only functions (`stancode()`,
   `nuts_params()`, `log_posterior()`, ...).
 - **Not stored:** `lp__`, `lprior` and the variable `Intercept`.
 - **Ignored:** the tuning arguments of Stan (`cores`, `backend`, `init`, entries of `control` other
-  than `random_walk`, ...).
+  than `refine` and `random_walk`, ...).
 
 ## What to watch
 
@@ -114,6 +184,8 @@ the model with brms.
   gives the number of draws (`iter`) that restores calibration.
 - **Low ESS (below 150):** the chains repeat few draws, so intervals can be too narrow (more draws
   or `control = list(random_walk = TRUE)` help).
+- **Pareto k above 0.7:** the weights of importance sampling are unreliable, so the draws are the
+  network posterior without correction (`control = list(random_walk = TRUE)` switches to IMH).
 - **Far from the analytical estimates:** the data may lie outside the trained range.
 - **Outside the trained range:** larger data, and priors much tighter or wider than weakly
   informative ones on the standardized scale, since the network extrapolates there.
@@ -130,8 +202,8 @@ the model with brms.
   Python packages and the networks.
 - **Options:** `metabeta.device` (`"cpu"`, or e.g. `"cuda"` for an optional GPU),
   `metabeta.verbose` and `metabeta.python_requirement`.
-- **Disk space:** about 1 GB for the Python environment, plus several GB of CUDA libraries in the
-  default PyTorch build on Linux (install the CPU build into your own environment to avoid them).
+- **Disk space:** about 1 GB for the Python environment, plus several GB of CUDA libraries with
+  `metabeta.device = "cuda"`.
 - **Windows with conda:** if R and Python share one conda environment, R's LAPACK and PyTorch load
   different OpenMP runtimes. Fit a model (or run `install_metabeta()`) before other numerical
   code in a fresh session, or use a Python environment outside it.

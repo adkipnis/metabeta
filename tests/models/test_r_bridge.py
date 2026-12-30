@@ -89,6 +89,72 @@ def test_sample_on_a_dataframe_returns_the_safeguards_and_evidence_the_r_bridge_
 
 
 @pytest.mark.filterwarnings('ignore::UserWarning')
+def test_a_list_of_datasets_under_importance_sampling_gives_one_result_each_and_none_if_skipped(
+    api: MetaBeta,
+):
+    trials = [_study(seed=1), _study(m=2), _study(m=8, seed=2)]
+    results = api.sample(
+        trials,
+        formula=FORMULA,
+        priors=PRIORS,
+        prior_scale='original',
+        likelihood_family=0,
+        n_samples=N_SAMPLES,
+        refine='is',
+        random_walk=False,
+        evidence=True,
+        seed=1,
+    )
+
+    assert isinstance(results, list) and results[1] is None  # two groups are too few
+    for result, m in ((results[0], 12), (results[2], 8)):
+        # R tells the correction by the keys, and takes the Pareto k in place of the acceptance
+        assert {'psis_k', 'psis_fallback', 'map_z', 'map_z_flag'} <= set(result.safeguards)
+        assert 'accept_rate' not in result.safeguards
+        assert result.evidence['log_evidence'].shape == (1,)
+        assert len(api.posterior_draws(result)) == N_SAMPLES
+        assert api.group_draws(result).shape == (N_SAMPLES, 2 * m)
+        assert api.predict(result, None, kind='mean', random=True, seed=2).shape[1] == 10 * m
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')
+def test_a_list_of_priors_gives_one_result_whose_rows_follow_the_list(api: MetaBeta):
+    tight = {'fixed': {'family': 'normal', 'Days': {'nu': 0.0, 'tau': 0.01}}}
+    # R sends the priors without their names, and an empty one for the defaults
+    priors = [PRIORS, {}, tight]
+    result = api.sample(
+        _study(),
+        formula=FORMULA,
+        priors=priors,
+        prior_scale='original',
+        likelihood_family=0,
+        n_samples=N_SAMPLES,
+        refine=True,
+        random_walk=False,
+        evidence=True,
+        seed=1,
+    )
+
+    per_row = {'accept_rate', 'accept_flag', 'ess_min', 'ess_flag', 'map_z_flag', 'prior_outside'}
+    assert all(len(result.safeguards[key]) == 3 for key in per_row)
+    assert all(np.ndim(v) == 0 or len(v) == 3 for v in result.safeguards.values())
+    assert len(result.evidence['log_evidence']) == 3
+    draws = [api.posterior_draws(result, prior_id=row) for row in range(3)]
+    assert all(list(d.columns) == list(draws[0].columns) for d in draws)
+    assert not draws[0].equals(draws[1])
+    groups = [api.group_draws(result, prior_id=row) for row in range(3)]
+    assert groups[1].shape == groups[0].shape and not groups[0].equals(groups[1])
+    table = api.prior_table(
+        _study(), formula=FORMULA, priors=priors, prior_scale='original', likelihood_family=0
+    )
+    days = table[table.parameter == 'Days'].set_index('prior')
+    assert list(days.index) == [0, 1, 2]
+    assert days.loc[0, 'scale'] == pytest.approx(5.0) and days.loc[2, 'scale'] == pytest.approx(
+        0.01
+    )
+
+
+@pytest.mark.filterwarnings('ignore::UserWarning')
 def test_posterior_draws_name_every_parameter_as_r_renames_it(api: MetaBeta, fit):
     draws = api.posterior_draws(fit)
 

@@ -82,8 +82,7 @@ no_stan_data <- function() {
 #'
 #' @param x A fitted model.
 #' @param ... Ignored.
-#' @param recompile,formula,data,family,prior,data2,autocor,cov_ranef,sample_prior,sparse,knots,stanvars,stan_funs,silent,combine,fit,algorithm,seed,file,file_compress,file_refit
-#'   Arguments of the \pkg{brms} functions, accepted for compatibility.
+#' @param recompile Argument of the \pkg{brms} function, accepted for compatibility.
 #' @return None; these functions raise an error.
 #' @name stan-only
 NULL
@@ -107,18 +106,6 @@ loo_moment_match <- function(x, ...) no_stan("Moment matching")
 #' @rdname stan-only
 #' @export
 loo_subsample <- function(x, ...) stop2("loo_subsample() is not supported by metabeta; loo() is fast enough for its data sizes.")
-
-#' @rdname stan-only
-#' @export
-brm_multiple <- function(formula, data, family = gaussian(), prior = NULL, data2 = NULL,
-                         autocor = NULL, cov_ranef = NULL, sample_prior = c("no", "yes", "only"),
-                         sparse = NULL, knots = NULL, stanvars = NULL, stan_funs = NULL, silent = 1,
-                         recompile = FALSE, combine = TRUE, fit = NA,
-                         algorithm = getOption("brms.algorithm", "sampling"), seed = NA,
-                         file = NULL, file_compress = TRUE,
-                         file_refit = getOption("brms.file_refit", "never"), ...) {
-  stop2("brm_multiple() is not supported by metabeta. Fit the models with brm() and combine them with combine_models().")
-}
 
 #' @export
 nuts_params.metabetafit <- function(object, pars = NULL, ...) no_stan("NUTS diagnostics")

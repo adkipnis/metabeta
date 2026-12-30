@@ -13,7 +13,9 @@
 #' A model fitted with `save_pars = save_pars(all = TRUE)` computed the estimate
 #' during the fit. Otherwise the fit is repeated with its seed, which reproduces
 #' its draws, and the estimate is computed on the way; this takes about as long as
-#' the fit. `add_criterion(fit, "marglik")` stores the result.
+#' the fit. `add_criterion(fit, "marglik")` stores the result. A fit of
+#' [brm_multiple()] is then fitted alone, since its marginal likelihood does not
+#' depend on the rest of the list.
 #'
 #' The estimate is unreliable when a few draws carry most of the importance
 #' weight, in the evidence pass or among the network's proposals. The larger of
@@ -45,15 +47,13 @@ bridge_sampler.metabetafit <- function(samples, ...) {
   stored <- samples$criteria$marglik
   if (inherits(stored, "bridge")) return(stored)
   mb <- samples$metabeta
-  args <- samples$stan_args
-  n_samples <- args$chains * (args$iter - args$warmup)
-  if (identical(mb$method, "prior") || n_samples < 64) {
+  if (identical(mb$method, "prior") || n_samples(samples) < 64) {
     stop2("The marginal likelihood needs a model fitted to data with at least 64 draws.")
   }
   evidence <- mb$evidence
   if (is.null(evidence)) {
     # the same call as the fit, so the same draws, with the evidence pass
-    evidence <- sample_fit(samples, n_samples, evidence = TRUE)$evidence
+    evidence <- sample_fit(samples, evidence = TRUE)$evidence
   }
   k <- max(evidence$psis_k, evidence$pool_psis_k, na.rm = TRUE)
   if (!is.finite(k) || k > 0.7) {
@@ -63,7 +63,7 @@ bridge_sampler.metabetafit <- function(samples, ...) {
     )
   }
   structure(
-    list(logml = evidence$log_evidence, niter = n_samples, method = "importance sampling", repetitions = 1, pareto_k = k),
+    list(logml = evidence$log_evidence, niter = n_samples(samples), method = "importance sampling", repetitions = 1, pareto_k = k),
     class = c("metabeta_bridge", "bridge")
   )
 }

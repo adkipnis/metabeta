@@ -2,12 +2,12 @@
 
 # MetaBeta.sample on what brm() hands it, written by hand: the result, its draws and each group's
 # coefficients.
-python_fit <- function(family, data, formula, priors, n_samples, seed, evidence = FALSE) {
+python_fit <- function(family, data, formula, priors, n_samples, seed, ...) {
   api <- network(family)
   result <- api$sample(
     data, formula = formula, priors = priors, prior_scale = "original",
     likelihood_family = LIKELIHOOD_CODES[[family]], n_samples = as.integer(n_samples),
-    seed = as.integer(seed), evidence = evidence
+    seed = as.integer(seed), ...
   )
   groups <- reticulate::py_call(reticulate::py_get_attr(api, "group_draws"), result)
   list(
@@ -77,6 +77,27 @@ test_that("brm() and MetaBeta.sample give equal draws of a Bernoulli model with 
     posterior_linpred(fit, newdata = nd[c("x", "f")], re_formula = NA)[, 2],
     unname(draws[, "b_Intercept"] + 60 * draws[, "b_x"] + draws[, "b_fdMe"]), tolerance = 1e-5
   )
+})
+
+test_that("reticulate installs PyTorch's CPU build on Linux", {
+  skip_if_no_python()
+  skip_on_os(c("mac", "windows"))
+  # an own Python, or a build set by the user, is none of the package's choice
+  skip_if(nzchar(Sys.getenv("RETICULATE_PYTHON")) || Sys.getenv("UV_TORCH_BACKEND") != "cpu")
+  expect_match(reticulate::import("torch")$`__version__`, "\\+cpu$")
+})
+
+test_that("refine = 'is' gives the draws of MetaBeta.sample(refine='is') and its Pareto k", {
+  skip_if_no_python()
+  data <- sim_data(m = 20, n_i = 10, seed = 5)
+  fit <- suppressWarnings(brm(yb ~ x + (1 | g), data = data, family = bernoulli(), iter = 300, warmup = 200, seed = 11,
+    control = list(refine = "is")))
+  py <- python_fit("bernoulli", data[c("yb", "x", "g")], "yb ~ x + (1 | g)", NULL, 400, 11, refine = "is")
+  expect_equal(
+    unname(as.matrix(fit, variable = c("b_Intercept", "b_x", "sd_g__Intercept"))),
+    unname(as.matrix(py$draws)), tolerance = 1e-12
+  )
+  expect_equal(summary(fit)$pareto_k, as.vector(py$result$safeguards$psis_k), tolerance = 1e-6)
 })
 
 test_that("loo(), waic() and kfold() run on Python's log-likelihood", {

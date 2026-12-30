@@ -48,15 +48,25 @@ intercept, on the main effects of a product, and beside random slopes on
 With \code{algorithm = "sampling"} (the default), the network's posterior is the
 proposal of independence Metropolis-Hastings chains that target the exact
 posterior, so \code{Rhat} and the effective sample sizes are genuine MCMC
-diagnostics. A low acceptance rate is reported as a warning.
+diagnostics. A low acceptance rate is reported as a warning. Importance sampling
+is the alternative (\code{control = list(refine = "is")}).
+}
+
+\section{Many fits}{
+
+\code{\link[=brm_multiple]{brm_multiple()}} fits a list of datasets, priors or formulas. Lists of datasets
+and priors run in one batched call, which is several times faster than a loop on
+a GPU, and \code{\link[=flagged]{flagged()}} finds the fits to redo.
 }
 
 \section{Differences to brms}{
 
 \itemize{
 \item Stan tuning arguments (\code{cores}, \code{backend}, \code{init}, entries of \code{control}
-other than \code{random_walk}, ...) are ignored. Functions that need Stan, and brms functions for features metabeta
-cannot fit, raise an error that says so.
+other than \code{refine} and \code{random_walk}, ...) are ignored. Functions that need
+Stan, and brms functions for features metabeta cannot fit, raise an error that
+says so.
+\item \code{\link[=brm_multiple]{brm_multiple()}} returns a list of fits and does not pool them.
 \item The draws contain neither \code{lprior} nor \code{lp__}, and \code{sample_prior = "only"}
 raises an error.
 \item Fitted models have class \code{c("metabetafit", "brmsfit")}, so packages that use
@@ -69,9 +79,12 @@ alongside it.
 \section{Options}{
 
 \itemize{
-\item \code{metabeta.device}: torch device of the network, \code{"cpu"} (default) or e.g. \code{"cuda"}.
+\item \code{metabeta.device}: torch device of the network, \code{"cpu"} (default) or e.g.
+\code{"cuda"}. It also picks the PyTorch build that \pkg{reticulate} installs, so
+set it before the first fit of a session. A value of the environment variable
+\code{UV_TORCH_BACKEND} set by you wins.
 \item \code{metabeta.python_requirement}: Python requirement installed by reticulate
-(default \code{"metabeta>=0.10.0"}); set it before \code{library(metabeta)}.
+(default \code{"metabeta>=0.11.1"}); set it before \code{library(metabeta)}.
 \item \code{metabeta.verbose}: show checkpoint download progress.
 \item \code{metabeta.random_walk}: the default of \code{control = list(random_walk = ...)} in
 \code{\link[=brm]{brm()}} (default \code{FALSE}).

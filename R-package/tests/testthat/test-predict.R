@@ -105,3 +105,13 @@ test_that("kfold() refits without each fold and scores it with Python's log-like
   expect_true(all(vapply(scored, function(call) call$random, TRUE)))
   expect_identical(dim(kf$pointwise), c(96L, 3L))
 })
+
+test_that("a fit saved by version 0.10 predicts after its refit", with_mock({
+  fit <- brm(y ~ x + (1 | g), data = sim_data(), iter = 40, warmup = 20, seed = 1)
+  # it holds neither the correction nor its row of Python's result
+  fit$metabeta$refine <- NULL
+  fit$metabeta$python <- list2env(list(result = null_pointer()))
+  expect_identical(dim(posterior_predict(fit)), c(80L, 96L))
+  expect_identical(mock_env$call$refine, "imh")
+  expect_identical(mock_env$predict_call$row, 1L)
+}))
