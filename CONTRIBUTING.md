@@ -42,7 +42,7 @@ metabeta/
   analytical/   closed-form estimates that join the summaries
   posthoc/      corrections of the networks' draws: importance sampling, Metropolis-Hastings
   evaluation/   posterior summaries, intervals, predictive checks and calibration
-  plotting/     the figures, plot_parameters and plot_ppd among them
+  plotting/     the figures, plot_parameters, plot_ppd and plot_agreement among them
   utils/        configs, the checkpoint download, priors, families and shared helpers
   configs/      the presets and model configs, as YAML
   simulation/   priors, covariate generators and the simulator for training data
