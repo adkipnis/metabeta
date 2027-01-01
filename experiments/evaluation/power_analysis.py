@@ -4,7 +4,7 @@ cluster-randomized trial with MetaBeta (MB), checked against NUTS.
 
 Schools are randomized to a program, half of them get it, and each of 20 students per school
 yields one outcome. A trial detects the program effect when the 95% credible interval of
-`program` excludes 0; power is the share of simulated trials that detect it (CONTEXT.md).
+`program` excludes 0; power is the share of simulated trials that detect it (GLOSSARY.md).
 
 Designs:
   gaussian  the demo withdrawn from 0.6.1: test score, effect 0.5 SD, intraclass correlation
